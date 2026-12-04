@@ -1,0 +1,209 @@
+# 12. Evidence and Decisions
+
+## 1. Evidence classes and rules
+
+| Class | Prefix | Definition | May justify |
+|---|---|---|---|
+| MEASURED | `E-M` | Run with a script in `spikes/` (or a test) on the reference PC, with arguments, date and raw numbers recorded | Any decision |
+| RESEARCHED | `E-R` | Read from a primary source (paper, repository, licence text, vendor documentation); URL recorded | Facts and licences; performance only as a hint |
+| JUDGMENT | `E-J` | Engineering reasoning with assumptions stated | UI wording and layout; otherwise only until a measurement is cheap |
+
+Rules: (1) a number without a source is not evidence; (2) author-reported benchmarks on other GPUs are hints, never targets for the reference PC; (3) "UNVERIFIED" is a valid and honest status; (4) when a measurement contradicts research, the measurement wins and the research entry is annotated.
+
+## 2. Decisions (summary)
+
+| ID | Decision | Status | Evidence |
+|---|---|---|---|
+| D-01 | v1 is a personal, non-commercial tool | Accepted | E-R04 |
+| D-02 | Runtime is PyTorch (CUDA 12.6); ONNX deferred | Accepted | E-R01, E-M09 |
+| D-03 | Tracker is EdgeTAM at its native 1024 internal size, fed from a 720p proxy | Accepted | E-M01, E-M02, E-R10 |
+| D-04 | FP32 precision everywhere; FP16 and INT8 not used | Accepted | E-M01, E-R07 |
+| D-05 | Matting is MatAnyone 2 on a crop, 0.42 MP default, 0.94 MP optional | Accepted | E-M03, E-M04, E-M06 |
+| D-06 | Whole-frame matting is forbidden | Accepted | E-M03, E-R08 |
+| D-07 | One GPU model at a time, each in its own worker process | Accepted | E-M01, E-M03, E-R08, E-J02 |
+| D-08 | Edge filter is optional and off by default | Accepted | E-M07 |
+| D-09 | CPU decode by default | Accepted | E-M05 |
+| D-10 | Video with matte: h264_nvenc default, libx264 as maximum quality | Accepted | E-M05 |
+| D-11 | Default matte preset ProRes 422 HQ grayscale; PNG sequence, ProRes 4444, FFV1, x264 as options | Accepted, range check pending (P-04) | E-M05, E-R11 |
+| D-12 | UI is PySide6 (Qt), all Python | Accepted | E-R01, E-R05, E-J01 |
+| D-13 | Packaging: PyInstaller one-folder plus installer; models downloaded on first run | Accepted | E-R02, E-R15 |
+| D-14 | Control over stdin/stdout pipes with JSON; frames over shared memory | Accepted | E-J02, E-R02 |
+| D-15 | Source is read-only; matte-only is the primary export; all writes atomic | Accepted | Owner requirement, E-R13 |
+| D-16 | Two quality levels: Draft (tracker only) and Final (tracker + matting) | Accepted | E-M04 |
+| D-17 | Masks stored at proxy resolution in chunks; ephemeral sessions; orphan sweep | Accepted | E-R13 |
+| D-18 | Tracker internal size 768 not adopted | Accepted | E-M02 |
+| D-19 | Matte uses displayed size (after rotation) and keeps every source frame | Accepted | E-M05, E-M08 |
+| D-20 | Tracker works in segments of at most 300 frames with mask hand-off (size pending P-10) | Accepted (initial value) | E-J04 |
+
+## 3. Evidence log
+
+### 3.1 Measured
+
+Common conditions: reference PC (`02` section 5); scripts are in `spikes/`. "Reported" means the owner ran an analysis and pasted the numbers.
+
+| ID | Script / who | Date | Conditions | Result |
+|---|---|---|---|---|
+| **E-M01** | `bench_edgetam.py` | 2026-11-27 | 768x576, 10 fps clip, 60 frames, native 1024 internal size | **FP32:** init 7.56 s, first click 0.57 s (cold; later runs 0.31 to 0.63 s), median 169 to 171 ms/frame = 5.6 to 5.9 fps, PyTorch peak 505 MB, reserved 580 MB, GPU total in use 1405 MB. **FP16 autocast:** median 335 ms = 3.0 fps, peak 431 MB, no NaN, overlap with FP32 IoU 0.985 average, 0.886 minimum |
+| **E-M02** | `bench_edgetam.py` (internal size options) | 2026-11-27/28 | Same clip; tiny subject (mask about 0.3% of the frame) | Setting only `image_size=768` fails: `AssertionError` in `apply_rotary_enc_v2` (`freqs_cis` shape), because `q_sizes`, `self_attention.feat_sizes`, `k_sizes` are hard-coded for 1024. With `image_size=768`, `feat_sizes=[24,24]`, `q_sizes=[48,48]`, `k_sizes=[16,16]` or `[12,12]`: 119 to 123 ms/frame = 8.1 to 8.3 fps, peak 316 MB, reserved 392 MB; both `k` variants gave identical numbers. Overlap with native: average 0.826, minimum 0.000, 6 frames below 0.5 (worst #58 = 0.00, #59 = 0.00, #57 = 0.01); every 6th frame: 0.94 0.96 0.93 0.93 0.94 0.94 0.88 0.94 0.93 0.11 |
+| **E-M03** | `bench_matanyone2.py` | 2026-11-28 | 1920x1088 clip with a person, 24 frames, rough mask 11.4% of the frame, 2 warm-up repeats | **Crop 512x814 (0.42 MP):** 7.5 s, 0.31 s/frame (3.18 fps), peak 703 MB, reserved 930 MB, GPU total 1753 MB. **Crop 768x1220:** 23.9 s, 1.00 s/frame, peak 1693 MB, reserved 3556 MB, GPU total 4096 MB (full). **Whole frame 1906x1080:** 430.0 s, 17.92 s/frame (0.06 fps), peak 7038 MB, reserved 10250 MB, GPU full: spilled past 4 GB |
+| **E-M04** | `spike_e2e.py` | 2026-11-28 | Same 1920x1088 clip, 24 frames, 1270x720 proxy, click at (761,198) | Tracker: first click 0.39 s, 172 ms/frame (5.8 fps), peak 496 MB. Decode of 24 frames 0.2 s (CPU). Union crop 1140x1088 source px, crop waste 1.37, matting input 664x634 (0.42 MP, 58% of source). Matting 8.3 s total = 0.35 s/frame, peak 719 MB, alpha read as PNG frames (call `save_image + n_warmup`). Refine (r=4, eps 2e-4) 75 ms/frame. **Sum 0.59 s/frame (1.68 fps)**: 300 frames about 3.0 min, 1800 frames about 18 min |
+| **E-M05** | `spike_media.py` (two runs) | 2026-11-28 | 3840x2160 H.264 High yuv420p 8-bit, 24 fps CFR, first 4 s (96 frames); FFmpeg n8.1.3-41-ga8029b6528-20261127 | **Decode fps:** CPU 108.7 to 108.9; CUDA 84.2 to 84.6; QSV 73.8 to 75.1; D3D11VA 64.6 to 64.7; DXVA2 49.5 to 50.5. **Encode:** libx264 CRF18 6.0 to 6.7 fps, 5.6 MB, 56.9 dB; h264_nvenc p5 44.1 to 44.8 fps, 11.3 MB, 57.7 dB; h264_nvenc slow 25.8 to 26.6 fps, 10.0 MB, 58.6 dB; hevc_nvenc 51.4 to 54.0 fps, 9.4 MB, 56.3 dB. **Matte formats (ms/frame, MB/min):** ProRes 4444+alpha 304 to 331 / 2070; ProRes 422 HQ gray 194 / 649; FFV1 gray 24 to 26 / 29; PNG gray 29 to 30 / 52; x264 CRF12 94 to 102 / 63. All: 96 frames, 3840x2160, matching rate ("exact match"). Test matte is flat black/white (sizes are a lower bound for real mattes) |
+| **E-M06** | Owner's analysis (reported) | 2026-11-28 | 24 frames, tight person crop; MatAnyone 2 at 512 vs 768 short side | Shape overlap IoU 0.9944, 0.9959, 0.9972, 0.9961, 0.9945 (frames 0, 6, 12, 18, 23). Hair edge width 512: 12.7, 10.2, 9.4, 10.6, 6.1 px; 768: 9.7, 8.4, 7.5, 8.6, 5.4 px, about 1.25x softer at 512. At 2x zoom over green, 512 hair tips look blobbier; skin and clothing the same. Previews matched raw PNG alpha (IoU 0.9993, 0.9995). Caveat: no ground-truth matte; subject filled 86% of the crop |
+| **E-M07** | Owner's analysis (reported) | 2026-11-28 | Hair-detail window 256 px at 2x, 1080p, plain upscale vs guided filter | Edge width (10 to 90%) 21.6 to 21.2 px; mean gradient 11.0 to 11.7; mean pixel change 1.5/255; 6.2% of pixels changed by more than 5; outer silhouette unchanged |
+| **E-M08** | Claude, sandbox (not the reference PC) | 2026-11-28 | FFmpeg 6.1.1, NumPy, OpenCV, synthetic clips | `spike_media.py` correctly reports VFR, rotation 90 and displayed size 720x1280 on a recipe clip (`r_frame_rate` 60/1, `avg_frame_rate` 11520/239); the recipe in `05` section 7 works; `spike_e2e.py --selftest` plumbing runs; guided filter on a synthetic edge lowered mean error 0.00664 to 0.00611; 35 ms at 2000x1300. Confirms script logic only |
+| **E-M09** | `bench_*.py` headers | 2026-11-27/28 | | torch 2.14.1+cu126, CUDA 12.6, cuDNN 9.10.02, GTX 1650 Ti compute capability 7.5, 4096 MB VRAM, 805 MB in use at idle (research agent saw 248 to 318 MiB earlier), RAM 15.84 GB, free disk 16.9 to 18.3 GB *(historical pre-reset record; the reference PC was factory reset before `PB-02`/`PB-03`)* |
+
+### 3.2 Researched
+
+| ID | Finding | Source |
+|---|---|---|
+| **E-R01** | EdgeTAM cannot be exported to ONNX for video: its repo exports only encoder, prompt encoder and decoder (CoreML); SAM 2 memory attention uses complex-number RoPE that ONNX opset 17 cannot express (a real-valued patch scored correlation 0.63, wrong masks); naive tracing of a fixed memory length gives degenerate masks. MatAnyone 2 does have community ONNX exports (fixed 512/1024). Exporting only MatAnyone 2 saves no install size | https://github.com/facebookresearch/EdgeTAM ; https://github.com/basmahalq/sam2-onnx ; https://huggingface.co/PRVSM01/sam2.1-memory-attention-dynamic-ONNX ; https://huggingface.co/zerochocobo/matanyone2_onnx ; https://jameszhao.ai/blog/cpu-video-matting ; https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html |
+| **E-R02** | PyTorch 2.9.1+cu126 Windows wheel: 2.58 GB download, 4.10 GB installed, 3.6 GB CUDA libraries; onnxruntime-gpu 0.24 GB (no CUDA payload); PySide6-Essentials 0.22 GB; expected total about 4.4 GB installed, about 2 GB installer (estimates). Installers do not remove `%LOCALAPPDATA%` data | https://download.pytorch.org/whl/cu126/torch/ ; https://pypi.org/pypi/onnxruntime-gpu/json ; https://pypi.org/pypi/PySide6-Essentials/json ; https://v2.tauri.app/develop/sidecar/ ; https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution |
+| **E-R03** | CUDA EULA Attachment A lists `cudart`, `cublas`, `cublasLt`, `cufft`, `cusparse`, `cusolver`, `curand`, `nvrtc` as redistributable if the application has material additional functionality and only the application accesses them; cuDNN supplement allows runtime `.dll` files. (The digest advised against bundling; unresolved difference, see `11` section 5) | https://docs.nvidia.com/cuda/eula/index.html ; https://docs.nvidia.com/deeplearning/cudnn/latest/reference/eula.html |
+| **E-R04** | Licences: EdgeTAM and SAM 2 Apache-2.0 for code and checkpoints; MatAnyone family S-Lab 1.0, non-commercial; HF MatAnyone 2 card has no licence field; SAM 3 custom gated licence; RVM GPL-3.0; several matting models and datasets unlicensed or non-commercial; FFmpeg LGPL vs GPL builds | https://github.com/facebookresearch/EdgeTAM ; https://github.com/facebookresearch/sam2 ; https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE.txt ; https://huggingface.co/PeiqingYang/MatAnyone2 ; https://github.com/facebookresearch/sam3/blob/main/LICENSE ; https://github.com/PeterL1n/RobustVideoMatting/blob/master/LICENSE |
+| **E-R05** | Tauri serialises command return values as JSON and warns this slows large data; every 720p RGBA frame is 3.7 MB, so 30 fps is about 110 MB/s through a bridge; Qt paints frames without a bridge at 0.22 GB | https://v2.tauri.app/develop/calling-rust/ ; https://pypi.org/pypi/PySide6-Essentials/json |
+| **E-R06** | Test footage: Pexels licence (free, no attribution, no resale of unaltered copies); Xiph clips `FourPeople`, `Johnny`, `KristenAndSara`, `vidyo*` public domain; Netflix 4K clip terms unverified | https://www.pexels.com/license/ ; https://media.xiph.org/video/derf/ |
+| **E-R07** | FP16 on TU117 (no tensor cores): a 2026 preprint reports FP16 slower on all 15 CNNs tested (+16% to +279%); a PyTorch issue measured 13.5x slower GEMM. Not independently checked by us, but corroborated by E-M01 | https://arxiv.org/abs/2606.27339 ; https://github.com/pytorch/pytorch/issues/195716 |
+| **E-R08** | Windows (WDDM) pages GPU memory silently when VRAM and RAM are oversubscribed instead of returning an out-of-memory error; a third-party test saw a 68x to 1013x throughput collapse. Corroborated by E-M03 (58x) | https://learn.microsoft.com/en-us/windows-hardware/drivers/display/residency-overview |
+| **E-R09** | MatAnyone 2 is a human video matting model (35.3M parameters); full-frame 1080p needs 5.47 to 13.67 GB of GPU memory depending on the protocol (authors-reported); MatAnyone-E (31.32M) is about 10x cheaper per frame but has no released weights; authors-reported numbers use A6000/A800 GPUs | https://pq-yang.github.io/projects/MatAnyone2 ; https://arxiv.org/pdf/2610.35724 |
+| **E-R10** | EdgeTAM: on-device SAM 2 variant, 16 fps on an iPhone, encoder 33 MB | https://arxiv.org/html/2501.07256v1 ; https://aihub.qualcomm.com/models/edgetam |
+| **E-R11** | (Claude's web search, 2026-11-28; page contents summarised, not quoted) DaVinci Resolve: external mattes are normally grayscale clips added through the Media Pool and Color page; ProRes decoding on Windows since 12.5.1; embedded alpha is limited and awkward | https://mixinglight.com/color-grading-tutorials/in-action-working-with-alpha-channels-part-1 ; https://postmagazine.com/Press-Center/Daily-News/2016/Resolve-12-5-1-adds-support-for-ProRes-decode-on.aspx ; https://documents.blackmagicdesign.com/SupportNotes/DaVinci_Resolve_20_Supported_Codec_List.pdf ; https://forum.blackmagicdesign.com/viewtopic.php?p=1141907 |
+| **E-R12** | TU117 (GTX 1650 Ti) has no tensor cores; FP16 at twice the FP32 rate in theory; NVENC generation differs between TU117 boards | https://www.techpowerup.com/gpu-specs/geforce-gtx-1650-ti-mobile.c3512 ; https://en.wikipedia.com/wiki/NVENC |
+| **E-R13** | Storage practice: proxy-resolution masks, 16 to 32 frame chunks, atomic temp-then-rename writes with retry on `EPERM`/`EACCES`, manifest with chunk SHA-256, content-keyed cache, stale temp sweep after 24 h; budgets 10 GB RAM, 3.5 GB VRAM, 500 MB temp | Research digest section 6 (`00_digest.md`) |
+| **E-R14** | Trackers fail after long occlusion or similar objects; recovery methods and span-scoped correction reduce effort | Research digest findings 5 and 6 |
+| **E-R15** | PyInstaller one-file mode unpacks to `%TEMP%\_MEIxxxxxx` and does not remove it if the program crashes or is killed | https://pyinstaller.org/en/stable/operating-mode.html |
+| **E-R16** | (R-18) Research library reliability: only `licensing_matrix.md`, `other_tools.md` and `hardware_deployment.md` had an independent reviewer; some claims came from search-rendered copies | Research digest section 7 |
+
+### 3.3 Judgment
+
+| ID | Reasoning | Assumptions |
+|---|---|---|
+| **E-J01** | Use PySide6 rather than the researched Tauri shell: the engine stays Python (E-R01), so Tauri would add Rust, JavaScript and a sidecar; Qt removes the frame-bridge risk (E-R05) for +0.22 GB (E-R02) | Qt viewer meets NFR-P3 (verified in M1) |
+| **E-J02** | Separate worker processes with JSON pipes and shared memory: crash isolation, VRAM released on exit, no clashes between two Hydra-based model libraries (the end-to-end spike always used separate processes, E-M04) | Windows shared memory is freed when the last handle closes; message overhead is negligible next to 170 ms/frame |
+| **E-J03** | Thresholds chosen without measurement: 100 MB leak tolerance, 15% performance regression, IoU 0.98 regression, 100 ms UI stall, 1 s / 2 s cancel, 50-step undo | Calibrated at M7 through CRs |
+| **E-J04** | Tracker RAM estimate: the SAM 2 family loads every frame of a segment as a 1024x1024x3 float32 tensor (12.6 MB each); this is from reading the loader, not from a measurement of this build | Confirmed or corrected by T-R04 |
+| **E-J05** | UI layout, shortcuts and message wording | Owner approval is enough to change |
+| **E-J06** | Gap analysis of the first build plan (owner review, 2 Dec 2026): work a desktop video tool needs that the first plan omitted (listed in `09`) | The list comes from general engineering experience, not from this project's evidence; each item is confirmed or dropped as its work package completes |
+
+## 4. Change control
+
+### 4.1 When a CR is required
+Any change to a decision `D-nn`, a requirement `FR-`/`NFR-`, a pending-decision outcome `P-nn`, a test threshold, a constraint or a licence assumption.
+
+### 4.2 CR template (append to section 8)
+```
+CR-nn  date  author
+Affects:     D-/FR-/NFR-/P-/T- IDs
+Current:     what the documents say now
+Proposed:    what they should say
+Reason:      the problem this solves, in one or two sentences
+Evidence:    E-ID(s) of the required class (4.3), with script, arguments, date, raw numbers or URL
+Impact:      documents, requirements, tests, milestones affected; effect on other risks
+Rollback:    how to return to the current state
+Decision:    accepted / rejected, date
+```
+
+### 4.3 Required evidence by topic
+
+| Topic | Evidence needed (minimum) |
+|---|---|
+| Speed | MEASURED on the reference PC with a script in `spikes/` or a test; at least 20 samples or all frames; median and p95; before and after; exact command recorded |
+| Memory (VRAM, RAM) | MEASURED peak over a full job, with both PyTorch counters and NVML; the clip and length stated |
+| Quality | MEASURED on at least three clips including C9; a numeric metric from `08` section 4 plus visual sign-off by the owner; images saved |
+| Compatibility (Resolve, codecs) | Vendor documentation plus a real import or playback test recorded |
+| Licence | Primary-source URL, a quotation of under 25 words, and the date read |
+| Security, privacy | Primary source or a test showing network and file activity |
+| UI wording, layout | Owner approval (JUDGMENT is sufficient) |
+
+Not accepted as sole evidence: blog posts, forum opinions, author-reported numbers from other GPUs, "it should work", or a different clip type than the one affected.
+
+### 4.4 Procedure
+1. Write the CR with its evidence. If the evidence does not exist yet, run the measurement first.
+2. Check the effect on other IDs by searching the documents for the IDs listed in "Affects".
+3. If accepted: update every affected document in one change, update the decision row in section 2, add or update tests in `08`, update `10`, bump the version line in `00`, and add the CR to section 8.
+4. If rejected: record it in section 8 with the reason so it is not proposed again without new evidence.
+
+## 5. Decision records
+
+| ID | Alternatives considered | Why this one | Revisit when |
+|---|---|---|---|
+| D-01 | Replace MatAnyone with an in-house or permissive matting model; ask the authors for a licence | Best measured matting model, non-commercial licence fits a personal tool; no permissive model of comparable quality was found (E-R04). Owner status 2 Dec 2026: may share free of charge later, undecided; the build keeps that option open (`11` section 3.1) | The owner decides to share, sell, or MatAnyone-E / another permissive model is released |
+| D-02 | ONNX Runtime (CUDA/DirectML) for both models | EdgeTAM memory attention does not export; exporting one model saves nothing (E-R01) | A working EdgeTAM video export appears |
+| D-03 | SAM 2.1 small, EfficientTAM-S, SAM 3; EdgeTAM at 512 to 768 | EdgeTAM measured at 5.8 fps and 0.5 GB with clean licence; smaller internal sizes need hard-coded size changes and diverged on a tiny subject (E-M01, E-M02) | Tracking quality fails on must-track clips, or a retest of 768 on larger subjects shows no quality loss and at least 1.4x speed |
+| D-04 | FP16 autocast, INT8 | FP16 measured 1.9x slower, different masks (E-M01); INT8 has no tensor-core benefit on TU117 (E-R07) | Hardware with tensor cores becomes the target |
+| D-05 | Larger crops, whole frame, MatAnyone-E | 0.42 MP: 0.31 s/frame, 0.7 GB; 0.94 MP uses the whole GPU; whole frame spills (E-M03) | 4K quality fails (R-01) or MatAnyone-E weights are released |
+| D-06 | Allow whole-frame matting when VRAM is large | 17.9 s/frame measured on this GPU (E-M03); full-frame MatAnyone 2 at 1080p needs 5.5 to 13.7 GB depending on the measurement protocol (E-R09) | A GPU with more than about 14 GB becomes a supported target |
+| D-07 | Both models resident together | Isolation is cheap; headroom is not needed; paging risk (E-M01, E-M03, E-R08) | Model load time proves too slow for the workflow |
+| D-08 | Guided filter on by default; Fast Global Smoother | Measured gain about 2% (E-M07) | 4K shows benefit (T-Q05) |
+| D-09 | NVDEC, QSV, D3D11VA decode | CPU fastest on the measured clip (E-M05) | HEVC/10-bit/60 fps clips decode too slowly (R-09) |
+| D-10 | x264 only; NVENC only | NVENC 7x faster at about 2x size for similar PSNR; x264 smallest (E-M05) | NVENC unavailable on the target or quality complaints |
+| D-11 | ProRes 4444 alpha default; PNG sequence default | Resolve uses grayscale external mattes; 4444 is 3x larger and slower (E-M05, E-R11) | Resolve import test (T-C01) fails |
+| D-12 | Tauri + sidecar (research recommendation) | See E-J01 | Qt viewer misses NFR-P3 after tuning, or UI polish needs exceed Qt's reach |
+| D-13 | One-file PyInstaller; Tauri bundle; Rust + ONNX | One-file leaves temp folders after crashes (E-R15) | A smaller runtime becomes possible |
+| D-14 | Localhost HTTP/gRPC; one process with threads | No server for the user; crash isolation (E-J02) | Message throughput or complexity problems appear in M0/M3 |
+| D-15 | Re-encode the source | Owner requirement: unchanged MediaInfo | Never without owner approval |
+| D-16 | Single quality | Tracker alone is 0.17 s/frame vs 0.59 s/frame with matting (E-M04) | Draft proves unused |
+| D-17 | Store full-resolution alpha | Disk and RAM cost; research recommends proxy masks (E-R13) | Export from stored masks proves too slow |
+| D-18 | Adopt 768 | See D-03 | See D-03 |
+| D-19 | Coded size; CFR conversion | Editors display rotated frames; frame index alignment (E-M05, E-M08) | Resolve test fails (P-03) |
+| D-20 | Whole clip in one segment; custom state hand-off | RAM estimate 22 GB for 1 minute (E-J04); mask prompt is the documented continuation mechanism | T-R04 changes the numbers |
+
+## 6. Pending decisions
+
+| ID | Question | Deciding test | Milestone |
+|---|---|---|---|
+| P-01 | Proxy format, size and storage (RAM cache or short-lived file) | T-P03 within NFR-D1 | M1 |
+| P-02 | PyAV or FFmpeg command line for decode and seek | T-F05, T-P03 | M1 |
+| P-03 | VFR matte timing policy | T-F02 plus Resolve behaviour | PB (measure), M2 |
+| P-04 | Matte range tagging and whether ProRes 422 HQ gray stays the default | T-C01 | PB |
+| P-05 | Matting chunk length and overlap | T-Q04, T-Q02 | M5 |
+| P-06 | Viewer rendering path (QImage vs `QOpenGLWidget` texture upload) | T-P03 | M1 |
+| P-07 | Exact versions, git commits and weight SHA-256 | Environment lock check | PB (versions, commits), M6 (weights, final pins) |
+| P-08 | FFmpeg build for distribution (LGPL or GPL) | `ffmpeg -encoders` on the candidate; `11` section 4 | M6 |
+| P-09 | 4K Final target for NFR-P5 | T-P05 | M5 |
+| P-10 | Tracker segment length and hand-off quality | T-R04, T-R01, T-Q04 | PB (measure), M3 (confirm) |
+| P-11 | Installer tool (NSIS or Inno Setup) | T-I01 | M6 |
+| P-12 | Final job resume after an interruption, and multi-preset export in one pass (matting results are not stored, so another preset means another matting run) | T-D08, T-D02 | M5 |
+| P-13 | Pixel aspect ratio (anamorphic) policy: pixel dimensions or SAR-adjusted dimensions | T-F07 | M1 |
+| P-14 | Scene-cut handling: detect and warn, split tracking at cuts, or nothing | T-Q01 with clip C11 | M3 |
+| P-15 | Minimum NVIDIA driver version for CUDA 12.6 | NVIDIA release-notes lookup, T-I05 | PB |
+| P-16 | How the model libraries (Hydra configuration, package data) are frozen and bundled | T-I07 | PB |
+| P-17 | App name and identifiers (data folder, executables, registry keys). **Owner chose to decide later (2 Dec 2026).** Working name VMT; all identifiers come from one module so renaming is cheap; final name needed before M6B-02 | Owner decision | before M6B-02 |
+
+## 7. Deferred (not in v1), with revisit triggers
+
+| Item | Evidence it is worth doing later | Revisit when |
+|---|---|---|
+| Occlusion and re-entry recovery (Kalman, re-ID, re-prompt) | E-R14 | T-Q01 shows lost tracks on must-track clips, or v1 is done |
+| Text prompts (SAM 3) | E-R04 (gated licence, 848M parameters) | Hardware allows and the licence is reviewed |
+| EfficientTAM quality tier | E-R04, E-R10 | Hard clips fail with EdgeTAM |
+| Bad-frame ranking and span repair | E-R14 | Manual correction proves slow |
+| ONNX / DirectML engine | E-R01 | EdgeTAM exports |
+| Tauri shell | E-R05 | Qt UI is judged inadequate |
+| In-house matting head or MatAnyone-E | E-R09, E-R04 | Weights released or distribution wanted |
+| 16-bit alpha, EXR sequences | Research digest finding 10 | A workflow needs them |
+| GPU edge filters (wgpu), temporal reprojection | Research digest | R-01 shows softness at 4K |
+| Multi-subject in one run | Owner scope | After v1 |
+
+## 8. Change log
+
+| ID | Date | Change | Evidence |
+|---|---|---|---|
+| CR-00 | 2026-11-28 | **Baseline.** Documents 00 to 14 created from the preparation phase. The following earlier plans were changed during that phase, each by evidence: | |
+| CR-00a | | FP16 default to **FP32 only** | E-M01, E-R07 |
+| CR-00b | | Tauri + Rust shell to **PySide6** | E-R01, E-R05, E-J01 |
+| CR-00c | | ONNX Runtime plan to **PyTorch in v1** | E-R01 |
+| CR-00d | | "NVENC unreliable on this GPU" to **NVENC default for video export** | E-M05 |
+| CR-00e | | NVDEC decode to **CPU decode default** | E-M05 |
+| CR-00f | | Guided filter as a standard stage to **optional, off** | E-M07 |
+| CR-00g | | Tracker at 512 to 768 internal size (research) to **native 1024 on a 720p proxy**; 768 not adopted | E-M02 |
+| CR-00h | | ProRes 4444 as the matte default to **ProRes 422 HQ gray** | E-M05, E-R11 |
+| CR-00i | | Matting on large crops to **crop budget 0.42 MP; whole-frame forbidden** | E-M03 |
+| CR-00j | | "MatAnyone can ship" (research assumption) to **personal non-commercial tool** | E-R04 |
+| CR-00k | | Tracker over a whole clip to **segments of at most 300 frames** | E-J04 |
+| CR-00l | | The research file's VFR recipe (`-vf fps=60`) replaced by the tested recipe | E-M08 |
+| CR-01 | 2026-12-02 | **Build plan rewritten at work-package level** (`09`). Added FR-M05, FR-M06, FR-M07, FR-F05, FR-E07, FR-Y08 to FR-Y12, NFR-R2; tests T-F07 to T-F09, T-P06, T-R05, T-D07, T-D08, T-I06, T-I07, T-U06 to T-U08; risks R-24 to R-28; pending decisions P-12 to P-17; pre-build gate PB; test clips C11 and C12 | E-J06 |
+| CR-02 | 2026-12-02 | Owner answers: app name decided later (P-17 deferred to before M6B-02); sharing with others undecided (D-01 stands; option kept open by `11` section 3.1, R-29, M0-01 identity rule) | Owner statement |
+| CR-03 | 2026-12-04 | **Factory reset & `D:\` containment.** Removed stale pre-reset `C:\` free-disk claim (`16.9 to 18.3 GB`) from `02` §5 and `10` (`R-21`), preserving `E-M09` as historical pre-reset record (new disk baseline to be recorded in `PB-02`/`PB-03`). Added `VMT_DATA_DIR` runtime data-root override (`04` §3/§7, `11` §6–§7; default remains `%LOCALAPPDATA%\VMT\`), `scripts/dev_env.ps1` `D:\Video Masking Project Downloads\` containment (`14` §1), and standardized type-checking on `mypy --strict` (`14` §3). | Owner statement |
+
+New entries are appended below this line, newest last.
