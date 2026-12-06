@@ -20,7 +20,7 @@ Authoritative work-package definitions, dependencies, and gates live in `docs/09
 
 ## Milestones
 
-- [x] **M0**: Platform skeleton (`M0-01`–`M0-13` implemented; automated `T-D01`, stub `T-D02`, `T-D06` pass; manual 10-min `T-U06` ready via `scripts/run_tu06_sleep_test.py`)
+- [x] **M0**: Platform skeleton (`M0-01`–`M0-13` implemented; Gate M0 closed: `T-D01`, stub `T-D02`, `T-D06`, and manual 10-min `T-U06` `E-M22` all PASS; 59/59 pytest pass)
 - [ ] **M1**: Media core and viewer (`M1-01` to `M1-12`)
 - [ ] **M2**: Export pipeline (`M2-01` to `M2-08`)
 - [ ] **M3**: Tracker worker (`M3-01` to `M3-09`)
