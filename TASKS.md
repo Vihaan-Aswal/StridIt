@@ -20,7 +20,7 @@ Authoritative work-package definitions, dependencies, and gates live in `docs/09
 
 ## Milestones
 
-- [ ] **M0**: Platform skeleton (`M0-01` to `M0-13`)
+- [~] **M0**: Platform skeleton (`M0-01`, `M0-02`, `M0-03`, `M0-08`, `M0-09`, `M0-13` done; `M0-04`–`M0-07`, `M0-10`–`M0-12` pending)
 - [ ] **M1**: Media core and viewer (`M1-01` to `M1-12`)
 - [ ] **M2**: Export pipeline (`M2-01` to `M2-08`)
 - [ ] **M3**: Tracker worker (`M3-01` to `M3-09`)

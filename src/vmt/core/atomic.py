@@ -1,0 +1,61 @@
+"""Atomic file write helpers (docs/04 §5, NFR-F3).
+
+All persistent writes go to ``<name>.partial`` in the same directory,
+flush + ``os.fsync``, and atomically replace the destination via ``os.replace``
+with retry on transient Windows ``PermissionError``.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+PARTIAL_SUFFIX = ".partial"
+REPLACE_MAX_RETRIES = 5
+REPLACE_BACKOFF_SEC = 0.1
+
+
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    """Replace dst with src, retrying up to 5 times on Windows PermissionError."""
+    for attempt in range(REPLACE_MAX_RETRIES):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == REPLACE_MAX_RETRIES - 1:
+                raise
+            time.sleep(REPLACE_BACKOFF_SEC)
+
+
+def atomic_write_bytes(dest: Path, data: bytes) -> None:
+    """Write raw bytes to ``dest`` atomically via a same-directory ``.partial`` file."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    partial = dest.with_name(f"{dest.name}{PARTIAL_SUFFIX}")
+    created_partial = False
+    try:
+        with partial.open("wb") as fh:
+            created_partial = True
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        _replace_with_retry(partial, dest)
+    except BaseException:
+        if created_partial and partial.exists():
+            with contextlib.suppress(OSError):
+                partial.unlink()
+        raise
+
+
+def atomic_write_text(dest: Path, text: str, *, encoding: str = "utf-8") -> None:
+    """Write UTF-8 text to ``dest`` atomically."""
+    atomic_write_bytes(dest, text.encode(encoding))
+
+
+def atomic_write_json(dest: Path, payload: Any) -> None:
+    """Serialize ``payload`` as indented JSON and write atomically."""
+    text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    atomic_write_text(dest, text, encoding="utf-8")

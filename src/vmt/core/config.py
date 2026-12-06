@@ -1,0 +1,175 @@
+"""Application configuration defaults, validation, and persistence (M0-02, docs/04 §7).
+
+Satisfies FR-S01, FR-M02, FR-Y01, NFR-M1, NFR-M2, NFR-D3, D-05, D-08, D-11.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from vmt.core.atomic import atomic_write_json
+from vmt.core.paths import get_config_path, get_models_dir
+
+VALID_QUALITY_DEFAULTS = frozenset({"final", "draft"})
+VALID_MATTE_PRESETS = frozenset(
+    {
+        "prores422hq_gray",
+        "png_sequence",
+        "prores4444_alpha",
+        "ffv1_gray",
+        "x264_preview",
+    }
+)
+
+# Settings that require an application restart to take full effect.
+RESTART_REQUIRED_KEYS = frozenset(
+    {
+        "log_max_mb",
+        "log_files",
+        "vram_cap_gb",
+        "ram_budget_gb",
+    }
+)
+
+
+class ConfigValidationError(ValueError):
+    """Raised when configuration values fail schema or range validation."""
+
+
+@dataclass(frozen=True)
+class AppConfig:
+    """Validated application configuration matching docs/04 §7."""
+
+    keep_session_for_resume: bool = False
+    quality_default: str = "final"
+    matte_preset_default: str = "prores422hq_gray"
+    matting_budget_mp: float = 0.42
+    refine_edges: bool = False
+    vram_cap_gb: float = 3.2
+    ram_budget_gb: float = 10.0
+    proxy_max_h: int = 720
+    log_max_mb: int = 5
+    log_files: int = 3
+    models_dir: str | None = None
+
+    def resolved_models_dir(self) -> Path:
+        """Return the resolved models directory path."""
+        return get_models_dir(self.models_dir)
+
+
+def _require_bool(raw: dict[str, Any], key: str, default: bool) -> bool:
+    val = raw.get(key, default)
+    if not isinstance(val, bool):
+        raise ConfigValidationError(f"{key} must be a boolean, got {type(val).__name__}")
+    return val
+
+
+def _require_int(
+    raw: dict[str, Any],
+    key: str,
+    default: int,
+    *,
+    min_val: int,
+    max_val: int,
+) -> int:
+    val = raw.get(key, default)
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ConfigValidationError(f"{key} must be an integer, got {type(val).__name__}")
+    if val < min_val or val > max_val:
+        raise ConfigValidationError(f"{key} must be between {min_val} and {max_val}, got {val}")
+    return val
+
+
+def _require_float(
+    raw: dict[str, Any],
+    key: str,
+    default: float,
+    *,
+    min_val: float,
+    max_val: float,
+) -> float:
+    val = raw.get(key, default)
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ConfigValidationError(f"{key} must be a number, got {type(val).__name__}")
+    fval = float(val)
+    if fval < min_val or fval > max_val:
+        raise ConfigValidationError(f"{key} must be between {min_val} and {max_val}, got {fval}")
+    return fval
+
+
+def validate_config_dict(raw: dict[str, Any]) -> AppConfig:
+    """Validate a raw dictionary into an ``AppConfig`` instance."""
+    if not isinstance(raw, dict):
+        raise ConfigValidationError("Config root must be a JSON object")
+
+    defaults = AppConfig()
+    known_keys = set(asdict(defaults).keys())
+    unknown = sorted(set(raw.keys()) - known_keys)
+    if unknown:
+        raise ConfigValidationError(f"Unknown config key(s): {', '.join(unknown)}")
+
+    quality_default = raw.get("quality_default", defaults.quality_default)
+    if not isinstance(quality_default, str) or quality_default not in VALID_QUALITY_DEFAULTS:
+        raise ConfigValidationError(
+            f"quality_default must be one of {sorted(VALID_QUALITY_DEFAULTS)}, "
+            f"got {quality_default!r}"
+        )
+
+    matte_preset = raw.get("matte_preset_default", defaults.matte_preset_default)
+    if not isinstance(matte_preset, str) or matte_preset not in VALID_MATTE_PRESETS:
+        raise ConfigValidationError(
+            f"matte_preset_default must be one of {sorted(VALID_MATTE_PRESETS)}, "
+            f"got {matte_preset!r}"
+        )
+
+    models_dir = raw.get("models_dir", defaults.models_dir)
+    if models_dir is not None and (not isinstance(models_dir, str) or not models_dir.strip()):
+        raise ConfigValidationError("models_dir must be a non-empty path string or null")
+
+    return AppConfig(
+        keep_session_for_resume=_require_bool(
+            raw, "keep_session_for_resume", defaults.keep_session_for_resume
+        ),
+        quality_default=quality_default,
+        matte_preset_default=matte_preset,
+        matting_budget_mp=_require_float(
+            raw, "matting_budget_mp", defaults.matting_budget_mp, min_val=0.1, max_val=2.0
+        ),
+        refine_edges=_require_bool(raw, "refine_edges", defaults.refine_edges),
+        vram_cap_gb=_require_float(
+            raw, "vram_cap_gb", defaults.vram_cap_gb, min_val=1.0, max_val=24.0
+        ),
+        ram_budget_gb=_require_float(
+            raw, "ram_budget_gb", defaults.ram_budget_gb, min_val=2.0, max_val=128.0
+        ),
+        proxy_max_h=_require_int(
+            raw, "proxy_max_h", defaults.proxy_max_h, min_val=360, max_val=2160
+        ),
+        log_max_mb=_require_int(raw, "log_max_mb", defaults.log_max_mb, min_val=1, max_val=50),
+        log_files=_require_int(raw, "log_files", defaults.log_files, min_val=1, max_val=10),
+        models_dir=models_dir,
+    )
+
+
+def load_config(path: Path | None = None) -> AppConfig:
+    """Load and validate ``config.json``; return defaults if the file does not exist."""
+    cfg_path = path if path is not None else get_config_path()
+    if not cfg_path.exists():
+        return AppConfig()
+    try:
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ConfigValidationError(f"Invalid JSON in {cfg_path.name}: {exc.msg}") from exc
+    if not isinstance(raw, dict):
+        raise ConfigValidationError(f"Config file {cfg_path.name} must contain a JSON object")
+    return validate_config_dict(raw)
+
+
+def save_config(config: AppConfig, path: Path | None = None) -> Path:
+    """Persist ``config`` atomically to ``config.json``."""
+    cfg_path = path if path is not None else get_config_path()
+    atomic_write_json(cfg_path, asdict(config))
+    return cfg_path

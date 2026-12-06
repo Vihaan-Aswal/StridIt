@@ -1,0 +1,179 @@
+"""Shared pytest fixtures for VMT unit and integration tests.
+
+Satisfies M0-13 (isolated VMT_DATA_DIR, synthetic FFmpeg clip generator,
+subprocess kill hook, and UI-stall watchdog helper).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import os
+import shutil
+import signal
+import subprocess
+import threading
+import time
+from collections.abc import Callable, Generator
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+
+from vmt.core.identity import DATA_DIR_ENV_VAR
+
+logger = logging.getLogger(__name__)
+
+
+@pytest.fixture
+def vmt_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Provide an isolated runtime data root via VMT_DATA_DIR."""
+    data_dir = tmp_path / "vmt_data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv(DATA_DIR_ENV_VAR, str(data_dir))
+    return data_dir
+
+
+@pytest.fixture
+def synthetic_clip_factory(
+    tmp_path: Path,
+) -> Callable[..., Path]:
+    """Return a factory that generates small synthetic MP4 clips via FFmpeg."""
+
+    def _create_clip(
+        name: str = "synthetic.mp4",
+        *,
+        width: int = 320,
+        height: int = 180,
+        fps: int = 24,
+        duration_sec: float = 1.0,
+    ) -> Path:
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg is None:
+            pytest.skip("ffmpeg not found on PATH; source scripts/dev_env.ps1")
+        out_path = tmp_path / name
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc2=size={width}x{height}:rate={fps}:duration={duration_sec}",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-preset",
+            "ultrafast",
+            str(out_path),
+        ]
+        subprocess.run(cmd, check=True)
+        return out_path
+
+    return _create_clip
+
+
+def kill_process_tree(pid: int, timeout_sec: float = 5.0) -> None:
+    """Force-kill a process tree on Windows using taskkill /F /T (fallback TerminateProcess)."""
+    try:
+        res = subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)],
+            check=False,
+            capture_output=True,
+            timeout=timeout_sec,
+        )
+        if res.returncode == 0:
+            return
+    except (OSError, subprocess.SubprocessError):
+        pass
+    with contextlib.suppress(OSError):
+        os.kill(pid, signal.SIGTERM)
+
+
+@pytest.fixture
+def kill_process() -> Callable[[int], None]:
+    """Return a helper that force-kills a subprocess tree by PID."""
+    return kill_process_tree
+
+
+@dataclass
+class UIStallWatchdog:
+    """Background watchdog that detects UI/main-thread stalls (NFR-P6, T-U01).
+
+    Logs any stall > warn_ms (default 50 ms) and records a violation for any
+    stall > violation_ms (default 100 ms).
+    """
+
+    warn_ms: float = 50.0
+    violation_ms: float = 100.0
+    poll_interval_sec: float = 0.01
+    warnings_ms: list[float] = field(default_factory=list)
+    violations_ms: list[float] = field(default_factory=list)
+    _last_heartbeat: float = field(default_factory=time.perf_counter, init=False)
+    _stop_event: threading.Event = field(default_factory=threading.Event, init=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+    _thread: threading.Thread | None = field(default=None, init=False)
+
+    def heartbeat(self) -> None:
+        """Record a heartbeat from the monitored thread."""
+        now = time.perf_counter()
+        with self._lock:
+            self._last_heartbeat = now
+
+    def _run(self) -> None:
+        recorded_for_current_stall = False
+        warned_for_current_stall = False
+        last_seen_hb = self._last_heartbeat
+        while not self._stop_event.wait(self.poll_interval_sec):
+            with self._lock:
+                hb = self._last_heartbeat
+            if hb != last_seen_hb:
+                last_seen_hb = hb
+                recorded_for_current_stall = False
+                warned_for_current_stall = False
+            elapsed_ms = (time.perf_counter() - hb) * 1000.0
+            if elapsed_ms > self.warn_ms and not warned_for_current_stall:
+                warned_for_current_stall = True
+                self.warnings_ms.append(elapsed_ms)
+                logger.warning("UI stall warning: %.1f ms", elapsed_ms)
+            if elapsed_ms > self.violation_ms and not recorded_for_current_stall:
+                recorded_for_current_stall = True
+                self.violations_ms.append(elapsed_ms)
+                logger.error("UI stall violation: %.1f ms", elapsed_ms)
+
+    def start(self) -> None:
+        """Start the watchdog thread."""
+        self.heartbeat()
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._run,
+            name="ui-stall-watchdog",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Stop the watchdog thread cleanly."""
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+
+    def __enter__(self) -> UIStallWatchdog:
+        self.start()
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.stop()
+
+
+@pytest.fixture
+def ui_stall_watchdog() -> Generator[UIStallWatchdog, None, None]:
+    """Provide a started UIStallWatchdog that stops cleanly on teardown."""
+    watchdog = UIStallWatchdog()
+    with watchdog:
+        yield watchdog
