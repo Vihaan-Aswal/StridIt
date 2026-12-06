@@ -1,0 +1,47 @@
+# Virtual environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Linters, type-checkers, test caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Runtime / dev artifacts (must stay on D:\ per 14_Developer_Guide.md)
+logs/
+*.log
+*.log.*
+tmp/
+*.partial
+
+# Model weights & checkpoints (never commit per 14 §6)
+checkpoints/
+weights/
+*.pt
+*.pth
+*.safetensors
+*.onnx
+*.ckpt
+
+# Test footage & exported media (never commit per 14 §6)
+footage/
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.webm
+*.y4m
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
