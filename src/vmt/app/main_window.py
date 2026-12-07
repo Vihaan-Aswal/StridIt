@@ -1,43 +1,55 @@
-"""Application shell: single main window, dark theme, lifecycle, settings (M0-11, FR-Y09).
+"""Application shell: single main window, dark theme, lifecycle, settings (M0-11, M1-07..11).
 
 Layout follows docs/07 §1:
 - Menu bar (File, Edit, View, Help) + GPU readiness indicator
-- Left: Tools placeholder | Center: Viewer placeholder | Right: Inspector placeholder
-- Bottom: Timeline placeholder + Jobs & Disk status bar
-
-Instance policy (M0-11):
-Single main window per process; multiple instances are safe because each open
-video acquires an exclusive ``session.lock`` in its own session directory.
+- Left: Tools placeholder | Center: ViewerWidget | Right: InspectorPanel
+- Bottom: TimelineWidget + Jobs & Disk status bar
 """
 
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from fractions import Fraction
+from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QCloseEvent, QColor, QPalette
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QColor,
+    QDragEnterEvent,
+    QDropEvent,
+    QImage,
+    QKeySequence,
+    QPalette,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QApplication,
+    QFileDialog,
     QFrame,
-    QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QSplitter,
     QStatusBar,
     QVBoxLayout,
     QWidget,
 )
 
+from vmt.app.inspector import InspectorPanel
+from vmt.app.media_bridge import MediaBridge
+from vmt.app.playback import PlaybackController
+from vmt.app.timeline import TimelineWidget
+from vmt.app.viewer import ViewerWidget
 from vmt.core.config import AppConfig, load_config, save_config
 from vmt.core.hardware import HardwareReport, probe_hardware
 from vmt.core.identity import APP_TITLE
 from vmt.core.jobs import JobManager
+from vmt.core.protocol import Message
 from vmt.core.supervisor import WorkerSupervisor
 from vmt.core.workspace import SessionHandle, WorkspaceManager
-
-if TYPE_CHECKING:
-    pass
 
 logger = logging.getLogger(__name__)
 
@@ -66,9 +78,23 @@ def _make_placeholder_panel(title: str, subtitle: str) -> QFrame:
     heading.setStyleSheet("font-weight: bold;")
     body = QLabel(subtitle)
     body.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    body.setWordWrap(True)
     layout.addWidget(heading)
     layout.addWidget(body, stretch=1)
     return frame
+
+
+def _parse_fps(info: dict[str, Any]) -> float:
+    for key in ("avg_frame_rate", "r_frame_rate"):
+        raw = info.get(key)
+        if isinstance(raw, str) and raw not in {"", "0/0", "N/A"}:
+            try:
+                val = float(Fraction(raw))
+                if val > 0.0:
+                    return val
+            except (ValueError, ZeroDivisionError):
+                pass
+    return 24.0
 
 
 class MainWindow(QMainWindow):
@@ -82,39 +108,96 @@ class MainWindow(QMainWindow):
         supervisor: WorkerSupervisor | None = None,
         jobs: JobManager | None = None,
         hardware_report: HardwareReport | None = None,
+        show_error_dialogs: bool = True,
     ) -> None:
         super().__init__()
         self.setWindowTitle(APP_TITLE)
         self.resize(1280, 760)
+        self.setAcceptDrops(True)
 
         self.workspace = workspace if workspace is not None else WorkspaceManager()
         # Sweep orphan sessions & stale .partial exports on startup (FR-S02)
         self.startup_sweep = self.workspace.sweep_orphans()
 
         self.config: AppConfig = config if config is not None else load_config()
-        self.supervisor = supervisor if supervisor is not None else WorkerSupervisor()
+        self.supervisor = (
+            supervisor
+            if supervisor is not None
+            else WorkerSupervisor(on_event=self._on_supervisor_event)
+        )
         self.jobs = jobs if jobs is not None else JobManager()
         self.hardware: HardwareReport = (
             hardware_report
             if hardware_report is not None
             else probe_hardware(self.workspace.data_root)
         )
+        self._show_error_dialogs = show_error_dialogs
         self._active_session: SessionHandle | None = None
         self._cleaned_up = False
+        self.current_source_info: dict[str, Any] | None = None
+        self.last_error_message: str | None = None
+        self.in_frame: int | None = None
+        self.out_frame: int | None = None
+        self.last_frame_latency_ms: float | None = None
+
+        self.media_bridge = MediaBridge(self.supervisor, parent=self)
+        self.playback = PlaybackController(parent=self)
 
         self._build_menus()
         self._build_body()
         self._build_status_bar()
+        self._wire_signals()
+        self._wire_shortcuts()
+
+    def _on_supervisor_event(self, role: str, msg: Message) -> None:
+        self.media_bridge.handle_supervisor_event(role, msg)
 
     def _build_menus(self) -> None:
         mb = self.menuBar()
         file_menu = mb.addMenu("&File")
+
+        self.open_action = QAction("&Open Video...", self)
+        self.open_action.setShortcut(QKeySequence("Ctrl+O"))
+        self.open_action.triggered.connect(self._on_open_dialog)
+        file_menu.addAction(self.open_action)
+
+        self.close_clip_action = QAction("&Close Clip", self)
+        self.close_clip_action.setShortcut(QKeySequence("Ctrl+W"))
+        self.close_clip_action.setEnabled(False)
+        self.close_clip_action.triggered.connect(self.close_video)
+        file_menu.addAction(self.close_clip_action)
+
+        file_menu.addSeparator()
         exit_action = QAction("E&xit", self)
         exit_action.triggered.connect(self.close)
         file_menu.addAction(exit_action)
 
         mb.addMenu("&Edit")
-        mb.addMenu("&View")
+
+        view_menu = mb.addMenu("&View")
+        self.zoom_fit_action = QAction("Zoom &Fit", self)
+        self.zoom_fit_action.triggered.connect(lambda: self.viewer_panel.fit_to_view())
+        view_menu.addAction(self.zoom_fit_action)
+
+        self.zoom_100_action = QAction("Zoom &100%", self)
+        self.zoom_100_action.triggered.connect(lambda: self.viewer_panel.zoom_100())
+        view_menu.addAction(self.zoom_100_action)
+
+        self.zoom_in_action = QAction("Zoom &In", self)
+        self.zoom_in_action.setShortcut(QKeySequence("Ctrl+="))
+        self.zoom_in_action.triggered.connect(lambda: self.viewer_panel.zoom_by(1.25))
+        view_menu.addAction(self.zoom_in_action)
+
+        self.zoom_out_action = QAction("Zoom &Out", self)
+        self.zoom_out_action.setShortcut(QKeySequence("Ctrl+-"))
+        self.zoom_out_action.triggered.connect(lambda: self.viewer_panel.zoom_by(0.8))
+        view_menu.addAction(self.zoom_out_action)
+
+        view_menu.addSeparator()
+        self.display_mode_action = QAction("Cycle Display &Mode", self)
+        self.display_mode_action.triggered.connect(lambda: self.viewer_panel.cycle_display_mode())
+        view_menu.addAction(self.display_mode_action)
+
         mb.addMenu("&Help")
 
         # GPU readiness corner widget (docs/07 §1)
@@ -139,12 +222,10 @@ class MainWindow(QMainWindow):
         self.tools_panel = _make_placeholder_panel(
             "TOOLS", "Point (+/−) · Box · Brush · Eraser\nFeather · Size"
         )
-        self.viewer_panel = _make_placeholder_panel(
-            "VIEWER", "Open a video (Ctrl+O) to begin masking."
-        )
-        self.inspector_panel = _make_placeholder_panel(
-            "INSPECTOR", "Source info · Warnings\nQuality · Detail · Edge filter"
-        )
+        self.tools_panel.setMinimumWidth(140)
+        self.viewer_panel = ViewerWidget(central)
+        self.inspector_panel = InspectorPanel(central)
+
         splitter.addWidget(self.tools_panel)
         splitter.addWidget(self.viewer_panel)
         splitter.addWidget(self.inspector_panel)
@@ -152,12 +233,7 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(1, 4)
         splitter.setStretchFactor(2, 1)
 
-        self.timeline_bar = QFrame(central)
-        self.timeline_bar.setFrameShape(QFrame.Shape.StyledPanel)
-        tl_layout = QHBoxLayout(self.timeline_bar)
-        tl_layout.addWidget(QLabel("◀ ▶"))
-        tl_layout.addWidget(QLabel("Timeline slider & mask-state strip"), stretch=1)
-        tl_layout.addWidget(QLabel("frame 0000 / 0000 | 00:00:00"))
+        self.timeline_bar = TimelineWidget(central)
 
         root_layout.addWidget(splitter, stretch=1)
         root_layout.addWidget(self.timeline_bar)
@@ -171,6 +247,181 @@ class MainWindow(QMainWindow):
         sb.addPermanentWidget(self.disk_label)
         self.setStatusBar(sb)
 
+    def _wire_signals(self) -> None:
+        self.media_bridge.clip_opened.connect(self._on_clip_opened)
+        self.media_bridge.clip_open_failed.connect(self._on_clip_open_failed)
+        self.media_bridge.frame_ready.connect(self._on_frame_ready)
+        self.media_bridge.worker_crashed.connect(self._on_worker_crashed)
+
+        self.timeline_bar.frame_selected.connect(self._on_timeline_scrub)
+        self.timeline_bar.play_toggled.connect(self.playback.toggle_play)
+        self.timeline_bar.step_requested.connect(self.playback.step)
+        self.timeline_bar.in_clicked.connect(self.set_in_point)
+        self.timeline_bar.out_clicked.connect(self.set_out_point)
+        self.timeline_bar.clear_range_clicked.connect(self.clear_in_out_range)
+
+        self.playback.frame_requested.connect(self._on_playback_frame_requested)
+        self.playback.playing_changed.connect(self.timeline_bar.set_playing)
+
+    def _wire_shortcuts(self) -> None:
+        bindings: list[tuple[str, Any]] = [
+            ("Space", self.playback.toggle_play),
+            ("Left", lambda: self.playback.step(-1)),
+            ("Right", lambda: self.playback.step(1)),
+            ("Shift+Left", lambda: self.playback.step(-10)),
+            ("Shift+Right", lambda: self.playback.step(10)),
+            ("Home", self.playback.go_home),
+            ("End", self.playback.go_end),
+            ("I", self.set_in_point),
+            ("O", self.set_out_point),
+            ("Z", self.viewer_panel.fit_to_view),
+            ("1", self.viewer_panel.zoom_100),
+            ("M", self.viewer_panel.cycle_display_mode),
+        ]
+        self._shortcuts: list[QShortcut] = []
+        for seq, slot in bindings:
+            sc = QShortcut(QKeySequence(seq), self)
+            sc.setContext(Qt.ShortcutContext.WindowShortcut)
+            sc.activated.connect(slot)
+            self._shortcuts.append(sc)
+
+    def _on_open_dialog(self) -> None:
+        selected, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open Video",
+            "",
+            "Video Files (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.mts *.m2ts);;All Files (*)",
+        )
+        if selected:
+            self.open_video(Path(selected))
+
+    def open_video(self, path: Path) -> None:
+        """Open ``path`` in an ephemeral session via the non-blocking ``media`` worker."""
+        self.close_video()
+        self.last_error_message = None
+
+        try:
+            session = self.workspace.create_session(media_identity={"path": str(path)})
+        except Exception as exc:
+            msg = f"Failed to create workspace session: {exc}"
+            self._show_error("Cannot Open Video", msg)
+            return
+
+        self._active_session = session
+        self.jobs_label.setText(f"Opening {path.name}...")
+        self.media_bridge.open_clip(
+            path,
+            session_id=session.session_id,
+            session_dir=session.session_dir,
+            proxy_max_h=self.config.proxy_max_h,
+        )
+
+    def _on_clip_opened(self, info: dict[str, Any]) -> None:
+        self.current_source_info = info
+        frame_count = int(info.get("frame_count", 0))
+        fps = _parse_fps(info)
+
+        self.in_frame = None
+        self.out_frame = None
+        self.playback.configure(frame_count, fps)
+        self.timeline_bar.configure(frame_count, fps)
+        self.inspector_panel.set_source_info(info)
+        self.close_clip_action.setEnabled(True)
+        self.jobs_label.setText("JOBS: idle")
+
+        if frame_count > 0:
+            self.media_bridge.request_frame(0)
+
+    def _on_clip_open_failed(self, title: str, message: str) -> None:
+        self._close_active_session()
+        self.jobs_label.setText("JOBS: idle")
+        self._show_error(title, message)
+
+    def _on_worker_crashed(self, message: str) -> None:
+        self.playback.pause()
+        self.jobs_label.setText("JOBS: idle")
+        self._show_error("Worker Stopped", message)
+
+    def _show_error(self, title: str, message: str) -> None:
+        self.last_error_message = message
+        logger.warning("%s: %s", title, message)
+        if self._show_error_dialogs:
+            QMessageBox.warning(self, title, message)
+
+    def _on_timeline_scrub(self, index: int) -> None:
+        self.playback.pause()
+        self.playback.set_current_frame(index, emit=False)
+        self.media_bridge.request_frame(index)
+
+    def _on_playback_frame_requested(self, index: int) -> None:
+        self.timeline_bar.set_current_frame(index)
+        self.media_bridge.request_frame(index)
+
+    def _on_frame_ready(self, index: int, image: QImage, latency_ms: float) -> None:
+        self.last_frame_latency_ms = latency_ms
+        self.viewer_panel.set_frame(index, image)
+
+    def set_in_point(self) -> None:
+        if self.playback.frame_count <= 0:
+            return
+        self.in_frame = self.playback.current_frame
+        if self.out_frame is not None and self.in_frame > self.out_frame:
+            self.out_frame = self.in_frame
+        self.playback.set_range(self.in_frame, self.out_frame)
+        self.timeline_bar.set_range(self.in_frame, self.out_frame)
+
+    def set_out_point(self) -> None:
+        if self.playback.frame_count <= 0:
+            return
+        self.out_frame = self.playback.current_frame
+        if self.in_frame is not None and self.out_frame < self.in_frame:
+            self.in_frame = self.out_frame
+        self.playback.set_range(self.in_frame, self.out_frame)
+        self.timeline_bar.set_range(self.in_frame, self.out_frame)
+
+    def clear_in_out_range(self) -> None:
+        self.in_frame = None
+        self.out_frame = None
+        self.playback.clear_range()
+        self.timeline_bar.set_range(None, None)
+
+    def close_video(self) -> None:
+        """Close the active clip and remove its ephemeral session (FR-S01)."""
+        self.playback.reset()
+        self.timeline_bar.reset()
+        self.viewer_panel.clear()
+        self.inspector_panel.clear()
+        self.media_bridge.close_clip()
+        self.current_source_info = None
+        self.in_frame = None
+        self.out_frame = None
+        self.close_clip_action.setEnabled(False)
+        self._close_active_session()
+
+    def _close_active_session(self) -> None:
+        if self._active_session is not None:
+            self._active_session.close(keep_session_for_resume=self.config.keep_session_for_resume)
+            self._active_session = None
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        mime = event.mimeData()
+        if mime is not None and mime.hasUrls():
+            for url in mime.urls():
+                if url.isLocalFile():
+                    event.acceptProposedAction()
+                    return
+        super().dragEnterEvent(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        mime = event.mimeData()
+        if mime is not None and mime.hasUrls():
+            for url in mime.urls():
+                if url.isLocalFile():
+                    self.open_video(Path(url.toLocalFile()))
+                    event.acceptProposedAction()
+                    return
+        super().dropEvent(event)
+
     def update_config(self, new_config: AppConfig) -> None:
         """Replace in-memory config and persist immediately."""
         self.config = new_config
@@ -181,15 +432,15 @@ class MainWindow(QMainWindow):
         if self._cleaned_up:
             return
         self._cleaned_up = True
+        self.playback.reset()
+        self.media_bridge.close_clip()
         try:
             save_config(self.config)
         except Exception:
             logger.exception("Failed to persist config on exit")
         self.jobs.shutdown()
         self.supervisor.shutdown_all()
-        if self._active_session is not None:
-            self._active_session.close(keep_session_for_resume=self.config.keep_session_for_resume)
-            self._active_session = None
+        self._close_active_session()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self.shutdown_services()

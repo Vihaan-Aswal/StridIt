@@ -21,7 +21,10 @@ Authoritative work-package definitions, dependencies, and gates live in `docs/09
 ## Milestones
 
 - [x] **M0**: Platform skeleton (`M0-01`–`M0-13` implemented; Gate M0 closed: `T-D01`, stub `T-D02`, `T-D06`, and manual 10-min `T-U06` `E-M22` all PASS; 59/59 pytest pass)
-- [ ] **M1**: Media core and viewer (`M1-01` to `M1-12`)
+- [x] **M1**: Media core and viewer (`M1-01`–`M1-12` implemented; Gate M1 closed: `T-F04`, `T-F05`, `T-F07`, `T-P03` `E-M25`, and `T-U07` all PASS; `P-01`, `P-02`, `P-06`, `P-13` settled)
+  - `M1-01`–`M1-04`: `SourceInfo`, `FrameIndex`, PyAV `19.0.2` (`P-02`, `E-M23`), `FrameDecoder` (`T-F05` 50/50 exact MD5)
+  - `M1-05`–`M1-06`: byte-budgeted LRU `FrameCache`, `P-01` MJPEG proxy (`E-M24`) + `ProxyService`, `MediaWorker` (`src/vmt/workers/media.py`)
+  - `M1-07`–`M1-12`: `MediaBridge` (coalesced non-blocking IPC), `ViewerWidget` (`P-06` `QImage`), `PlaybackController`, `TimelineWidget`, `MainWindow` open/close/drop + `T-F04` source guard, `InspectorPanel` warnings, `T-U07` HiDPI (100%–200%)
 - [ ] **M2**: Export pipeline (`M2-01` to `M2-08`)
 - [ ] **M3**: Tracker worker (`M3-01` to `M3-09`)
 - [ ] **M4**: Interactive editor (`M4-01` to `M4-08`)
