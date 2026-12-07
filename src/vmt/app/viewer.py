@@ -1,9 +1,16 @@
-"""Proxy/full-frame Qt viewer widget with zoom, pan, and display modes (M1-08, P-06, NFR-P3)."""
+"""Proxy/full-frame Qt viewer widget with mask overlay, zoom/pan, and prompt input.
+
+Satisfies M1-08, M3-07, M3-11, P-06, NFR-P3, and docs/07 §3.
+"""
 
 from __future__ import annotations
 
 import time
+from typing import Literal
 
+import cv2
+import numpy as np
+from numpy.typing import NDArray
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
@@ -11,20 +18,94 @@ from PySide6.QtGui import (
     QMouseEvent,
     QPainter,
     QPaintEvent,
+    QPen,
     QWheelEvent,
 )
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-DISPLAY_MODES: tuple[str, ...] = ("fill", "outline", "matte", "green", "checkerboard")
+DISPLAY_MODES: tuple[str, ...] = (
+    "fill",
+    "outline",
+    "matte",
+    "green",
+    "checkerboard",
+    "source",
+)
+ToolMode = Literal["point_pos", "point_neg", "box", "pan"]
 MIN_ZOOM = 0.25
 MAX_ZOOM = 8.0
 
 
+def _qimage_to_rgb_array(image: QImage) -> NDArray[np.uint8]:
+    rgb_img = image.convertToFormat(QImage.Format.Format_RGB888)
+    w, h = rgb_img.width(), rgb_img.height()
+    bpl = rgb_img.bytesPerLine()
+    ptr = rgb_img.constBits()
+    arr = np.frombuffer(ptr, dtype=np.uint8, count=h * bpl).reshape((h, bpl))
+    return np.ascontiguousarray(arr[:, : w * 3].reshape((h, w, 3)))
+
+
+def _compose_overlay_image(
+    base_image: QImage,
+    mask_u8: NDArray[np.uint8] | None,
+    mode: str,
+) -> QImage:
+    """Build cached composited QImage for ``mode`` off the paint hot-path."""
+    if mask_u8 is None or mode == "source":
+        return base_image
+
+    rgb = _qimage_to_rgb_array(base_image)
+    h, w, _ = rgb.shape
+    mask = mask_u8
+    if mask.shape != (h, w):
+        mask = np.ascontiguousarray(
+            cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST), dtype=np.uint8
+        )
+
+    fg = mask > 127
+    if mode == "matte":
+        out_matte = np.ascontiguousarray(np.repeat(mask[:, :, None], 3, axis=2), dtype=np.uint8)
+        return QImage(out_matte.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
+
+    if mode == "fill":
+        out = rgb.copy()
+        # 45% red tint on foreground mask (docs/07 §3), fast integer blend
+        tint_u16 = np.array([235, 55, 55], dtype=np.uint16)
+        out_fg = (out[fg].astype(np.uint16) * np.uint16(141) + tint_u16 * np.uint16(115)) >> 8
+        out[fg] = out_fg.astype(np.uint8)
+        return QImage(out.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
+
+    if mode == "outline":
+        out = rgb.copy()
+        fg_u8 = (fg.astype(np.uint8)) * 255
+        kernel = np.ones((3, 3), dtype=np.uint8)
+        eroded = cv2.erode(fg_u8, kernel, iterations=1)
+        edge = (fg_u8 > 0) & (eroded == 0)
+        out[edge] = np.array([255, 220, 60], dtype=np.uint8)
+        return QImage(out.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
+
+    if mode == "green":
+        out = np.empty_like(rgb)
+        out[:, :] = np.array([0, 177, 64], dtype=np.uint8)
+        out[fg] = rgb[fg]
+        return QImage(out.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
+
+    if mode == "checkerboard":
+        rgba = np.empty((h, w, 4), dtype=np.uint8)
+        rgba[..., :3] = rgb
+        rgba[..., 3] = np.where(fg, 255, 0).astype(np.uint8)
+        return QImage(rgba.data, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
+
+    return base_image
+
+
 class ViewerWidget(QWidget):
-    """Aspect-preserving ``QImage`` video viewer (P-06 settled on QImage per E-M12)."""
+    """Aspect-preserving ``QImage`` video viewer with mask overlay and prompt capture."""
 
     zoom_changed = Signal(float)
     display_mode_changed = Signal(str)
+    point_prompted = Signal(float, float, int)  # (x, y, label: 1=pos, 0=neg)
+    box_prompted = Signal(float, float, float, float)  # (x0, y0, x1, y1)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -33,6 +114,8 @@ class ViewerWidget(QWidget):
         self.setMouseTracking(True)
 
         self._image: QImage | None = None
+        self._mask_u8: NDArray[np.uint8] | None = None
+        self._composited: QImage | None = None
         self._current_index: int = -1
         self._fit_mode: bool = True
         self._zoom: float = 1.0
@@ -41,6 +124,13 @@ class ViewerWidget(QWidget):
         self._last_mouse_pos = QPointF(0.0, 0.0)
         self._space_held: bool = False
         self._display_mode_idx: int = 0
+        self._tool_mode: ToolMode = "point_pos"
+
+        self._points: list[tuple[float, float, int]] = []
+        self._box: tuple[float, float, float, float] | None = None
+        self._prompt_frame_index: int = -1
+        self._box_drag_start: tuple[float, float] | None = None
+        self._box_drag_cur: tuple[float, float] | None = None
 
         self.paint_count: int = 0
         self.last_paint_ms: float = 0.0
@@ -52,6 +142,10 @@ class ViewerWidget(QWidget):
     @property
     def display_mode(self) -> str:
         return DISPLAY_MODES[self._display_mode_idx]
+
+    @property
+    def tool_mode(self) -> ToolMode:
+        return self._tool_mode
 
     @property
     def effective_zoom(self) -> float:
@@ -67,18 +161,66 @@ class ViewerWidget(QWidget):
     def has_frame(self) -> bool:
         return self._image is not None and not self._image.isNull()
 
+    def set_tool_mode(self, mode: ToolMode) -> None:
+        self._tool_mode = mode
+        self._box_drag_start = None
+        self._box_drag_cur = None
+        self.update()
+
     def set_space_pan(self, active: bool) -> None:
         self._space_held = active
 
-    def set_frame(self, index: int, image: QImage) -> None:
-        """Display ``image`` for frame ``index`` and schedule a repaint."""
+    def _rebuild_composite(self) -> None:
+        if self._image is None or self._image.isNull():
+            self._composited = None
+            return
+        self._composited = _compose_overlay_image(self._image, self._mask_u8, self.display_mode)
+
+    def set_frame(
+        self,
+        index: int,
+        image: QImage,
+        *,
+        mask_u8: NDArray[np.uint8] | None = None,
+    ) -> None:
+        """Display ``image`` (and optional ``mask_u8``) for frame ``index``."""
+        if self._prompt_frame_index != index:
+            self._points = []
+            self._box = None
+            self._prompt_frame_index = index
         self._current_index = index
         self._image = image
+        self._mask_u8 = mask_u8
+        self._rebuild_composite()
+        self.update()
+
+    def set_mask(self, mask_u8: NDArray[np.uint8] | None) -> None:
+        """Update only the mask overlay on the currently displayed frame."""
+        self._mask_u8 = mask_u8
+        self._rebuild_composite()
+        self.update()
+
+    def set_prompts(
+        self,
+        points: list[tuple[float, float, int]],
+        box: tuple[float, float, float, float] | None = None,
+        *,
+        frame_index: int | None = None,
+    ) -> None:
+        """Update visible point/box prompt markers in proxy-image coordinates."""
+        self._points = list(points)
+        self._box = box
+        self._prompt_frame_index = self._current_index if frame_index is None else frame_index
         self.update()
 
     def clear(self) -> None:
         """Reset viewer to the empty placeholder state."""
         self._image = None
+        self._mask_u8 = None
+        self._composited = None
+        self._points = []
+        self._box = None
+        self._prompt_frame_index = -1
         self._current_index = -1
         self._fit_mode = True
         self._zoom = 1.0
@@ -111,6 +253,7 @@ class ViewerWidget(QWidget):
     def cycle_display_mode(self) -> str:
         self._display_mode_idx = (self._display_mode_idx + 1) % len(DISPLAY_MODES)
         mode = self.display_mode
+        self._rebuild_composite()
         self.display_mode_changed.emit(mode)
         self.update()
         return mode
@@ -125,6 +268,27 @@ class ViewerWidget(QWidget):
         cx = (self.width() - dw) * 0.5 + self._pan_offset.x()
         cy = (self.height() - dh) * 0.5 + self._pan_offset.y()
         return QRectF(cx, cy, dw, dh)
+
+    def widget_to_image_coords(self, pos: QPointF) -> tuple[float, float] | None:
+        """Map widget coordinates to proxy-image pixel coordinates, or ``None`` if outside."""
+        if self._image is None or self._image.isNull():
+            return None
+        dst = self.target_rect()
+        if dst.width() <= 0.0 or dst.height() <= 0.0:
+            return None
+        if not dst.contains(pos):
+            return None
+        ix = ((pos.x() - dst.x()) / dst.width()) * self._image.width()
+        iy = ((pos.y() - dst.y()) / dst.height()) * self._image.height()
+        ix = max(0.0, min(float(self._image.width() - 1), ix))
+        iy = max(0.0, min(float(self._image.height() - 1), iy))
+        return ix, iy
+
+    def _image_to_widget_point(self, ix: float, iy: float, dst: QRectF) -> QPointF:
+        assert self._image is not None
+        wx = dst.x() + (ix / max(1, self._image.width())) * dst.width()
+        wy = dst.y() + (iy / max(1, self._image.height())) * dst.height()
+        return QPointF(wx, wy)
 
     def _draw_checkerboard(self, painter: QPainter, rect: QRectF, tile: int = 16) -> None:
         c1 = QColor(34, 34, 38)
@@ -165,11 +329,36 @@ class ViewerWidget(QWidget):
 
             dst = self.target_rect()
             if not self._fit_mode and abs(self._zoom - 1.0) < 1e-6:
-                # 100% zoom: pixel-exact nearest-neighbor draw
                 painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
             else:
                 painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            painter.drawImage(dst, self._image)
+
+            img_to_draw = self._composited if self._composited is not None else self._image
+            painter.drawImage(dst, img_to_draw)
+
+            # Draw active box prompt or live drag box
+            prompts_match = self._prompt_frame_index == self._current_index
+            active_box = self._box if prompts_match else None
+            if self._box_drag_start is not None and self._box_drag_cur is not None:
+                x0, y0 = self._box_drag_start
+                x1, y1 = self._box_drag_cur
+                active_box = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+
+            if active_box is not None:
+                p0 = self._image_to_widget_point(active_box[0], active_box[1], dst)
+                p1 = self._image_to_widget_point(active_box[2], active_box[3], dst)
+                pen = QPen(QColor(250, 210, 60), 2, Qt.PenStyle.DashLine)
+                painter.setPen(pen)
+                painter.drawRect(QRectF(p0, p1))
+
+            # Draw point prompts only for the currently displayed frame
+            if prompts_match:
+                for px, py, lbl in self._points:
+                    wp = self._image_to_widget_point(px, py, dst)
+                    color = QColor(65, 220, 110) if lbl == 1 else QColor(235, 70, 70)
+                    painter.setPen(QPen(QColor(15, 15, 15), 2))
+                    painter.setBrush(color)
+                    painter.drawEllipse(wp, 5.0, 5.0)
         finally:
             painter.end()
             self.paint_count += 1
@@ -184,14 +373,39 @@ class ViewerWidget(QWidget):
         event.accept()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.MiddleButton or (
-            event.button() == Qt.MouseButton.LeftButton and self._space_held
+        if (
+            event.button() == Qt.MouseButton.MiddleButton
+            or (event.button() == Qt.MouseButton.LeftButton and self._space_held)
+            or (event.button() == Qt.MouseButton.LeftButton and self._tool_mode == "pan")
         ):
             self._panning = True
             self._last_mouse_pos = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
+
+        if self.has_frame:
+            coords = self.widget_to_image_coords(event.position())
+            if coords is not None:
+                ix, iy = coords
+                if event.button() == Qt.MouseButton.RightButton:
+                    label = 1 if self._tool_mode == "point_neg" else 0
+                    self.point_prompted.emit(ix, iy, label)
+                    event.accept()
+                    return
+                if event.button() == Qt.MouseButton.LeftButton:
+                    if self._tool_mode == "box":
+                        self._box_drag_start = (ix, iy)
+                        self._box_drag_cur = (ix, iy)
+                        self.update()
+                        event.accept()
+                        return
+                    alt_held = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+                    label = 0 if (alt_held or self._tool_mode == "point_neg") else 1
+                    self.point_prompted.emit(ix, iy, label)
+                    event.accept()
+                    return
+
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
@@ -203,12 +417,29 @@ class ViewerWidget(QWidget):
             self.update()
             event.accept()
             return
+        if self._box_drag_start is not None:
+            coords = self.widget_to_image_coords(event.position())
+            if coords is not None:
+                self._box_drag_cur = coords
+                self.update()
+            event.accept()
+            return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if self._panning:
             self._panning = False
             self.unsetCursor()
+            event.accept()
+            return
+        if self._box_drag_start is not None and event.button() == Qt.MouseButton.LeftButton:
+            x0, y0 = self._box_drag_start
+            x1, y1 = self._box_drag_cur if self._box_drag_cur is not None else (x0, y0)
+            self._box_drag_start = None
+            self._box_drag_cur = None
+            if abs(x1 - x0) >= 4.0 and abs(y1 - y0) >= 4.0:
+                self.box_prompted.emit(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+            self.update()
             event.accept()
             return
         super().mouseReleaseEvent(event)

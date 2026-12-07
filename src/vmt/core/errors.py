@@ -78,6 +78,10 @@ def exception_to_vmt_error(exc: BaseException) -> VmtError:
     """Convert any exception into a ``VmtError`` (unknown -> ``E_INTERNAL``)."""
     if isinstance(exc, VmtError):
         return exc
+    if isinstance(exc, TimeoutError):
+        return InternalError(
+            str(exc) or "Operation timed out waiting for the worker. Please try again."
+        )
     return InternalError(str(exc) or exc.__class__.__name__)
 
 

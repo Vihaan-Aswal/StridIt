@@ -197,6 +197,18 @@ class TrackerWorker(WorkerBase):
             )
 
         t0 = time.perf_counter()
+        if isinstance(self._state, dict) and self._state.get("tracking_has_started", False):
+            self._predictor.reset_state(self._state)
+
+        if bool(msg.payload.get("reset_frame_logits", False)) and isinstance(self._state, dict):
+            temp_per_obj = self._state.get("temp_output_dict_per_obj")
+            if isinstance(temp_per_obj, dict):
+                for obj_temp in temp_per_obj.values():
+                    if isinstance(obj_temp, dict):
+                        for storage in obj_temp.values():
+                            if isinstance(storage, dict):
+                                storage.pop(local_idx, None)
+
         raw_mask = msg.payload.get("mask")
         with self._guard.guard_cuda_oom(), torch.inference_mode():
             if isinstance(raw_mask, dict):
@@ -318,6 +330,9 @@ class TrackerWorker(WorkerBase):
             self._logger.info("Propagation thread started: passes=%s", passes)
             with self._guard.guard_cuda_oom(), torch.inference_mode():
                 for start_idx, max_track, reverse in passes:
+                    if self._cancel_event.is_set():
+                        cancelled = True
+                        break
                     t_prev = time.perf_counter()
                     for out_local, _obj_ids, out_logits in self._predictor.propagate_in_video(
                         self._state,

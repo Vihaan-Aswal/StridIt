@@ -16,15 +16,16 @@ from PySide6.QtWidgets import (
 
 
 class MaskStateStrip(QWidget):
-    """Color strip above the slider: grey=none, blue=AI, orange=locked (docs/07 §1)."""
+    """Color strip above the slider: grey=none, blue=AI, orange=locked, red=lost, yellow=cut."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedHeight(8)
+        self.setFixedHeight(10)
         self._total_frames: int = 0
         self._in_frame: int | None = None
         self._out_frame: int | None = None
         self._states: dict[int, str] = {}
+        self._scene_cuts: list[int] = []
 
     def set_total_frames(self, total: int) -> None:
         self._total_frames = max(0, total)
@@ -37,6 +38,10 @@ class MaskStateStrip(QWidget):
 
     def set_frame_states(self, states: dict[int, str]) -> None:
         self._states = dict(states)
+        self.update()
+
+    def set_scene_cuts(self, cuts: list[int]) -> None:
+        self._scene_cuts = list(cuts)
         self.update()
 
     def paintEvent(self, event: QPaintEvent) -> None:
@@ -74,10 +79,17 @@ class MaskStateStrip(QWidget):
                     if state == "locked"
                     else QColor(64, 132, 224)
                     if state == "ai"
+                    else QColor(215, 65, 65)
+                    if state == "lost"
                     else QColor(70, 72, 78)
                 )
                 x = (idx / self._total_frames) * w
                 painter.fillRect(QRectF(x, 0.0, frame_w, h), color)
+
+            for cut_idx in self._scene_cuts:
+                if 0 <= cut_idx < self._total_frames:
+                    cx = (cut_idx / self._total_frames) * w
+                    painter.fillRect(QRectF(cx, 0.0, 2.0, h), QColor(245, 210, 60))
         finally:
             painter.end()
 
@@ -199,6 +211,7 @@ class TimelineWidget(QFrame):
         self.strip.set_total_frames(self._frame_count)
         self.strip.set_range(None, None)
         self.strip.set_frame_states({})
+        self.strip.set_scene_cuts([])
         self._set_controls_enabled(self._frame_count > 0)
         self.set_playing(False)
         self._update_readout(0)

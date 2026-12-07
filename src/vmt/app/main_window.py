@@ -10,12 +10,16 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import threading
 import time
 from collections.abc import Callable
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+import cv2
+import numpy as np
+from numpy.typing import NDArray
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import (
     QAction,
@@ -48,17 +52,33 @@ from vmt.app.inspector import InspectorPanel
 from vmt.app.media_bridge import MediaBridge
 from vmt.app.playback import PlaybackController
 from vmt.app.timeline import TimelineWidget
-from vmt.app.viewer import ViewerWidget
+from vmt.app.tools_panel import ToolsPanel
+from vmt.app.viewer import ToolMode, ViewerWidget
 from vmt.core.config import AppConfig, load_config, save_config
-from vmt.core.errors import CancelledError, VmtError, exception_to_vmt_error, format_error_for_user
-from vmt.core.hardware import HardwareReport, probe_hardware
+from vmt.core.errors import (
+    CancelledError,
+    MessageKey,
+    VmtError,
+    exception_to_vmt_error,
+    format_error_for_user,
+    format_user_message,
+)
+from vmt.core.hardware import (
+    MIN_NVIDIA_DRIVER_STR,
+    MIN_RECOMMENDED_VRAM_MB,
+    HardwareReport,
+    probe_hardware,
+)
 from vmt.core.identity import APP_TITLE
 from vmt.core.jobs import JobContext, JobManager
 from vmt.core.protocol import Message
-from vmt.core.shm import PixelFormat, ShmSenderChannel
+from vmt.core.shm import FrameDescriptor, PixelFormat, ShmSenderChannel, read_shm_frame
 from vmt.core.supervisor import WorkerSupervisor
 from vmt.core.workspace import SessionHandle, WorkspaceManager
+from vmt.pipeline.mask_store import MaskStore
 from vmt.pipeline.presets import select_export_frame_rate
+from vmt.pipeline.proxy import compute_proxy_dimensions
+from vmt.pipeline.segments import plan_segments
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +126,16 @@ def _parse_fps(info: dict[str, Any]) -> float:
     return 24.0
 
 
+def _compute_ai_gate_reason(hw: HardwareReport) -> str | None:
+    if hw.selected_gpu is None:
+        return format_user_message(MessageKey.NO_SUPPORTED_GPU, gpu="none")
+    if hw.selected_gpu.vram_total_mb < MIN_RECOMMENDED_VRAM_MB:
+        return format_user_message(MessageKey.NO_SUPPORTED_GPU, gpu=hw.selected_gpu.name)
+    if not hw.driver_meets_minimum:
+        return format_user_message(MessageKey.DRIVER_TOO_OLD, min=MIN_NVIDIA_DRIVER_STR)
+    return None
+
+
 class MainWindow(QMainWindow):
     """Primary single-window application shell (docs/07 §1)."""
 
@@ -113,6 +143,13 @@ class MainWindow(QMainWindow):
     _export_done_sig = Signal(str)
     _export_failed_sig = Signal(str, str)
     _export_cancelled_sig = Signal()
+    _prompt_mask_sig = Signal(int, object)
+    _track_mask_sig = Signal(int, int, object, int)
+    _track_progress_sig = Signal(int, int, int, str)
+    _track_done_sig = Signal(int, int, bool)
+    _track_failed_sig = Signal(int, str, str)
+    _status_msg_sig = Signal(str)
+    _prompt_failed_sig = Signal(str)
 
     def __init__(
         self,
@@ -155,6 +192,25 @@ class MainWindow(QMainWindow):
         self.last_frame_latency_ms: float | None = None
         self.last_export_path: Path | None = None
         self._active_job_id: str | None = None
+        self.ai_disabled_reason: str | None = _compute_ai_gate_reason(self.hardware)
+        self._mask_store: MaskStore | None = None
+        self._frame_prompts: dict[
+            int, tuple[list[tuple[float, float, int]], tuple[float, float, float, float] | None]
+        ] = {}
+        self._strip_states: dict[int, str] = {}
+        self._loaded_tracker_seg: tuple[int, int] | None = None
+        self._track_done_event = threading.Event()
+        self._track_error_msg: str | None = None
+        self._tracker_load_lock = threading.Lock()
+        self._tracker_loaded = False
+        self._prompt_lock = threading.Lock()
+        self._prompt_inflight = False
+        self._pending_prompt_frame: int | None = None
+        self._prompt_reset_frames: set[int] = set()
+        self._error_dialog_open = False
+        self._track_run_seq: int = 0
+        self._active_track_run_id: int | None = None
+        self._cancelling_track: bool = False
 
         self.media_bridge = MediaBridge(self.supervisor, parent=self)
         self.playback = PlaybackController(parent=self)
@@ -164,9 +220,45 @@ class MainWindow(QMainWindow):
         self._build_status_bar()
         self._wire_signals()
         self._wire_shortcuts()
+        self.tools_panel.set_ai_enabled(self.hardware.ai_ready, self.ai_disabled_reason)
 
     def _on_supervisor_event(self, role: str, msg: Message) -> None:
         self.media_bridge.handle_supervisor_event(role, msg)
+        if role != "tracker":
+            return
+        if msg.name == "track.mask":
+            desc = FrameDescriptor.from_dict(msg.payload["mask"])
+            raw = read_shm_frame(desc)
+            with contextlib.suppress(Exception):
+                self.supervisor.send_command("tracker", "shm.ack", {"shm": desc.shm})
+            run_id = self._active_track_run_id
+            if run_id is None or self._cancelling_track:
+                return
+            mask_u8 = np.frombuffer(raw, dtype=np.uint8).reshape((desc.h, desc.w)).copy()
+            fidx = int(msg.payload["frame"])
+            area_px = int(msg.payload.get("area_px", 0))
+            if self._mask_store is not None:
+                self._mask_store.put_mask(fidx, mask_u8, key_flag="ai")
+            self._track_mask_sig.emit(run_id, fidx, mask_u8, area_px)
+        elif msg.name == "progress":
+            run_id = self._active_track_run_id
+            if run_id is None or self._cancelling_track:
+                return
+            done = int(msg.payload.get("done", 0))
+            total = int(msg.payload.get("total", 1))
+            eta_s = float(msg.payload.get("eta_s", 0.0))
+            self._track_progress_sig.emit(run_id, done, total, f"ETA {eta_s:.1f}s")
+        elif msg.name == "track.done":
+            self._track_error_msg = None
+            self._track_done_event.set()
+        elif msg.name == "track.error":
+            self._track_error_msg = str(msg.payload.get("detail", "Tracking failed."))
+            self._track_done_event.set()
+        elif msg.name == "worker.crashed":
+            self._tracker_loaded = False
+            self._loaded_tracker_seg = None
+            self._track_error_msg = "Tracker worker stopped unexpectedly."
+            self._track_done_event.set()
 
     def _build_menus(self) -> None:
         mb = self.menuBar()
@@ -241,10 +333,7 @@ class MainWindow(QMainWindow):
         root_layout.setSpacing(6)
 
         splitter = QSplitter(Qt.Orientation.Horizontal, central)
-        self.tools_panel = _make_placeholder_panel(
-            "TOOLS", "Point (+/−) · Box · Brush · Eraser\nFeather · Size"
-        )
-        self.tools_panel.setMinimumWidth(140)
+        self.tools_panel = ToolsPanel(central)
         self.viewer_panel = ViewerWidget(central)
         self.inspector_panel = InspectorPanel(central)
 
@@ -298,6 +387,25 @@ class MainWindow(QMainWindow):
         self._export_failed_sig.connect(self._on_export_failed_ui)
         self._export_cancelled_sig.connect(self._on_export_cancelled_ui)
 
+        self.tools_panel.tool_selected.connect(self._on_tool_selected)
+        self.tools_panel.undo_prompt_clicked.connect(self.undo_prompt)
+        self.tools_panel.clear_prompts_clicked.connect(self.clear_frame_prompts)
+        self.tools_panel.track_forward_clicked.connect(lambda: self.start_tracking("forward"))
+        self.tools_panel.track_range_clicked.connect(lambda: self.start_tracking("range"))
+        self.tools_panel.track_full_clicked.connect(lambda: self.start_tracking("full"))
+        self.tools_panel.cancel_track_clicked.connect(self.cancel_active_job)
+
+        self.viewer_panel.point_prompted.connect(self._on_point_prompted)
+        self.viewer_panel.box_prompted.connect(self._on_box_prompted)
+
+        self._prompt_mask_sig.connect(self._on_prompt_mask_ui)
+        self._track_mask_sig.connect(self._on_track_mask_ui)
+        self._track_progress_sig.connect(self._on_track_progress_ui)
+        self._track_done_sig.connect(self._on_track_done_ui)
+        self._track_failed_sig.connect(self._on_track_failed_ui)
+        self._status_msg_sig.connect(self._on_status_msg_ui)
+        self._prompt_failed_sig.connect(self._on_prompt_failed_ui)
+
     def _wire_shortcuts(self) -> None:
         bindings: list[tuple[str, Any]] = [
             ("Space", self.playback.toggle_play),
@@ -312,6 +420,8 @@ class MainWindow(QMainWindow):
             ("Z", self.viewer_panel.fit_to_view),
             ("1", self.viewer_panel.zoom_100),
             ("M", self.viewer_panel.cycle_display_mode),
+            ("T", lambda: self.start_tracking("forward")),
+            ("Escape", self.cancel_active_job),
         ]
         self._shortcuts: list[QShortcut] = []
         for seq, slot in bindings:
@@ -365,6 +475,19 @@ class MainWindow(QMainWindow):
         self.export_action.setEnabled(True)
         self.jobs_label.setText("JOBS: idle")
 
+        self._frame_prompts.clear()
+        self._strip_states.clear()
+        self._loaded_tracker_seg = None
+        if self._active_session is not None and frame_count > 0:
+            dw = int(info.get("display_w", 1280))
+            dh = int(info.get("display_h", 720))
+            pw, ph = compute_proxy_dimensions(dw, dh, max_h=self.config.proxy_max_h)
+            self._mask_store = MaskStore(self._active_session.session_dir, width=pw, height=ph)
+        else:
+            self._mask_store = None
+        self.tools_panel.set_clip_loaded(frame_count > 0)
+        self._on_tool_selected("point_pos")
+
         if frame_count > 0:
             self.media_bridge.request_frame(0)
 
@@ -381,21 +504,40 @@ class MainWindow(QMainWindow):
     def _show_error(self, title: str, message: str) -> None:
         self.last_error_message = message
         logger.warning("%s: %s", title, message)
-        if self._show_error_dialogs:
-            QMessageBox.warning(self, title, message)
+        if self._show_error_dialogs and not self._error_dialog_open:
+            self._error_dialog_open = True
+            try:
+                QMessageBox.warning(self, title, message)
+            finally:
+                self._error_dialog_open = False
+
+    def _on_status_msg_ui(self, text: str) -> None:
+        self.jobs_label.setText(text)
+
+    def _on_prompt_failed_ui(self, message: str) -> None:
+        self.last_error_message = message
+        logger.warning("Prompt Failed: %s", message)
+        self.jobs_label.setText(f"JOBS: Prompt error — {message}")
 
     def _on_timeline_scrub(self, index: int) -> None:
         self.playback.pause()
         self.playback.set_current_frame(index, emit=False)
+        pts, box = self._frame_prompts.get(index, ([], None))
+        self.viewer_panel.set_prompts(pts, box, frame_index=index)
         self.media_bridge.request_frame(index)
 
     def _on_playback_frame_requested(self, index: int) -> None:
         self.timeline_bar.set_current_frame(index)
+        pts, box = self._frame_prompts.get(index, ([], None))
+        self.viewer_panel.set_prompts(pts, box, frame_index=index)
         self.media_bridge.request_frame(index)
 
     def _on_frame_ready(self, index: int, image: QImage, latency_ms: float) -> None:
         self.last_frame_latency_ms = latency_ms
-        self.viewer_panel.set_frame(index, image)
+        mask_u8 = self._mask_store.get_mask(index) if self._mask_store is not None else None
+        pts, box = self._frame_prompts.get(index, ([], None))
+        self.viewer_panel.set_frame(index, image, mask_u8=mask_u8)
+        self.viewer_panel.set_prompts(pts, box, frame_index=index)
 
     def set_in_point(self) -> None:
         if self.playback.frame_count <= 0:
@@ -428,12 +570,473 @@ class MainWindow(QMainWindow):
         self.viewer_panel.clear()
         self.inspector_panel.clear()
         self.media_bridge.close_clip()
+        if self.supervisor.is_running("tracker"):
+            with contextlib.suppress(Exception):
+                self.supervisor.send_command("tracker", "track.close_segment", {})
         self.current_source_info = None
+        self._mask_store = None
+        self._frame_prompts.clear()
+        self._strip_states.clear()
+        self._loaded_tracker_seg = None
+        with self._prompt_lock:
+            self._pending_prompt_frame = None
         self.in_frame = None
         self.out_frame = None
         self.close_clip_action.setEnabled(False)
         self.export_action.setEnabled(False)
+        self.tools_panel.set_clip_loaded(False)
+        self.tools_panel.set_tracking_active(False)
         self._close_active_session()
+
+    def _on_tool_selected(self, mode_str: str) -> None:
+        mode: ToolMode = mode_str  # type: ignore[assignment]
+        self.viewer_panel.set_tool_mode(mode)
+        self.tools_panel.set_tool_mode(mode)
+
+    def _on_point_prompted(self, px: float, py: float, label: int) -> None:
+        if not self.hardware.ai_ready:
+            self._show_error("AI Unavailable", self.ai_disabled_reason or "GPU unavailable.")
+            return
+        if self.current_source_info is None or self._mask_store is None:
+            return
+        idx = self.playback.current_frame
+        pts, box = self._frame_prompts.get(idx, ([], None))
+        new_pts = [*pts, (px, py, label)]
+        self._frame_prompts[idx] = (new_pts, box)
+        self.viewer_panel.set_prompts(new_pts, box, frame_index=idx)
+        self._run_prompt_async(idx)
+
+    def _on_box_prompted(self, x0: float, y0: float, x1: float, y1: float) -> None:
+        if not self.hardware.ai_ready:
+            self._show_error("AI Unavailable", self.ai_disabled_reason or "GPU unavailable.")
+            return
+        if self.current_source_info is None or self._mask_store is None:
+            return
+        idx = self.playback.current_frame
+        pts, _ = self._frame_prompts.get(idx, ([], None))
+        new_box = (x0, y0, x1, y1)
+        self._frame_prompts[idx] = (pts, new_box)
+        self.viewer_panel.set_prompts(pts, new_box, frame_index=idx)
+        self._run_prompt_async(idx)
+
+    def undo_prompt(self) -> None:
+        idx = self.playback.current_frame
+        pts, box = self._frame_prompts.get(idx, ([], None))
+        if pts:
+            new_pts = pts[:-1]
+            if new_pts or box is not None:
+                self._frame_prompts[idx] = (new_pts, box)
+                self._prompt_reset_frames.add(idx)
+                self.viewer_panel.set_prompts(new_pts, box, frame_index=idx)
+                self._run_prompt_async(idx)
+            else:
+                self.clear_frame_prompts()
+        elif box is not None:
+            self.clear_frame_prompts()
+
+    def clear_frame_prompts(self) -> None:
+        idx = self.playback.current_frame
+        self._frame_prompts.pop(idx, None)
+        self._prompt_reset_frames.add(idx)
+        self.viewer_panel.set_prompts([], None, frame_index=idx)
+        self.viewer_panel.set_mask(None)
+        if self._mask_store is not None:
+            h, w = self._mask_store.height, self._mask_store.width
+            self._mask_store.put_mask(
+                idx, np.zeros((h, w), dtype=np.uint8), key_flag="ai", force=True
+            )
+        self._strip_states.pop(idx, None)
+        self.timeline_bar.strip.set_frame_states(self._strip_states)
+
+    def _ensure_tracker_loaded(self, session: SessionHandle) -> None:
+        with self._tracker_load_lock:
+            if self._tracker_loaded and self.supervisor.is_running("tracker"):
+                return
+            self._tracker_loaded = False
+            self._loaded_tracker_seg = None
+            self._status_msg_sig.emit("JOBS: Loading tracker model...")
+            if not self.supervisor.is_running("tracker"):
+                self.supervisor.start_worker("tracker", handshake_timeout=30.0)
+            self.supervisor.send_command(
+                "tracker",
+                "track.load",
+                {"vram_cap_gb": self.config.vram_cap_gb, "session_id": session.session_id},
+            ).result(timeout=90.0)
+            self._tracker_loaded = True
+
+    def _run_prompt_async(self, frame_idx: int) -> None:
+        if (
+            self.current_source_info is None
+            or self._active_session is None
+            or self._mask_store is None
+        ):
+            return
+        session = self._active_session
+        store = self._mask_store
+        pts_init, box_init = self._frame_prompts.get(frame_idx, ([], None))
+        if not pts_init and box_init is None:
+            return
+
+        with self._prompt_lock:
+            if self._prompt_inflight:
+                self._pending_prompt_frame = frame_idx
+                return
+            self._prompt_inflight = True
+            self._pending_prompt_frame = None
+
+        def _worker_prompt() -> None:
+            target_frame: int | None = frame_idx
+            try:
+                while target_frame is not None:
+                    if self._cleaned_up or self._active_session is not session:
+                        break
+                    try:
+                        pts, box = self._frame_prompts.get(target_frame, ([], None))
+                        if pts or box is not None:
+                            self._ensure_tracker_loaded(session)
+                            seg = self._loaded_tracker_seg
+                            if seg != (target_frame, 1):
+                                seg_dir = session.session_dir / f"track_prompt_{target_frame}"
+                                self._status_msg_sig.emit("JOBS: Preparing frame...")
+                                self.supervisor.send_command(
+                                    "media",
+                                    "media.proxy_segment",
+                                    {
+                                        "start": target_frame,
+                                        "count": 1,
+                                        "dir": str(seg_dir),
+                                    },
+                                ).result(timeout=90.0)
+                                self._status_msg_sig.emit("JOBS: Initializing tracker...")
+                                self.supervisor.send_command(
+                                    "tracker",
+                                    "track.open_segment",
+                                    {
+                                        "dir": str(seg_dir),
+                                        "start": target_frame,
+                                        "count": 1,
+                                    },
+                                ).result(timeout=90.0)
+                                self._loaded_tracker_seg = (target_frame, 1)
+
+                            pts, box = self._frame_prompts.get(target_frame, ([], None))
+                            if pts or box is not None:
+                                self._status_msg_sig.emit("JOBS: Computing mask...")
+                                reset_logits = target_frame in self._prompt_reset_frames
+                                self._prompt_reset_frames.discard(target_frame)
+                                payload: dict[str, Any] = {
+                                    "frame": target_frame,
+                                    "clear_old_points": True,
+                                    "reset_frame_logits": reset_logits,
+                                }
+                                if pts:
+                                    payload["points"] = [
+                                        {"x": x, "y": y, "label": lbl} for x, y, lbl in pts
+                                    ]
+                                if box is not None:
+                                    payload["box"] = [box[0], box[1], box[2], box[3]]
+
+                                res = self.supervisor.send_command(
+                                    "tracker", "track.prompt", payload
+                                ).result(timeout=30.0)
+                                desc = FrameDescriptor.from_dict(res.payload["mask"])
+                                raw = read_shm_frame(desc)
+                                self.supervisor.send_command(
+                                    "tracker", "shm.ack", {"shm": desc.shm}
+                                )
+                                mask_u8 = (
+                                    np.frombuffer(raw, dtype=np.uint8)
+                                    .reshape((desc.h, desc.w))
+                                    .copy()
+                                )
+                                self._prompt_mask_sig.emit(target_frame, mask_u8)
+                                self._status_msg_sig.emit("JOBS: idle")
+                                store.put_mask(target_frame, mask_u8, key_flag="locked", force=True)
+                    except VmtError as exc:
+                        self._prompt_failed_sig.emit(format_error_for_user(exc))
+                    except Exception as exc:
+                        self._prompt_failed_sig.emit(
+                            format_error_for_user(exception_to_vmt_error(exc))
+                        )
+
+                    with self._prompt_lock:
+                        if (
+                            self._pending_prompt_frame is not None
+                            and not self._cleaned_up
+                            and self._active_session is session
+                        ):
+                            target_frame = self._pending_prompt_frame
+                            self._pending_prompt_frame = None
+                        else:
+                            target_frame = None
+            finally:
+                with self._prompt_lock:
+                    self._prompt_inflight = False
+                    self._pending_prompt_frame = None
+
+        threading.Thread(target=_worker_prompt, name="vmt-prompt", daemon=True).start()
+
+    def start_tracking(self, mode: Literal["forward", "range", "full"] = "forward") -> str:
+        """Run segmented EdgeTAM propagation on ``JobManager`` (M3-11, FR-T02, FR-T03)."""
+        if not self.hardware.ai_ready:
+            self._show_error("AI Unavailable", self.ai_disabled_reason or "GPU unavailable.")
+            return ""
+        if (
+            self.current_source_info is None
+            or self._active_session is None
+            or self._mask_store is None
+        ):
+            raise RuntimeError("No open clip session for tracking")
+
+        info = dict(self.current_source_info)
+        session = self._active_session
+        store = self._mask_store
+        total_frames = int(info["frame_count"])
+        cur = self.playback.current_frame
+
+        if mode == "forward":
+            start_f, end_f, anchor_f = cur, total_frames - 1, cur
+        elif mode == "range":
+            lo = 0 if self.in_frame is None else max(0, min(self.in_frame, total_frames - 1))
+            hi = (
+                total_frames - 1
+                if self.out_frame is None
+                else max(0, min(self.out_frame, total_frames - 1))
+            )
+            if lo > hi:
+                lo, hi = hi, lo
+            start_f, end_f = lo, hi
+            anchor_f = max(lo, min(cur, hi))
+        else:
+            start_f, end_f = 0, total_frames - 1
+            anchor_f = cur
+
+        def _has_seed(fidx: int) -> bool:
+            pts_f, box_f = self._frame_prompts.get(fidx, ([], None))
+            if pts_f or box_f is not None:
+                return True
+            if store.get_key_flag(fidx) == "locked":
+                m = store.get_mask(fidx)
+                return m is not None and int(np.count_nonzero(m)) > 0
+            return False
+
+        if not _has_seed(anchor_f):
+            candidates = [f for f in range(start_f, end_f + 1) if _has_seed(f)]
+            if not candidates:
+                self._show_error(
+                    "No Prompts",
+                    "Add at least one prompt point or box before tracking.",
+                )
+                return ""
+            anchor_f = min(candidates, key=lambda f: abs(f - cur))
+
+        segments = plan_segments(start_f, end_f, anchor_frame=anchor_f, max_segment_frames=300)
+        self._track_run_seq += 1
+        run_id = self._track_run_seq
+        self._active_track_run_id = run_id
+        self._cancelling_track = False
+
+        self.tools_panel.set_tracking_active(True)
+        self.export_progress_bar.setRange(0, max(1, end_f - start_f + 1))
+        self.export_progress_bar.setValue(0)
+        self.export_progress_bar.setVisible(True)
+        self.cancel_job_btn.setText("Cancel")
+        self.cancel_job_btn.setEnabled(True)
+        self.cancel_job_btn.setVisible(True)
+        self.jobs_label.setText("JOBS: Tracking (0%)")
+
+        def _force_cancel() -> None:
+            if self.supervisor.is_running("tracker"):
+                with contextlib.suppress(Exception):
+                    self.supervisor.send_command("tracker", "track.cancel", {}).result(timeout=1.0)
+                if not self._track_done_event.wait(timeout=0.5):
+                    with contextlib.suppress(Exception):
+                        self.supervisor.stop_worker("tracker", timeout=0.5)
+                    self._tracker_loaded = False
+                    self._loaded_tracker_seg = None
+                    self._track_done_event.set()
+
+        def _run_track(ctx: JobContext) -> None:
+            total_tracked = 0
+            was_cancelled = False
+            try:
+                ctx.check_cancelled()
+                self._ensure_tracker_loaded(session)
+                ctx.check_cancelled()
+                with ShmSenderChannel(session.session_id, "track_ho") as ho_chan:
+                    for seg in segments:
+                        ctx.check_cancelled()
+                        seg_dir = session.session_dir / f"track_seg_{seg.segment_index}"
+                        self.supervisor.send_command(
+                            "media",
+                            "media.proxy_segment",
+                            {"start": seg.start_frame, "count": seg.count, "dir": str(seg_dir)},
+                        ).result(timeout=90.0)
+                        ctx.check_cancelled()
+                        self.supervisor.send_command(
+                            "tracker",
+                            "track.open_segment",
+                            {"dir": str(seg_dir), "start": seg.start_frame, "count": seg.count},
+                        ).result(timeout=90.0)
+                        self._loaded_tracker_seg = (seg.start_frame, seg.count)
+                        ctx.check_cancelled()
+
+                        seed_frame = (
+                            seg.handoff_from_frame
+                            if seg.handoff_from_frame is not None
+                            else anchor_f
+                        )
+                        ho_mask = (
+                            store.get_mask(seed_frame)
+                            if (
+                                seg.handoff_from_frame is not None
+                                or store.get_key_flag(seed_frame) == "locked"
+                            )
+                            else None
+                        )
+                        if ho_mask is not None and int(np.count_nonzero(ho_mask)) > 0:
+                            in_desc = ho_chan.send_frame(
+                                ho_mask.tobytes(), w=store.width, h=store.height, fmt="gray8"
+                            )
+                            p_res = self.supervisor.send_command(
+                                "tracker",
+                                "track.prompt",
+                                {"frame": seed_frame, "mask": in_desc.to_dict()},
+                            ).result(timeout=30.0)
+                            ho_chan.ack(in_desc.shm)
+                        else:
+                            pts, box = self._frame_prompts.get(seed_frame, ([], None))
+                            payload: dict[str, Any] = {"frame": seed_frame}
+                            if pts:
+                                payload["points"] = [
+                                    {"x": x, "y": y, "label": lbl} for x, y, lbl in pts
+                                ]
+                            if box is not None:
+                                payload["box"] = [box[0], box[1], box[2], box[3]]
+                            p_res = self.supervisor.send_command(
+                                "tracker", "track.prompt", payload
+                            ).result(timeout=30.0)
+                        p_desc = FrameDescriptor.from_dict(p_res.payload["mask"])
+                        _ = read_shm_frame(p_desc)
+                        self.supervisor.send_command("tracker", "shm.ack", {"shm": p_desc.shm})
+                        ctx.check_cancelled()
+
+                        prop_from = seg.start_frame if seg.direction == "forward" else seg.end_frame
+                        prop_to = seg.end_frame if seg.direction == "forward" else seg.start_frame
+                        self._track_done_event.clear()
+                        self._track_error_msg = None
+                        self.supervisor.send_command(
+                            "tracker",
+                            "track.propagate",
+                            {"from": prop_from, "to": prop_to, "direction": seg.direction},
+                        ).result(timeout=5.0)
+
+                        while not self._track_done_event.wait(timeout=0.05):
+                            if ctx.cancelled:
+                                with contextlib.suppress(Exception):
+                                    self.supervisor.send_command(
+                                        "tracker", "track.cancel", {}
+                                    ).result(timeout=1.0)
+                                if not self._track_done_event.wait(timeout=0.5):
+                                    with contextlib.suppress(Exception):
+                                        self.supervisor.stop_worker("tracker", timeout=0.5)
+                                    self._tracker_loaded = False
+                                was_cancelled = True
+                                break
+
+                        if self._track_error_msg:
+                            raise RuntimeError(self._track_error_msg)
+                        total_tracked += seg.count
+                        if self.supervisor.is_running("tracker"):
+                            with contextlib.suppress(Exception):
+                                self.supervisor.send_command(
+                                    "tracker", "track.close_segment", {}
+                                ).result(timeout=5.0)
+                        self._loaded_tracker_seg = None
+                        if was_cancelled or ctx.cancelled:
+                            was_cancelled = True
+                            break
+                self._track_done_sig.emit(run_id, total_tracked, was_cancelled)
+            except CancelledError:
+                self._loaded_tracker_seg = None
+                if self.supervisor.is_running("tracker"):
+                    with contextlib.suppress(Exception):
+                        self.supervisor.send_command("tracker", "track.close_segment", {}).result(
+                            timeout=2.0
+                        )
+                self._track_done_sig.emit(run_id, total_tracked, True)
+                raise
+            except VmtError as exc:
+                self._loaded_tracker_seg = None
+                self._track_failed_sig.emit(run_id, "Tracking Failed", format_error_for_user(exc))
+                raise
+            except Exception as exc:
+                self._loaded_tracker_seg = None
+                err = exception_to_vmt_error(exc)
+                self._track_failed_sig.emit(run_id, "Tracking Failed", format_error_for_user(err))
+                raise
+
+        job_id = self.jobs.submit(
+            f"Track {mode}",
+            _run_track,
+            uses_gpu=True,
+            on_force_cancel=_force_cancel,
+        )
+        self._active_job_id = job_id
+        return job_id
+
+    def _on_prompt_mask_ui(self, frame_idx: int, mask_obj: object) -> None:
+        mask_u8: NDArray[np.uint8] = mask_obj  # type: ignore[assignment]
+        self._strip_states[frame_idx] = "locked"
+        self.timeline_bar.strip.set_frame_states(self._strip_states)
+        if self.playback.current_frame == frame_idx:
+            self.viewer_panel.set_mask(mask_u8)
+
+    def _on_track_mask_ui(
+        self, run_id: int, frame_idx: int, mask_obj: object, area_px: int
+    ) -> None:
+        if run_id != self._active_track_run_id or self._cancelling_track:
+            return
+        mask_u8: NDArray[np.uint8] = mask_obj  # type: ignore[assignment]
+        if area_px <= 0:
+            self._strip_states[frame_idx] = "lost"
+        elif self._mask_store is not None and self._mask_store.get_key_flag(frame_idx) == "locked":
+            self._strip_states[frame_idx] = "locked"
+        else:
+            self._strip_states[frame_idx] = "ai"
+        self.timeline_bar.strip.set_frame_states(self._strip_states)
+        if self.playback.current_frame == frame_idx:
+            self.viewer_panel.set_mask(mask_u8)
+
+    def _on_track_progress_ui(self, run_id: int, done: int, total: int, eta_text: str) -> None:
+        if run_id != self._active_track_run_id or self._cancelling_track:
+            return
+        self.export_progress_bar.setMaximum(max(1, total))
+        self.export_progress_bar.setValue(done)
+        pct = int((done / max(1, total)) * 100)
+        self.jobs_label.setText(f"JOBS: Tracking {pct}% · {eta_text}")
+
+    def _on_track_done_ui(self, run_id: int, _count: int, cancelled: bool) -> None:
+        if run_id != self._active_track_run_id:
+            return
+        self._active_track_run_id = None
+        self._cancelling_track = False
+        self.tools_panel.set_tracking_active(False)
+        self._reset_export_bar()
+        self.jobs_label.setText("JOBS: Track cancelled" if cancelled else "JOBS: Tracking done")
+
+    def _on_track_failed_ui(self, run_id: int, title: str, message: str) -> None:
+        if run_id != self._active_track_run_id:
+            return
+        was_cancelling = self._cancelling_track
+        self._active_track_run_id = None
+        self._cancelling_track = False
+        self.tools_panel.set_tracking_active(False)
+        self._reset_export_bar()
+        if was_cancelling:
+            self.jobs_label.setText("JOBS: Track cancelled")
+            return
+        self._show_error(title, message)
 
     def _on_export_dialog(self) -> None:
         if self.current_source_info is None:
@@ -469,7 +1072,14 @@ class MainWindow(QMainWindow):
             else ("rgb24" if request.mode == "composite" else "rgba32")
         )
 
-        def _default_provider(_idx: int, fw: int, fh: int, pfmt: str) -> bytes:
+        def _default_provider(idx: int, fw: int, fh: int, pfmt: str) -> bytes:
+            if pfmt == "gray8" and self._mask_store is not None:
+                stored = self._mask_store.get_mask(idx)
+                if stored is not None:
+                    if stored.shape != (fh, fw):
+                        up = cv2.resize(stored, (fw, fh), interpolation=cv2.INTER_LINEAR)
+                        return np.ascontiguousarray(up, dtype=np.uint8).tobytes()
+                    return stored.tobytes()
             bpp = 1 if pfmt == "gray8" else (3 if pfmt == "rgb24" else 4)
             return bytes([255]) * (fw * fh * bpp)
 
@@ -585,9 +1195,20 @@ class MainWindow(QMainWindow):
         return job_id
 
     def cancel_active_job(self) -> None:
-        if self._active_job_id is not None:
-            self.jobs_label.setText("JOBS: Cancelling...")
-            self.jobs.cancel(self._active_job_id, kill_timeout_sec=1.0)
+        job_id = self._active_job_id
+        if job_id is None:
+            return
+        self._cancelling_track = True
+        self.cancel_job_btn.setText("Cancelling...")
+        self.cancel_job_btn.setEnabled(False)
+        if self._active_track_run_id is not None:
+            self.tools_panel.set_tracking_cancelling()
+        self.jobs_label.setText("JOBS: Cancelling...")
+        threading.Thread(
+            target=lambda: self.jobs.cancel(job_id, kill_timeout_sec=1.0),
+            name="vmt-cancel",
+            daemon=True,
+        ).start()
 
     def _on_export_progress_ui(self, done: int, total: int, eta_text: str) -> None:
         self.export_progress_bar.setMaximum(max(1, total))
@@ -597,6 +1218,8 @@ class MainWindow(QMainWindow):
 
     def _reset_export_bar(self) -> None:
         self.export_progress_bar.setVisible(False)
+        self.cancel_job_btn.setText("Cancel")
+        self.cancel_job_btn.setEnabled(True)
         self.cancel_job_btn.setVisible(False)
         self.jobs_label.setText("JOBS: idle")
         self._active_job_id = None
@@ -648,6 +1271,8 @@ class MainWindow(QMainWindow):
         if self._cleaned_up:
             return
         self._cleaned_up = True
+        self._tracker_loaded = False
+        self._loaded_tracker_seg = None
         self.playback.reset()
         self.media_bridge.close_clip()
         try:

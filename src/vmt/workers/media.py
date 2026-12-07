@@ -15,7 +15,6 @@ from typing import Any
 import cv2
 import numpy as np
 
-from vmt.core.atomic import atomic_write_bytes
 from vmt.core.config import load_config
 from vmt.core.errors import BadInputError
 from vmt.core.protocol import Message
@@ -179,7 +178,7 @@ class MediaWorker(WorkerBase):
         for offset in range(count):
             rgb = proxy.get_frame(start + offset, max_h=max_h)
             jpeg_bytes = _encode_jpeg_q95(rgb)
-            atomic_write_bytes(out_dir / f"{offset:05d}.jpg", jpeg_bytes)
+            (out_dir / f"{offset:05d}.jpg").write_bytes(jpeg_bytes)
 
         return {"dir": str(out_dir), "count": count}
 
@@ -224,7 +223,7 @@ class MediaWorker(WorkerBase):
             else:
                 crop_rgb = np.ascontiguousarray(crop, dtype=np.uint8)
             jpeg_bytes = _encode_jpeg_q95(crop_rgb)
-            atomic_write_bytes(out_dir / f"{offset:05d}.jpg", jpeg_bytes)
+            (out_dir / f"{offset:05d}.jpg").write_bytes(jpeg_bytes)
 
         return {"dir": str(out_dir), "count": count}
 
