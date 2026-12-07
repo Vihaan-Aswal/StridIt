@@ -33,8 +33,12 @@ def main(argv: list[str] | None = None) -> int:
         from vmt.workers.tracker import TrackerWorker
 
         return TrackerWorker().run()
+    if role == "matting":
+        from vmt.workers.matting import MattingWorker
 
-    # Placeholder roles for M1-M5 that still speak handshake/heartbeat cleanly
+        return MattingWorker().run()
+
+    # Placeholder roles for remaining milestones that still speak handshake/heartbeat cleanly
     from vmt.workers.base import WorkerBase
 
     class _StubRoleWorker(WorkerBase):

@@ -1,0 +1,293 @@
+"""Unit tests for M4 Batch 1 headless matting core, MaskStore soft alpha, and MattingWorker."""
+
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+import pytest
+
+from vmt.core.errors import BadInputError, ModelMissingError
+from vmt.core.models import verify_model_weights
+from vmt.core.protocol import Message, make_command
+from vmt.pipeline.mask_store import MaskStore
+from vmt.pipeline.matting import (
+    DEFAULT_MATTING_BUDGET_MP,
+    CropBox,
+    compute_matting_size,
+    mask_bbox_xyxy,
+    paste_alpha_to_full_frame,
+    plan_matting_chunks,
+    prepare_first_mask_crop,
+    scale_and_pad_box,
+)
+from vmt.workers.matting import MatAnyone2Matter, MattingWorker
+from vmt.workers.vram_guard import VramGuard
+
+
+def test_scale_and_pad_box_clamps_and_compute_matting_size_respects_budget() -> None:
+    # Proxy box near top-left edge should clamp to 0
+    box = scale_and_pad_box((2, 3, 202, 303), 1280, 720, 1920, 1080, margin=0.12)
+    assert box.x0 == 0
+    assert box.y0 == 0
+    assert box.x1 <= 1920
+    assert box.y1 <= 1080
+
+    # Large 4K crop should scale down to <= 0.42 MP, even dims, preserving aspect ratio
+    out_w, out_h, scale = compute_matting_size(2400, 1800, budget_mp=DEFAULT_MATTING_BUDGET_MP)
+    assert out_w % 2 == 0 and out_h % 2 == 0
+    assert out_w * out_h <= 420_000
+    assert 0.0 < scale < 1.0
+    assert abs((out_w / out_h) - (2400 / 1800)) < 0.03
+
+    # Small crop must never upscale (s <= 1.0)
+    sw, sh, s_small = compute_matting_size(300, 200, budget_mp=DEFAULT_MATTING_BUDGET_MP)
+    assert sw == 300 and sh == 200 and s_small == 1.0
+
+
+def test_plan_matting_chunks_handles_empty_spans_and_high_waste_splits() -> None:
+    masks: dict[int, np.ndarray[Any, np.dtype[np.uint8]]] = {}
+    for f in range(0, 60):
+        m = np.zeros((180, 320), dtype=np.uint8)
+        if 20 <= f <= 24:
+            # Lost-track empty span in the middle
+            masks[f] = m
+            continue
+        # Moving subject on later frames to trigger waste > 2.0
+        cx = 40 + f * 4
+        m[40:100, min(260, cx) : min(300, cx + 30)] = 255
+        masks[f] = m
+
+    chunks = plan_matting_chunks(
+        0,
+        59,
+        lambda idx: masks.get(idx),
+        320,
+        180,
+        1920,
+        1080,
+        chunk_length=48,
+    )
+    assert len(chunks) >= 3
+    empty_chunks = [c for c in chunks if c.empty]
+    assert len(empty_chunks) == 1
+    assert empty_chunks[0].start_frame == 20 and empty_chunks[0].end_frame == 24
+
+    for c in chunks:
+        if not c.empty:
+            assert c.crop_box is not None
+            assert c.matte_w % 2 == 0 and c.matte_h % 2 == 0
+            assert c.matte_w * c.matte_h <= 420_000
+            assert mask_bbox_xyxy(masks[c.seed_frame]) is not None
+
+
+def test_paste_alpha_to_full_frame_seams_borders_and_empty_fallback() -> None:
+    # Empty fallback returns all-black uint8
+    empty_out = paste_alpha_to_full_frame(None, None, 320, 180)
+    assert empty_out.shape == (180, 320)
+    assert empty_out.dtype == np.uint8
+    assert int(np.max(empty_out)) == 0
+
+    # Solid white alpha inside an interior crop box should taper to 0 at interior edges
+    crop_box = CropBox(x0=40, y0=30, x1=200, y1=150)
+    white_crop = np.full((60, 80), 255, dtype=np.uint8)
+    full = paste_alpha_to_full_frame(white_crop, crop_box, 320, 180, seam_feather_px=8)
+    assert full.shape == (180, 320)
+    assert int(np.max(full[:, :40])) == 0
+    assert int(np.max(full[:, 200:])) == 0
+    assert int(np.max(full[:30, :])) == 0
+    assert int(np.max(full[150:, :])) == 0
+    # Outer border pixel of interior crop is tapered to 0 -> zero hard step seam
+    assert int(full[90, 40]) == 0
+    assert int(full[90, 199]) == 0
+    assert int(full[90, 120]) == 255
+
+    # Crop touching frame left/top border (x0=0, y0=0) must NOT taper on frame edge
+    edge_box = CropBox(x0=0, y0=0, x1=160, y1=120)
+    edge_full = paste_alpha_to_full_frame(white_crop, edge_box, 320, 180, seam_feather_px=8)
+    assert int(edge_full[0, 0]) == 255
+    assert int(edge_full[60, 159]) == 0
+
+    # Optional guided filter path runs cleanly
+    rgb = np.full((180, 320, 3), 128, dtype=np.uint8)
+    refined = paste_alpha_to_full_frame(
+        white_crop, crop_box, 320, 180, full_rgb=rgb, refine_edges=True
+    )
+    assert refined.shape == (180, 320) and refined.dtype == np.uint8
+
+
+def test_prepare_first_mask_crop_outputs_binary_uint8() -> None:
+    proxy_mask = np.zeros((180, 320), dtype=np.uint8)
+    proxy_mask[30:90, 50:120] = 255
+    crop_box = scale_and_pad_box((50, 30, 120, 90), 320, 180, 1920, 1080)
+    out = prepare_first_mask_crop(proxy_mask, crop_box, 256, 220, 1920, 1080)
+    assert out.shape == (220, 256)
+    assert out.dtype == np.uint8
+    assert set(np.unique(out).tolist()).issubset({0, 255})
+    assert int(np.count_nonzero(out)) > 0
+
+
+def test_mask_store_soft_alpha_roundtrip_coexistence_and_integrity(tmp_path: Path) -> None:
+    session_dir = tmp_path / "sess"
+    store = MaskStore(session_dir, width=64, height=48, chunk_size=16, cache_key="k1")
+
+    bin_mask = np.zeros((48, 64), dtype=np.uint8)
+    bin_mask[10:30, 15:45] = 255
+    assert store.put_mask(0, bin_mask, key_flag="locked") is True
+
+    # Soft alpha with full 0..255 gradient values
+    grad = np.tile(np.linspace(0, 255, 64, dtype=np.uint8), (48, 1))
+    store.put_alpha(0, grad)
+    assert store.has_alpha(0) is True
+
+    # Reopen from disk and verify lossless 8-bit values + binary mask coexistence
+    reopened = MaskStore(session_dir, width=64, height=48, chunk_size=16, cache_key="k1")
+    loaded_alpha = reopened.get_alpha(0)
+    assert loaded_alpha is not None
+    assert np.array_equal(loaded_alpha, grad)
+
+    loaded_bin = reopened.get_mask(0)
+    assert loaded_bin is not None
+    assert np.array_equal(loaded_bin, bin_mask)
+    assert reopened.get_key_flag(0) == "locked"
+
+    # Corrupt alpha chunk -> SHA-256 mismatch discards it cleanly
+    alpha_chunk = session_dir / "masks" / "alpha_chunk_0000.vmk"
+    assert alpha_chunk.is_file()
+    raw = bytearray(alpha_chunk.read_bytes())
+    raw[-1] ^= 0xFF
+    alpha_chunk.write_bytes(bytes(raw))
+    assert reopened.get_alpha(0) is None
+    assert reopened.has_alpha(0) is False
+
+
+def test_verify_matanyone2_missing_or_corrupt_raises(tmp_path: Path) -> None:
+    missing = tmp_path / "nope.safetensors"
+    with pytest.raises(ModelMissingError):
+        verify_model_weights("matanyone2", override_path=missing)
+
+    corrupt = tmp_path / "model.safetensors"
+    corrupt.write_bytes(b"corrupt-weights")
+    with pytest.raises(ModelMissingError):
+        verify_model_weights("matanyone2", override_path=corrupt)
+
+
+def test_matanyone2_matter_rejects_whole_frame_exceeding_d06(tmp_path: Path) -> None:
+    in_dir = tmp_path / "in"
+    out_dir = tmp_path / "out"
+    in_dir.mkdir()
+    big = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    cv2.imwrite(str(in_dir / "00000.jpg"), big)
+    mask_png = tmp_path / "m0.png"
+    cv2.imwrite(str(mask_png), np.zeros((1080, 1920), dtype=np.uint8))
+
+    matter = MatAnyone2Matter(guard=VramGuard())
+    matter._model = object()  # bypass GPU load to test D-06 guard directly
+    with pytest.raises(BadInputError, match="D-06"):
+        matter.run_chunk(str(in_dir), str(mask_png), str(out_dir), 1)
+
+
+def test_matting_worker_protocol_lifecycle_with_dummy_matter(tmp_path: Path) -> None:
+    events: list[Message] = []
+
+    class _DummyMatter:
+        name = "dummy"
+        budget_mp = 0.42
+
+        def __init__(self) -> None:
+            self.loaded = False
+
+        def vram_estimate_bytes(self, w: int, h: int) -> int:
+            return 1024
+
+        def load(self) -> None:
+            self.loaded = True
+
+        def run_chunk(
+            self,
+            in_dir: str,
+            first_mask_png: str,
+            out_dir: str,
+            count: int,
+            *,
+            warmup: int = 2,
+            cancel_event: threading.Event | None = None,
+            on_frame: Any = None,
+        ) -> None:
+            out_p = Path(out_dir)
+            out_p.mkdir(parents=True, exist_ok=True)
+            for idx in range(count):
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                time.sleep(0.02)
+                cv2.imwrite(str(out_p / f"{idx:05d}.png"), np.full((16, 16), 128, dtype=np.uint8))
+                if on_frame is not None:
+                    on_frame(idx + 1, count, 20.0)
+
+        def unload(self) -> None:
+            self.loaded = False
+
+    worker = MattingWorker(
+        matter_factory=lambda _b, _c, _g: _DummyMatter(),
+        stdin=None,
+    )
+    worker.emit_event = lambda name, payload=None: events.append(  # type: ignore[method-assign]
+        Message(v=1, id="evt", kind="evt", name=name, payload=payload or {})
+    )
+
+    res_load = worker._handle_load(make_command("matte.load", {}))
+    assert "vram_bytes" in res_load
+
+    in_dir = tmp_path / "in"
+    out_dir = tmp_path / "out"
+    in_dir.mkdir()
+    mask_png = tmp_path / "m0.png"
+    mask_png.write_bytes(b"")
+
+    res_run = worker._handle_run_chunk(
+        make_command(
+            "matte.run_chunk",
+            {
+                "in_dir": str(in_dir),
+                "first_mask_png": str(mask_png),
+                "out_dir": str(out_dir),
+                "count": 3,
+            },
+        )
+    )
+    assert res_run["started"] is True
+    assert worker._chunk_thread is not None
+    worker._chunk_thread.join(timeout=2.0)
+
+    assert len(list(out_dir.glob("*.png"))) == 3
+    assert any(e.name == "progress" for e in events)
+    done_evts = [e for e in events if e.name == "matte.done"]
+    assert len(done_evts) == 1
+    assert done_evts[0].payload["cancelled"] is False
+
+    # Test cooperative cancel
+    events.clear()
+    out_cancel = tmp_path / "out_cancel"
+    worker._handle_run_chunk(
+        make_command(
+            "matte.run_chunk",
+            {
+                "in_dir": str(in_dir),
+                "first_mask_png": str(mask_png),
+                "out_dir": str(out_cancel),
+                "count": 20,
+            },
+        )
+    )
+    time.sleep(0.03)
+    res_cancel = worker._handle_cancel(make_command("matte.cancel", {}))
+    assert res_cancel["cancelled"] is True
+    done_cancel = [e for e in events if e.name == "matte.done"]
+    assert len(done_cancel) == 1
+    assert done_cancel[0].payload["cancelled"] is True
+
+    assert worker._handle_unload(make_command("matte.unload", {})) == {}

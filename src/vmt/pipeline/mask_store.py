@@ -15,6 +15,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Literal
 
+import cv2
 import numpy as np
 from numpy.typing import NDArray
 
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 VMK_MAGIC = b"VMK1"
 CODEC_PACKBITS_ZLIB = 1
+CODEC_ALPHA_PNG = 2
 DEFAULT_CHUNK_SIZE = 32
 INDEX_FILENAME = "index.json"
 
@@ -40,11 +42,11 @@ def _encode_chunk(
     w: int,
     h: int,
     frames: dict[int, tuple[KeyFlag, bytes]],
+    *,
+    codec_id: int = CODEC_PACKBITS_ZLIB,
 ) -> bytes:
     """Serialize a chunk into ``VMK1`` binary format."""
-    parts: list[bytes] = [
-        struct.pack("<4sIIIIB", VMK_MAGIC, start_frame, count, w, h, CODEC_PACKBITS_ZLIB)
-    ]
+    parts: list[bytes] = [struct.pack("<4sIIIIB", VMK_MAGIC, start_frame, count, w, h, codec_id)]
     flags = bytearray(count)
     lengths = bytearray()
     payloads: list[bytes] = []
@@ -64,12 +66,16 @@ def _encode_chunk(
     return b"".join(parts)
 
 
-def _decode_chunk(raw: bytes) -> tuple[int, int, int, int, dict[int, tuple[KeyFlag, bytes]]]:
+def _decode_chunk(
+    raw: bytes,
+    *,
+    expected_codec: int = CODEC_PACKBITS_ZLIB,
+) -> tuple[int, int, int, int, dict[int, tuple[KeyFlag, bytes]]]:
     header_size = struct.calcsize("<4sIIIIB")
     if len(raw) < header_size:
         raise ValueError("VMK chunk truncated in header")
     magic, start_frame, count, w, h, codec_id = struct.unpack("<4sIIIIB", raw[:header_size])
-    if magic != VMK_MAGIC or codec_id != CODEC_PACKBITS_ZLIB:
+    if magic != VMK_MAGIC or codec_id != expected_codec:
         raise ValueError(f"Unsupported VMK header: magic={magic!r}, codec={codec_id}")
 
     pos = header_size
@@ -117,6 +123,7 @@ class MaskStore:
         self._cache_key = cache_key
         self._chunk_hashes: dict[str, str] = {}
         self._states: dict[int, KeyFlag] = {}
+        self._alpha_frames: set[int] = set()
         self._load_index()
 
     def _load_index(self) -> None:
@@ -139,6 +146,9 @@ class MaskStore:
                 for k, v in raw_states.items():
                     if v in ("ai", "locked"):
                         self._states[int(k)] = v
+            raw_alpha = data.get("alpha_frames")
+            if isinstance(raw_alpha, list):
+                self._alpha_frames = {int(f) for f in raw_alpha if isinstance(f, int)}
 
     def _save_index(self) -> None:
         payload: dict[str, Any] = {
@@ -148,6 +158,7 @@ class MaskStore:
             "cache_key": self._cache_key,
             "chunks": self._chunk_hashes,
             "states": {str(k): v for k, v in sorted(self._states.items())},
+            "alpha_frames": sorted(self._alpha_frames),
         }
         atomic_write_json(self._index_path, payload)
 
@@ -157,8 +168,16 @@ class MaskStore:
     def _chunk_path(self, chunk_id: int) -> Path:
         return self.masks_dir / f"chunk_{chunk_id:04d}.vmk"
 
-    def _read_chunk_map(self, chunk_id: int) -> dict[int, tuple[KeyFlag, bytes]]:
-        path = self._chunk_path(chunk_id)
+    def _alpha_chunk_path(self, chunk_id: int) -> Path:
+        return self.masks_dir / f"alpha_chunk_{chunk_id:04d}.vmk"
+
+    def _read_chunk_map(
+        self,
+        chunk_id: int,
+        *,
+        alpha: bool = False,
+    ) -> dict[int, tuple[KeyFlag, bytes]]:
+        path = self._alpha_chunk_path(chunk_id) if alpha else self._chunk_path(chunk_id)
         if not path.is_file():
             return {}
         raw = path.read_bytes()
@@ -170,25 +189,44 @@ class MaskStore:
             self._chunk_hashes.pop(path.name, None)
             start = chunk_id * self.chunk_size
             for f in range(start, start + self.chunk_size):
-                self._states.pop(f, None)
+                if alpha:
+                    self._alpha_frames.discard(f)
+                else:
+                    self._states.pop(f, None)
             self._save_index()
             return {}
+        expected_codec = CODEC_ALPHA_PNG if alpha else CODEC_PACKBITS_ZLIB
         try:
-            _start, _cnt, w, h, frames = _decode_chunk(raw)
+            _start, _cnt, w, h, frames = _decode_chunk(raw, expected_codec=expected_codec)
         except ValueError as exc:
             logger.warning("Invalid mask chunk %s (%s); discarding", path.name, exc)
             path.unlink(missing_ok=True)
             self._chunk_hashes.pop(path.name, None)
+            start = chunk_id * self.chunk_size
+            for f in range(start, start + self.chunk_size):
+                if alpha:
+                    self._alpha_frames.discard(f)
+                else:
+                    self._states.pop(f, None)
             self._save_index()
             return {}
         if (w, h) != (self.width, self.height):
             return {}
         return frames
 
-    def _write_chunk_map(self, chunk_id: int, frames: dict[int, tuple[KeyFlag, bytes]]) -> None:
+    def _write_chunk_map(
+        self,
+        chunk_id: int,
+        frames: dict[int, tuple[KeyFlag, bytes]],
+        *,
+        alpha: bool = False,
+    ) -> None:
         start = chunk_id * self.chunk_size
-        raw = _encode_chunk(start, self.chunk_size, self.width, self.height, frames)
-        path = self._chunk_path(chunk_id)
+        codec_id = CODEC_ALPHA_PNG if alpha else CODEC_PACKBITS_ZLIB
+        raw = _encode_chunk(
+            start, self.chunk_size, self.width, self.height, frames, codec_id=codec_id
+        )
+        path = self._alpha_chunk_path(chunk_id) if alpha else self._chunk_path(chunk_id)
         atomic_write_bytes(path, raw)
         self._chunk_hashes[path.name] = hashlib.sha256(raw).hexdigest().upper()
         self._save_index()
@@ -246,11 +284,57 @@ class MaskStore:
     def list_states(self) -> dict[int, KeyFlag]:
         return dict(self._states)
 
+    def put_alpha(self, frame_idx: int, alpha_u8: NDArray[np.uint8]) -> None:
+        """Store lossless 8-bit soft alpha ``(H, W)`` for ``frame_idx`` (docs/04 §4)."""
+        if frame_idx < 0:
+            raise BadInputError(f"frame_idx must be >= 0, got {frame_idx}")
+        if alpha_u8.shape != (self.height, self.width):
+            raise BadInputError(
+                f"Alpha shape mismatch: expected {(self.height, self.width)}, got {alpha_u8.shape}"
+            )
+        ok, buf = cv2.imencode(".png", np.ascontiguousarray(alpha_u8, dtype=np.uint8))
+        if not ok:
+            raise BadInputError("Failed to encode soft alpha PNG")
+        blob = bytes(buf.tobytes())
+        cid = self._chunk_id(frame_idx)
+        frames = self._read_chunk_map(cid, alpha=True)
+        frames[frame_idx] = ("ai", blob)
+        self._alpha_frames.add(frame_idx)
+        self._write_chunk_map(cid, frames, alpha=True)
+
+    def get_alpha(self, frame_idx: int) -> NDArray[np.uint8] | None:
+        """Load lossless 8-bit soft alpha ``(H, W)`` uint8 for ``frame_idx``, or ``None``."""
+        if frame_idx < 0:
+            return None
+        cid = self._chunk_id(frame_idx)
+        frames = self._read_chunk_map(cid, alpha=True)
+        entry = frames.get(frame_idx)
+        if entry is None:
+            return None
+        _kflag, blob = entry
+        arr = cv2.imdecode(np.frombuffer(blob, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        if arr is None or arr.shape != (self.height, self.width):
+            return None
+        return np.ascontiguousarray(arr, dtype=np.uint8)
+
+    def has_alpha(self, frame_idx: int) -> bool:
+        return frame_idx in self._alpha_frames
+
+    def clear_alpha(self) -> None:
+        for p in self.masks_dir.glob("alpha_chunk_*.vmk"):
+            p.unlink(missing_ok=True)
+            self._chunk_hashes.pop(p.name, None)
+        self._alpha_frames.clear()
+        self._save_index()
+
     def clear(self) -> None:
         for p in self.masks_dir.glob("chunk_*.vmk"):
             p.unlink(missing_ok=True)
+        for p in self.masks_dir.glob("alpha_chunk_*.vmk"):
+            p.unlink(missing_ok=True)
         self._chunk_hashes.clear()
         self._states.clear()
+        self._alpha_frames.clear()
         self._save_index()
 
     def invalidate_if_key_changed(self, new_cache_key: str) -> bool:
