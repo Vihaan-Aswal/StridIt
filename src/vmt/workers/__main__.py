@@ -7,6 +7,7 @@ import sys
 
 from vmt.workers.base import configure_worker_stderr_logging
 from vmt.workers.echo import EchoWorker
+from vmt.workers.media import MediaWorker
 
 VALID_ROLES = frozenset({"echo", "media", "tracker", "matting", "export"})
 
@@ -23,6 +24,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if role == "echo":
         return EchoWorker().run()
+    if role == "media":
+        return MediaWorker().run()
 
     # Placeholder roles for M1-M5 that still speak handshake/heartbeat cleanly
     from vmt.workers.base import WorkerBase

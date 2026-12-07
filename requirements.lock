@@ -12,6 +12,7 @@ altgraph==0.17.5
 antlr4-python3-runtime==4.9.3
 anyio==4.16.0
 ast_serialize==0.13.1
+av==19.0.2
 certifi==2026.11.20
 charset-normalizer==3.5.3
 click==8.5.1

@@ -35,10 +35,10 @@ def test_probe_pb13_samples() -> None:
     if not SAMPLES_DIR.exists():
         pytest.skip("PB-13 samples directory not accessible")
 
-    # 1. Odd dimensions sample (PB-13 sample coded 640x360 by libx264)
+    # 1. Odd dimensions sample (yuv444p preserves true 641x361 coded dimensions)
     odd = probe_source(SAMPLES_DIR / "odd_size_641x361.mp4")
-    assert odd.coded_w > 0 and odd.coded_h > 0
-    assert (odd.display_w, odd.display_h) == (odd.coded_w, odd.coded_h)
+    assert (odd.coded_w, odd.coded_h) == (641, 361)
+    assert (odd.display_w, odd.display_h) == (641, 361)
     assert odd.r_frame_rate == "24/1"
 
     # 2. Multiple video streams

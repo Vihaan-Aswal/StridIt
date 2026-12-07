@@ -20,7 +20,7 @@ Use `ffprobe -v error -select_streams v:0 -show_streams -show_format -of json`. 
 | Codec coverage | Only H.264 8-bit 4:2:0 is measured. HEVC, 10-bit and ProRes sources are **UNVERIFIED** (R-09) | E-M05 |
 | Decode library | PENDING P-02: PyAV or FFmpeg command line. Deciding test: frame-accurate seek (T-F05) and scrub latency (T-P03) | `03` |
 | Proxy purpose | Instant scrubbing and tracker input. Maximum 720p, even dimensions, `INTER_AREA` downscale, 8-bit RGB | E-M04 used 720p proxies |
-| Proxy storage | PENDING P-01. Candidates: (a) RAM cache of recent frames only; (b) short-lived all-intra file in the session folder. Must satisfy NFR-P3 (p95 ≤ 33 ms) within NFR-D1 (≤ 500 MB). The choice and its measurements are recorded as D-nn at M1 | `03`, `02` |
+| Proxy storage | **Settled (`P-01`, `E-M24`):** short-lived 720p even-dimension `INTER_AREA` MJPEG (`-q:v 4`, `.mov`) in `sessions\<id>\proxy\` paired with byte-budgeted LRU `FrameCache`. Measured p95 2.07–3.19 ms on C9/C10 (≤ 33 ms `NFR-P3`) at 28.1–74.7 MB/min (≤ 500 MB `NFR-D1`); falls back to direct PyAV + RAM cache when no session dir is given or projected size exceeds disk budget | `03`, `02`, `12` |
 | Seek | Frame-accurate by frame index, not by timestamp guess. The frame index is built once at open from packet timestamps | T-F05 |
 
 ## 3. Export presets (matte only)

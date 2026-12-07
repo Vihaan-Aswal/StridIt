@@ -93,6 +93,8 @@ class FrameDecoder:
         )
         self._container: Any = None
         self._stream: Any = None
+        self._decode_iter: Iterator[Any] | None = None
+        self._last_index: int | None = None
 
     def open(self) -> FrameDecoder:
         if self._container is not None:
@@ -106,9 +108,13 @@ class FrameDecoder:
         stream.thread_type = "AUTO"
         self._container = container
         self._stream = stream
+        self._decode_iter = None
+        self._last_index = None
         return self
 
     def close(self) -> None:
+        self._decode_iter = None
+        self._last_index = None
         if self._container is not None:
             self._container.close()
             self._container = None
@@ -130,12 +136,33 @@ class FrameDecoder:
         if self._container is None or self._stream is None:
             self.open()
         entry = self.frame_index.frame_at(index)
+
+        # Sequential fast-path: pull next frame from active decode iterator if PTS matches
+        if (
+            self._decode_iter is not None
+            and self._last_index is not None
+            and index == self._last_index + 1
+        ):
+            try:
+                frame = next(self._decode_iter)
+                if entry.pts is None or frame.pts == entry.pts:
+                    self._last_index = index
+                    rgb_seq: NDArray[np.uint8] = frame.to_ndarray(format="rgb24")
+                    return _apply_rotation(rgb_seq, self.source_info.rotation)
+            except StopIteration:
+                pass
+            self._decode_iter = None
+            self._last_index = None
+
         kf = self.frame_index.nearest_preceding_keyframe(index)
 
         if entry.pts is not None and kf.pts is not None:
             self._container.seek(kf.pts, stream=self._stream, backward=True, any_frame=False)
-            for frame in self._container.decode(self._stream):
+            decode_iter = iter(self._container.decode(self._stream))
+            for frame in decode_iter:
                 if frame.pts == entry.pts:
+                    self._decode_iter = decode_iter
+                    self._last_index = index
                     rgb: NDArray[np.uint8] = frame.to_ndarray(format="rgb24")
                     return _apply_rotation(rgb, self.source_info.rotation)
                 if frame.pts is not None and frame.pts > entry.pts:
@@ -143,14 +170,21 @@ class FrameDecoder:
 
         # Exact fallback: seek to stream start and count decoded frames
         self._container.seek(0, stream=self._stream, backward=True, any_frame=False)
-        for cur_idx, frame in enumerate(self._container.decode(self._stream)):
+        decode_iter = iter(self._container.decode(self._stream))
+        for cur_idx, frame in enumerate(decode_iter):
             if entry.pts is not None and frame.pts == entry.pts:
+                self._decode_iter = decode_iter
+                self._last_index = index
                 rgb_fb: NDArray[np.uint8] = frame.to_ndarray(format="rgb24")
                 return _apply_rotation(rgb_fb, self.source_info.rotation)
             if entry.pts is None and cur_idx == index:
+                self._decode_iter = decode_iter
+                self._last_index = index
                 rgb_idx: NDArray[np.uint8] = frame.to_ndarray(format="rgb24")
                 return _apply_rotation(rgb_idx, self.source_info.rotation)
 
+        self._decode_iter = None
+        self._last_index = None
         raise BadInputError(f"Failed to decode frame {index} from '{self.path.name}'.")
 
     def iter_frames(
