@@ -25,11 +25,12 @@ Authoritative work-package definitions, dependencies, and gates live in `docs/09
   - `M1-01`–`M1-04`: `SourceInfo`, `FrameIndex`, PyAV `19.0.2` (`P-02`, `E-M23`), `FrameDecoder` (`T-F05` 50/50 exact MD5)
   - `M1-05`–`M1-06`: byte-budgeted LRU `FrameCache`, `P-01` MJPEG proxy (`E-M24`) + `ProxyService`, `MediaWorker` (`src/vmt/workers/media.py`)
   - `M1-07`–`M1-12`: `MediaBridge` (coalesced non-blocking IPC), `ViewerWidget` (`P-06` `QImage`), `PlaybackController`, `TimelineWidget`, `MainWindow` open/close/drop + `T-F04` source guard, `InspectorPanel` warnings, `T-U07` HiDPI (100%–200%)
-- [~] **M2**: Export pipeline (`M2-01`–`M2-11`, `M2-13` complete; `M2-12` Resolve verification artifacts generated at `D:\Video Masking Project Downloads\footage\resolve_m2_check\`, awaiting manual Resolve sign-off to close Gate M2)
+- [x] **M2**: Export pipeline (`M2-01`–`M2-13` implemented; Gate M2 closed: `T-F01`, `T-F02`, `T-F03`, `T-F06`, `T-F08`, `T-F09`, `T-D02`, `T-D03`, `T-D05`, `T-D07`, `T-C01`, `T-C02` all PASS; `P-03` settled via `CR-04`; `E-M26` recorded; 104/104 pytest pass)
   - `M2-01`, `M2-04`, `M2-06`, `M2-07`, `M2-09`: `MATTE_PRESETS`, size/time estimator, `CR-04` VFR `avg_frame_rate` / CFR `r_frame_rate` rule (`P-03` settled), destination/overwrite validation (`T-D07`), `FR-E04` free-space preflight (`T-D05`), and `verify_fidelity` (`src/vmt/pipeline/{presets,fidelity}.py`)
   - `M2-02`, `M2-03`, `M2-05`, `M2-08`, `M2-10`: streaming FFmpeg `ExportSession` with atomic `.partial` writes, full-range 0–255 levels, timecode carry-over (`T-F09`), range export (`T-F08`), NVENC/x264 composite + ProRes 4444 alpha video with audio copy (`T-F06`), all 5 matte presets (`T-F01`, `T-F02`), 10-bit HLG `C6` (`T-F03`), and mid-export `ENOSPC` cleanup (`T-D03`)
   - `M2-11`, `M2-13`, UI: `ExportWorker` (`src/vmt/workers/export.py`), `ExportDialog` (`src/vmt/app/export_dialog.py`), `MainWindow` `Ctrl+E` + `JobManager` + `SleepInhibitor` + progress/cancel (`<= 2 s`), concise Inspector container label, and `T-D02` mid-export `taskkill` + orphan/partial sweep
-  - `M2-12`: `scripts/generate_m2_resolve_check.py` exports `C1`, `C5` (`CR-04`), `start_offset_itsoffset.mp4`, and `timecode_source.mov` with `CHECKLIST.md` for Resolve verification
+  - `M2-12`: DaVinci Resolve 21 audit (`audit.md`, `E-M26`) verified `T-C01`, `T-C02`, `T-F02` (within 1-frame tolerance), and `T-F09`
+  - *Follow-up (non-blocking, M5/UI polish):* Surface an Inspector warning badge when a source has a non-zero `start_time` offset (e.g., `-itsoffset` clips where Resolve pads container duration).
 - [ ] **M3**: Tracker worker (`M3-01` to `M3-09`)
 - [ ] **M4**: Interactive editor (`M4-01` to `M4-08`)
 - [ ] **M5**: Matting & Final jobs (`M5-01` to `M5-09`)
