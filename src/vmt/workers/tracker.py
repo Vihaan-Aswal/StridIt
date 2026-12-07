@@ -25,6 +25,7 @@ from vmt.core.errors import BadInputError, VmtError, exception_to_vmt_error
 from vmt.core.models import verify_model_weights
 from vmt.core.protocol import Message
 from vmt.core.shm import FrameDescriptor, ShmSenderChannel, read_shm_frame
+from vmt.pipeline.mask_hygiene import clean_binary_mask_u8
 from vmt.workers.base import WorkerBase
 from vmt.workers.vram_guard import TRACKER_ESTIMATE_BYTES, VramGuard
 
@@ -36,6 +37,38 @@ def _req_int(payload: dict[str, Any], key: str) -> int:
     return val
 
 
+def _cv2_connected_components(mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Pure-OpenCV fallback for ``sam2.utils.misc.get_connected_components`` on Windows."""
+    mask_np = mask.detach().to(torch.uint8).cpu().numpy()
+    n, c, h, w = mask_np.shape
+    labels_out = np.zeros((n, c, h, w), dtype=np.int32)
+    counts_out = np.zeros((n, c, h, w), dtype=np.int32)
+    for bi in range(n):
+        for ci in range(c):
+            num_lbl, lbl_map, stats, _ = cv2.connectedComponentsWithStats(
+                mask_np[bi, ci], connectivity=8
+            )
+            labels_out[bi, ci] = lbl_map
+            if num_lbl > 1:
+                area_lut = np.zeros(num_lbl, dtype=np.int32)
+                area_lut[1:] = stats[1:, cv2.CC_STAT_AREA]
+                counts_out[bi, ci] = area_lut[lbl_map]
+    return (
+        torch.from_numpy(labels_out).to(device=mask.device),
+        torch.from_numpy(counts_out).to(device=mask.device),
+    )
+
+
+def _ensure_sam2_connected_components_fallback() -> None:
+    """Patch ``sam2.utils.misc.get_connected_components`` when ``sam2._C`` is absent."""
+    try:
+        from sam2 import _C  # type: ignore[import-not-found] # noqa: F401
+    except ImportError:
+        from sam2.utils import misc as sam2_misc  # type: ignore[import-not-found]
+
+        sam2_misc.get_connected_components = _cv2_connected_components
+
+
 def _logits_to_mask_u8(logits: Any, expected_h: int, expected_w: int) -> NDArray[np.uint8]:
     arr = (logits[0] > 0.0).detach().cpu().numpy()
     if arr.ndim == 3:
@@ -44,7 +77,7 @@ def _logits_to_mask_u8(logits: Any, expected_h: int, expected_w: int) -> NDArray
     if mask_u8.shape != (expected_h, expected_w):
         resized = cv2.resize(mask_u8, (expected_w, expected_h), interpolation=cv2.INTER_NEAREST)
         mask_u8 = np.ascontiguousarray(resized, dtype=np.uint8)
-    return mask_u8
+    return clean_binary_mask_u8(mask_u8)
 
 
 def _percentile(values: list[float], pct: float) -> float:
@@ -104,16 +137,23 @@ class TrackerWorker(WorkerBase):
         guard.enforce_fp32()
         guard.pre_load_check(TRACKER_ESTIMATE_BYTES)
 
+        _ensure_sam2_connected_components_fallback()
         from sam2.build_sam import build_sam2_video_predictor  # type: ignore[import-not-found]
 
         with guard.guard_cuda_oom():
             try:
                 predictor = build_sam2_video_predictor(
-                    "configs/edgetam.yaml", ckpt_path=str(ckpt_path), device="cuda"
+                    "configs/edgetam.yaml",
+                    ckpt_path=str(ckpt_path),
+                    device="cuda",
+                    hydra_overrides_extra=["++model.fill_hole_area=32"],
                 )
             except Exception:
                 predictor = build_sam2_video_predictor(
-                    "edgetam.yaml", ckpt_path=str(ckpt_path), device="cuda"
+                    "edgetam.yaml",
+                    ckpt_path=str(ckpt_path),
+                    device="cuda",
+                    hydra_overrides_extra=["++model.fill_hole_area=32"],
                 )
 
         raw_sid = msg.payload.get("session_id")
