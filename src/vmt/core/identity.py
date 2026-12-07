@@ -13,6 +13,8 @@ APP_TITLE: Final[str] = "VMT"
 
 DATA_DIR_NAME: Final[str] = "VMT"
 DATA_DIR_ENV_VAR: Final[str] = "VMT_DATA_DIR"
+EDGETAM_CKPT_ENV_VAR: Final[str] = "VMT_EDGETAM_CKPT"
+MATANYONE2_CKPT_ENV_VAR: Final[str] = "VMT_MATANYONE2_CKPT"
 
 UI_EXECUTABLE_NAME: Final[str] = "VMT.exe"
 WORKER_EXECUTABLE_NAME: Final[str] = "vmt-worker.exe"

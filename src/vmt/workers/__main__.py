@@ -29,6 +29,10 @@ def main(argv: list[str] | None = None) -> int:
         return MediaWorker().run()
     if role == "export":
         return ExportWorker().run()
+    if role == "tracker":
+        from vmt.workers.tracker import TrackerWorker
+
+        return TrackerWorker().run()
 
     # Placeholder roles for M1-M5 that still speak handshake/heartbeat cleanly
     from vmt.workers.base import WorkerBase

@@ -31,7 +31,8 @@ Authoritative work-package definitions, dependencies, and gates live in `docs/09
   - `M2-11`, `M2-13`, UI: `ExportWorker` (`src/vmt/workers/export.py`), `ExportDialog` (`src/vmt/app/export_dialog.py`), `MainWindow` `Ctrl+E` + `JobManager` + `SleepInhibitor` + progress/cancel (`<= 2 s`), concise Inspector container label, and `T-D02` mid-export `taskkill` + orphan/partial sweep
   - `M2-12`: DaVinci Resolve 21 audit (`audit.md`, `E-M26`) verified `T-C01`, `T-C02`, `T-F02` (within 1-frame tolerance), and `T-F09`
   - *Follow-up (non-blocking, M5/UI polish):* Surface an Inspector warning badge when a source has a non-zero `start_time` offset (e.g., `-itsoffset` clips where Resolve pads container duration).
-- [ ] **M3**: Tracker worker (`M3-01` to `M3-09`)
+- [~] **M3**: Tracker worker (`M3-01`–`M3-06` backend complete; `M3-07`–`M3-11` UI/scene-cut/verification pending)
+  - `M3-01`, `M3-02`, `M3-03`, `M3-04`, `M3-05`, `M3-06`: SHA-256 weight verifier (`src/vmt/core/models.py`), 3.2 GB FP32 `VramGuard` (`src/vmt/workers/vram_guard.py`), chunked `packbits+zlib` `MaskStore` (`src/vmt/pipeline/mask_store.py`), 300-frame overlap segment planner (`src/vmt/pipeline/segments.py`), and EdgeTAM `TrackerWorker` (`src/vmt/workers/tracker.py`, `E-M27`: `C9` 6.31 fps / 509.8 MB VRAM / 0.922 boundary IoU, `C8` 6.25 fps / 505.8 MB VRAM, `T-R02` OOM & `T-U02` cancel pass)
 - [ ] **M4**: Interactive editor (`M4-01` to `M4-08`)
 - [ ] **M5**: Matting & Final jobs (`M5-01` to `M5-09`)
 - [ ] **M6**: Compliance & packaging (`M6A-01` to `M6B-07`)

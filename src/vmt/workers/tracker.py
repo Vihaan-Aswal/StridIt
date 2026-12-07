@@ -1,0 +1,449 @@
+"""Out-of-process EdgeTAM tracker worker (M3-01..M3-05, docs/04 §2.2, D-03, D-04, E-M15).
+
+Runs EdgeTAM FP32 at native 1024 internal resolution with ``offload_video_to_cpu=True``
+under the 3.2 GB ``VramGuard``, streaming binary masks over shared memory and
+supporting cooperative cancel while ``WorkerBase.run()`` handles ``shm.ack``.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import math
+import statistics
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+import torch
+from numpy.typing import NDArray
+
+from vmt.core.errors import BadInputError, VmtError, exception_to_vmt_error
+from vmt.core.models import verify_model_weights
+from vmt.core.protocol import Message
+from vmt.core.shm import FrameDescriptor, ShmSenderChannel, read_shm_frame
+from vmt.workers.base import WorkerBase
+from vmt.workers.vram_guard import TRACKER_ESTIMATE_BYTES, VramGuard
+
+
+def _req_int(payload: dict[str, Any], key: str) -> int:
+    val = payload.get(key)
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise BadInputError(f"'{key}' must be an integer")
+    return val
+
+
+def _logits_to_mask_u8(logits: Any, expected_h: int, expected_w: int) -> NDArray[np.uint8]:
+    arr = (logits[0] > 0.0).detach().cpu().numpy()
+    if arr.ndim == 3:
+        arr = arr[0]
+    mask_u8: NDArray[np.uint8] = np.ascontiguousarray(arr.astype(np.uint8) * np.uint8(255))
+    if mask_u8.shape != (expected_h, expected_w):
+        resized = cv2.resize(mask_u8, (expected_w, expected_h), interpolation=cv2.INTER_NEAREST)
+        mask_u8 = np.ascontiguousarray(resized, dtype=np.uint8)
+    return mask_u8
+
+
+def _percentile(values: list[float], pct: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    idx = min(len(ordered) - 1, max(0, int(math.ceil(pct * len(ordered))) - 1))
+    return ordered[idx]
+
+
+class TrackerWorker(WorkerBase):
+    """EdgeTAM FP32 video tracker worker (one GPU model at a time, D-07)."""
+
+    role = "tracker"
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._guard: VramGuard | None = None
+        self._predictor: Any = None
+        self._state: Any = None
+        self._shm: ShmSenderChannel | None = None
+        self._seg_start: int = 0
+        self._seg_count: int = 0
+        self._proxy_w: int = 0
+        self._proxy_h: int = 0
+
+        self._cancel_event = threading.Event()
+        self._prop_thread: threading.Thread | None = None
+
+        self.register("track.load", self._handle_load)
+        self.register("track.open_segment", self._handle_open_segment)
+        self.register("track.prompt", self._handle_prompt)
+        self.register("track.propagate", self._handle_propagate)
+        self.register("track.cancel", self._handle_cancel)
+        self.register("track.reset", self._handle_reset)
+        self.register("track.close_segment", self._handle_close_segment)
+        self.register("track.unload", self._handle_unload)
+        self.register("shm.ack", self._handle_shm_ack)
+        self.register("track.test_oom", self._handle_test_oom)
+
+    def _stop_propagation(self, timeout_s: float = 2.0) -> None:
+        self._cancel_event.set()
+        t = self._prop_thread
+        if t is not None and t.is_alive():
+            t.join(timeout=timeout_s)
+        self._prop_thread = None
+
+    def _handle_load(self, msg: Message) -> dict[str, Any]:
+        self._unload_all()
+        raw_ckpt = msg.payload.get("ckpt")
+        override = Path(raw_ckpt) if isinstance(raw_ckpt, str) and raw_ckpt.strip() else None
+        ckpt_path = verify_model_weights("edgetam", override_path=override)
+
+        raw_cap = msg.payload.get("vram_cap_gb")
+        cap_gb = float(raw_cap) if isinstance(raw_cap, (int, float)) else None
+        guard = VramGuard(cap_gb=cap_gb)
+        guard.enforce_fp32()
+        guard.pre_load_check(TRACKER_ESTIMATE_BYTES)
+
+        from sam2.build_sam import build_sam2_video_predictor  # type: ignore[import-not-found]
+
+        with guard.guard_cuda_oom():
+            try:
+                predictor = build_sam2_video_predictor(
+                    "configs/edgetam.yaml", ckpt_path=str(ckpt_path), device="cuda"
+                )
+            except Exception:
+                predictor = build_sam2_video_predictor(
+                    "edgetam.yaml", ckpt_path=str(ckpt_path), device="cuda"
+                )
+
+        raw_sid = msg.payload.get("session_id")
+        sid = (
+            raw_sid.strip()
+            if isinstance(raw_sid, str) and raw_sid.strip()
+            else uuid.uuid4().hex[:8]
+        )
+        self._guard = guard
+        self._predictor = predictor
+        self._shm = ShmSenderChannel(sid, self.role)
+
+        snap = guard.query_snapshot()
+        return {
+            "vram_bytes": snap.torch_allocated_bytes,
+            "nvml_used_bytes": snap.used_bytes,
+        }
+
+    def _handle_open_segment(self, msg: Message) -> dict[str, Any]:
+        if self._predictor is None or self._guard is None:
+            raise BadInputError("Tracker model is not loaded; call track.load first")
+        self._stop_propagation()
+
+        raw_dir = msg.payload.get("dir")
+        if not isinstance(raw_dir, str) or not raw_dir.strip():
+            raise BadInputError("'dir' must be a non-empty directory path")
+        seg_dir = Path(raw_dir)
+        if not seg_dir.is_dir():
+            raise BadInputError(f"Segment directory does not exist: '{seg_dir}'")
+
+        jpegs = sorted(seg_dir.glob("*.jpg"))
+        if not jpegs:
+            raise BadInputError(f"Segment directory has no JPEG frames: '{seg_dir}'")
+
+        start = _req_int(msg.payload, "start")
+        count = _req_int(msg.payload, "count")
+        if start < 0 or count < 1 or count > len(jpegs):
+            raise BadInputError(
+                f"Invalid segment start={start}, count={count} (found {len(jpegs)} JPEGs)"
+            )
+
+        sample = cv2.imread(str(jpegs[0]))
+        if sample is None:
+            raise BadInputError(f"Failed to read first segment frame '{jpegs[0].name}'")
+        h, w = int(sample.shape[0]), int(sample.shape[1])
+
+        self._state = None
+        self._guard.release_cache()
+        if torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats()
+
+        with self._guard.guard_cuda_oom(), torch.inference_mode():
+            state = self._predictor.init_state(
+                video_path=str(seg_dir),
+                offload_video_to_cpu=True,
+            )
+
+        self._state = state
+        self._seg_start = start
+        self._seg_count = count
+        self._proxy_w = w
+        self._proxy_h = h
+        return {"start": start, "count": count, "w": w, "h": h}
+
+    def _handle_prompt(self, msg: Message) -> dict[str, Any]:
+        if (
+            self._predictor is None
+            or self._state is None
+            or self._guard is None
+            or self._shm is None
+        ):
+            raise BadInputError("Tracker segment is not open; call track.open_segment first")
+        self._stop_propagation()
+
+        global_frame = _req_int(msg.payload, "frame")
+        local_idx = global_frame - self._seg_start
+        if local_idx < 0 or local_idx >= self._seg_count:
+            raise BadInputError(
+                f"Prompt frame {global_frame} outside segment "
+                f"[{self._seg_start}, {self._seg_start + self._seg_count - 1}]"
+            )
+
+        t0 = time.perf_counter()
+        raw_mask = msg.payload.get("mask")
+        with self._guard.guard_cuda_oom(), torch.inference_mode():
+            if isinstance(raw_mask, dict):
+                in_desc = FrameDescriptor.from_dict(raw_mask)
+                raw_bytes = read_shm_frame(in_desc)
+                mask_arr = np.frombuffer(raw_bytes, dtype=np.uint8).reshape((in_desc.h, in_desc.w))
+                mask_bool = mask_arr > 127
+                _, _, out_logits = self._predictor.add_new_mask(
+                    inference_state=self._state,
+                    frame_idx=local_idx,
+                    obj_id=1,
+                    mask=mask_bool,
+                )
+            else:
+                raw_points = msg.payload.get("points")
+                raw_box = msg.payload.get("box")
+                pts_arr: NDArray[np.float32] | None = None
+                lbl_arr: NDArray[np.int32] | None = None
+                box_arr: NDArray[np.float32] | None = None
+
+                if isinstance(raw_points, list) and raw_points:
+                    coords = [[float(pt["x"]), float(pt["y"])] for pt in raw_points]
+                    labels = [int(pt["label"]) for pt in raw_points]
+                    pts_arr = np.array(coords, dtype=np.float32)
+                    lbl_arr = np.array(labels, dtype=np.int32)
+                if isinstance(raw_box, list) and len(raw_box) == 4:
+                    box_arr = np.array([float(v) for v in raw_box], dtype=np.float32)
+
+                if pts_arr is None and box_arr is None:
+                    raise BadInputError("track.prompt requires 'points', 'box', or 'mask'")
+
+                clear_old = bool(msg.payload.get("clear_old_points", True))
+                _, _, out_logits = self._predictor.add_new_points_or_box(
+                    inference_state=self._state,
+                    frame_idx=local_idx,
+                    obj_id=1,
+                    points=pts_arr,
+                    labels=lbl_arr,
+                    clear_old_points=clear_old,
+                    normalize_coords=True,
+                    box=box_arr,
+                )
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        mask_u8 = _logits_to_mask_u8(out_logits, self._proxy_h, self._proxy_w)
+        desc = self._shm.send_frame(
+            mask_u8.tobytes(), w=self._proxy_w, h=self._proxy_h, fmt="gray8", timeout_sec=10.0
+        )
+        return {
+            "mask": desc.to_dict(),
+            "frame": global_frame,
+            "area_px": int(np.count_nonzero(mask_u8)),
+            "latency_ms": latency_ms,
+        }
+
+    def _handle_propagate(self, msg: Message) -> dict[str, Any]:
+        if (
+            self._predictor is None
+            or self._state is None
+            or self._guard is None
+            or self._shm is None
+        ):
+            raise BadInputError("Tracker segment is not open")
+        if self._prop_thread is not None and self._prop_thread.is_alive():
+            raise BadInputError("Propagation is already running")
+
+        from_global = _req_int(msg.payload, "from")
+        to_global = _req_int(msg.payload, "to")
+        direction = str(msg.payload.get("direction", "forward"))
+        if direction not in ("forward", "backward", "both"):
+            raise BadInputError(f"Invalid direction: {direction!r}")
+
+        seg_end = self._seg_start + self._seg_count - 1
+        if not (self._seg_start <= from_global <= seg_end) or not (
+            self._seg_start <= to_global <= seg_end
+        ):
+            raise BadInputError(
+                f"Propagation [{from_global}, {to_global}] outside segment "
+                f"[{self._seg_start}, {seg_end}]"
+            )
+
+        self._cancel_event.clear()
+        self._prop_thread = threading.Thread(
+            target=self._run_propagation,
+            args=(from_global, to_global, direction),
+            name="vmt-track-propagate",
+            daemon=True,
+        )
+        self._prop_thread.start()
+        return {"started": True}
+
+    def _run_propagation(self, from_global: int, to_global: int, direction: str) -> None:
+        assert self._predictor is not None and self._state is not None
+        assert self._guard is not None and self._shm is not None
+
+        from_local = from_global - self._seg_start
+        to_local = to_global - self._seg_start
+
+        passes: list[tuple[int, int, bool]] = []
+        if direction == "forward":
+            passes.append((from_local, max(0, to_local - from_local), False))
+        elif direction == "backward":
+            passes.append((from_local, max(0, from_local - to_local), True))
+        else:
+            if to_local >= from_local:
+                passes.append((from_local, to_local - from_local, False))
+            if from_local > 0:
+                passes.append((from_local, from_local, True))
+
+        total_expected = sum(n + 1 for _, n, _ in passes)
+        emitted_frames: set[int] = set()
+        frame_times_ms: list[float] = []
+        t_start = time.perf_counter()
+        cancelled = False
+
+        try:
+            self._logger.info("Propagation thread started: passes=%s", passes)
+            with self._guard.guard_cuda_oom(), torch.inference_mode():
+                for start_idx, max_track, reverse in passes:
+                    t_prev = time.perf_counter()
+                    for out_local, _obj_ids, out_logits in self._predictor.propagate_in_video(
+                        self._state,
+                        start_frame_idx=start_idx,
+                        max_frame_num_to_track=max_track,
+                        reverse=reverse,
+                    ):
+                        self._logger.debug("Propagated frame local=%d", int(out_local))
+                        if self._cancel_event.is_set():
+                            cancelled = True
+                            break
+                        if torch.cuda.is_available():
+                            torch.cuda.synchronize()
+                        dt_ms = (time.perf_counter() - t_prev) * 1000.0
+                        t_prev = time.perf_counter()
+
+                        global_idx = self._seg_start + int(out_local)
+                        if global_idx in emitted_frames:
+                            continue
+                        emitted_frames.add(global_idx)
+                        frame_times_ms.append(dt_ms)
+
+                        mask_u8 = _logits_to_mask_u8(out_logits, self._proxy_h, self._proxy_w)
+                        area_px = int(np.count_nonzero(mask_u8))
+                        desc = self._shm.send_frame(
+                            mask_u8.tobytes(),
+                            w=self._proxy_w,
+                            h=self._proxy_h,
+                            fmt="gray8",
+                            timeout_sec=10.0,
+                        )
+                        self.emit_event(
+                            "track.mask",
+                            {"frame": global_idx, "mask": desc.to_dict(), "area_px": area_px},
+                        )
+
+                        done = len(emitted_frames)
+                        elapsed = max(1e-6, time.perf_counter() - t_start)
+                        eta_s = max(0.0, (elapsed / done) * max(0, total_expected - done))
+                        self.emit_event(
+                            "progress",
+                            {
+                                "job": "track",
+                                "done": done,
+                                "total": max(1, total_expected),
+                                "eta_s": eta_s,
+                                "stage_ms": {
+                                    "decode": 0.0,
+                                    "gpu": dt_ms,
+                                    "post": 0.0,
+                                    "encode": 0.0,
+                                },
+                            },
+                        )
+                    if cancelled:
+                        break
+        except VmtError as exc:
+            self.emit_event("track.error", {"code": exc.code.value, "detail": exc.detail})
+            return
+        except Exception as exc:
+            err = exception_to_vmt_error(exc)
+            self.emit_event("track.error", {"code": err.code.value, "detail": err.detail})
+            return
+
+        snap = self._guard.query_snapshot()
+        med_ms = statistics.median(frame_times_ms) if frame_times_ms else 0.0
+        p95_ms = _percentile(frame_times_ms, 0.95)
+        self.emit_event(
+            "track.done",
+            {
+                "frames": len(emitted_frames),
+                "cancelled": cancelled,
+                "med_ms": med_ms,
+                "p95_ms": p95_ms,
+                "peak_vram_bytes": snap.torch_peak_allocated_bytes,
+                "nvml_used_bytes": snap.used_bytes,
+            },
+        )
+
+    def _handle_cancel(self, _msg: Message) -> dict[str, Any]:
+        self._stop_propagation(timeout_s=2.0)
+        return {"cancelled": True}
+
+    def _handle_reset(self, _msg: Message) -> dict[str, Any]:
+        self._stop_propagation()
+        if self._predictor is not None and self._state is not None:
+            self._predictor.reset_state(self._state)
+        return {}
+
+    def _handle_close_segment(self, _msg: Message) -> dict[str, Any]:
+        self._stop_propagation()
+        self._state = None
+        if self._guard is not None:
+            self._guard.release_cache()
+        return {}
+
+    def _unload_all(self) -> None:
+        self._stop_propagation()
+        self._state = None
+        self._predictor = None
+        if self._guard is not None:
+            self._guard.release_cache()
+            self._guard = None
+        if self._shm is not None:
+            with contextlib.suppress(Exception):
+                self._shm.close()
+            self._shm = None
+
+    def _handle_unload(self, _msg: Message) -> dict[str, Any]:
+        self._unload_all()
+        return {}
+
+    def _handle_shm_ack(self, msg: Message) -> dict[str, Any]:
+        raw_shm = msg.payload.get("shm")
+        if not isinstance(raw_shm, str) or not raw_shm.strip():
+            raise BadInputError("'shm' must be a non-empty string")
+        acked = self._shm.ack(raw_shm) if self._shm is not None else False
+        return {"shm": raw_shm, "acked": acked}
+
+    def _handle_test_oom(self, msg: Message) -> dict[str, Any]:
+        """Test hook for T-R02: request CUDA allocation beyond the 3.2 GB VRAM cap."""
+        mb = _req_int(msg.payload, "mb")
+        guard = self._guard if self._guard is not None else VramGuard()
+        with guard.guard_cuda_oom():
+            _ = torch.empty((mb * 1024 * 1024 // 4,), dtype=torch.float32, device="cuda")
+        return {"allocated_mb": mb}
+
+    def on_shutdown(self) -> None:
+        self._unload_all()

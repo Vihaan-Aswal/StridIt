@@ -53,7 +53,13 @@ class WorkerBase:
         stdout: IO[bytes] | None = None,
     ) -> None:
         self._stdin: IO[bytes] = stdin if stdin is not None else sys.stdin.buffer
-        self._stdout: IO[bytes] = stdout if stdout is not None else sys.stdout.buffer
+        if stdout is not None:
+            self._stdout: IO[bytes] = stdout
+        else:
+            self._stdout = sys.stdout.buffer
+            # Redirect Python-level sys.stdout (e.g. third-party print/tqdm) to stderr
+            # so binary IPC framing on self._stdout is never corrupted (docs/04 §1).
+            sys.stdout = sys.stderr
         self._write_lock = threading.Lock()
         self._stop = False
         self._handlers: dict[str, CommandHandler] = {
