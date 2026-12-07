@@ -1,7 +1,7 @@
 # VMT (working title): Documentation Set
 
 **Product:** a free, offline Windows desktop app for AI video masking (rotoscoping): prompt one frame, track the subject through the video, export a matte (alpha mask) for editing in DaVinci Resolve.
-**Version of this set:** 1.2, 4 Dec 2026 (factory-reset baseline & `D:\` dev containment, CR-03 in `12`). **Supersedes:** `project_brief.md` (v1, v2).
+**Version of this set:** 1.3, 7 Dec 2026 (CR-04 VFR matte frame rate; factory-reset baseline & `D:\` dev containment, CR-03 in `12`). **Supersedes:** `project_brief.md` (v1, v2).
 **Status:** preparation finished; building starts at milestone M0.
 
 ## 1. How this set is meant to be used

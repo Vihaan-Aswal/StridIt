@@ -53,9 +53,9 @@ Measured, 4K, 4 s: libx264 CRF 18: 6.0 to 6.7 fps, 5.6 MB, PSNR 56.9 dB. h264_nv
 |---|---|
 | Frame count equal | Pass-through timestamps: `-fps_mode passthrough` (older FFmpeg: `-vsync 0`). Never duplicate or drop frames |
 | Displayed size equal | Matte frames are built at displayed size (after rotation). FFmpeg auto-rotates on decode, which matches what editors show |
-| Frame rate equal | Output `r_frame_rate` equals the source's |
+| Frame rate equal | Output frame rate equals source `r_frame_rate` for CFR (`vfr=false`) or `avg_frame_rate` for VFR (`vfr=true`) (`CR-04`, `P-03`) |
 | Duration | Equal within one frame |
-| VFR sources | **PENDING P-03.** Default until settled: warn the user; export constant-rate mattes at the source `r_frame_rate` with one matte frame per source frame (index alignment). Timestamp-exact VFR mattes are deferred. Deciding evidence: Resolve behaviour with a VFR source (T-F02 plus T-C01) |
+| VFR sources | **Settled (`P-03`, `CR-04`, `E-M17`):** warn the user; export constant-rate mattes at the source `avg_frame_rate` with one matte frame per decoded source frame (index alignment) so duration matches DaVinci Resolve's VFR conform |
 | Colour | Video-with-matte export copies colour tags from the source. Matte files carry no source colour claim; their range tagging is P-04 |
 | Source untouched | SHA-256 before and after export is identical (T-F04) |
 

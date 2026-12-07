@@ -63,7 +63,7 @@ Details in `03`.
 | ID | Requirement | Pri | Verified by |
 |---|---|---|---|
 | FR-E01 | Matte presets: **ProRes 422 HQ grayscale (default)**, PNG sequence 8-bit, ProRes 4444 with alpha, FFV1 lossless (MKV), x264 preview | Must | T-F01, T-C01, T-C02 |
-| FR-E02 | Every preset: frame count equals the source (or the selected range, FR-M06); width and height equal the source **as displayed**; frame rate equals the source's `r_frame_rate`; duration equal within one frame | Must | T-F01, T-F02 |
+| FR-E02 | Every preset: frame count equals the source (or the selected range, FR-M06); width and height equal the source **as displayed**; frame rate equals exact rational `r_frame_rate` for CFR or `avg_frame_rate` for VFR (`CR-04`, `P-03`); duration equal within one frame | Must | T-F01, T-F02 |
 | FR-E03 | "Video with mask applied": (a) source composited over a solid colour, encoded with the source's codec family, size, frame rate and colour tags, or (b) ProRes 4444 with alpha. Audio copied without re-encoding | Must | T-F06 |
 | FR-E04 | Before export, estimate output size; refuse if it exceeds free space minus 1 GB; warn above 80% of free space (R-21) | Must | T-D05 |
 | FR-E05 | Atomic export: write `<name>.partial` in the destination folder, rename on success, delete on cancel or failure | Must | T-D02, T-D03 |
