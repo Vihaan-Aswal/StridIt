@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
 import pytest
 
+from vmt.core.errors import (
+    DiskFullError,
+    ErrorCode,
+    MessageKey,
+    format_error_for_user,
+    format_user_message,
+)
 from vmt.pipeline.exporter import ExportConfig, ExportSession
 from vmt.pipeline.fidelity import verify_fidelity
 from vmt.pipeline.presets import MATTE_PRESETS, select_export_frame_rate
@@ -21,6 +30,7 @@ CLIPS_DIR = Path(r"D:\Video Masking Project Downloads\footage\clips")
 SAMPLES_DIR = Path(r"D:\Video Masking Project Downloads\footage\samples")
 C1_CLIP = CLIPS_DIR / "C1_hair.mp4"
 C5_CLIP = CLIPS_DIR / "C5_vfr_rot90.mp4"
+C6_CLIP = CLIPS_DIR / "C6_hlg_10bit.mp4"
 TIMECODE_CLIP = SAMPLES_DIR / "start_offset_itsoffset.mp4"
 
 
@@ -307,3 +317,91 @@ def test_tf06_video_with_matte_composite_and_alpha_audio_copy(tmp_path: Path) ->
 
     assert verify_fidelity(info, alpha_out).passed
     assert _audio_md5(alpha_out) == src_audio_md5
+
+
+def test_tf03_10bit_hlg_warning_and_full_range_export(tmp_path: Path) -> None:
+    """T-F03: 10-bit HLG clip emits high_bit_depth + hdr_or_log warnings and exports cleanly."""
+    _require_ffmpeg()
+    if not C6_CLIP.exists():
+        pytest.skip("C6_hlg_10bit.mp4 not accessible")
+
+    info = probe_source(C6_CLIP)
+    assert info.bit_depth == 10
+    assert "high_bit_depth" in info.warnings
+    assert "hdr_or_log" in info.warnings
+
+    fps_num, fps_den = select_export_frame_rate(info)
+    gray_bytes = _ramp_gray_bytes(info.display_w, info.display_h)
+    dest = tmp_path / "c6_matte.mov"
+
+    with ExportSession(
+        ExportConfig(
+            mode="matte",
+            preset="prores422hq_gray",
+            dest=dest,
+            w=info.display_w,
+            h=info.display_h,
+            fps_num=fps_num,
+            fps_den=fps_den,
+            frame_count=info.frame_count,
+        )
+    ) as sess:
+        for _ in range(info.frame_count):
+            sess.write_frame(gray_bytes)
+        out_path, _, _ = sess.finish()
+
+    report = verify_fidelity(info, out_path)
+    assert report.passed, f"T-F03 failed: {report.mismatches}"
+    decoded = _decode_first_gray_frame(out_path, info.display_w, info.display_h)
+    assert int(np.min(decoded)) <= 4 and int(np.max(decoded)) >= 251
+
+
+def test_td03_mid_export_disk_full_cleans_partial(tmp_path: Path) -> None:
+    """T-D03: Mid-export ENOSPC raises DiskFullError (E_DISK_FULL) and deletes .partial."""
+    _require_ffmpeg()
+    w, h, n_frames = 320, 180, 10
+    gray_bytes = _ramp_gray_bytes(w, h)
+    dest = tmp_path / "disk_full_out.mov"
+
+    class _EnospcStdinProxy:
+        def __init__(self, real_stdin: Any) -> None:
+            self._real = real_stdin
+
+        def write(self, _data: bytes | bytearray | memoryview) -> int:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        def flush(self) -> None:
+            self._real.flush()
+
+        def close(self) -> None:
+            self._real.close()
+
+    cfg = ExportConfig(
+        mode="matte",
+        preset="prores422hq_gray",
+        dest=dest,
+        w=w,
+        h=h,
+        fps_num=24,
+        fps_den=1,
+        frame_count=n_frames,
+    )
+    sess = ExportSession(cfg)
+    partial = sess.start()
+    try:
+        sess.write_frame(gray_bytes)
+        sess.write_frame(gray_bytes)
+        assert sess._proc is not None and sess._proc.stdin is not None
+        sess._proc.stdin = _EnospcStdinProxy(sess._proc.stdin)  # type: ignore[assignment]
+
+        with pytest.raises(DiskFullError) as exc_info:
+            sess.write_frame(gray_bytes)
+
+        assert exc_info.value.code is ErrorCode.E_DISK_FULL
+        assert format_error_for_user(exc_info.value) == format_user_message(
+            MessageKey.DISK_FULL_DURING_EXPORT
+        )
+        assert not partial.exists()
+        assert not dest.exists()
+    finally:
+        sess.abort()

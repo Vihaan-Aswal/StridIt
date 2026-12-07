@@ -92,7 +92,9 @@ class InspectorPanel(QFrame):
 
         codec = str(info.get("codec", "unknown"))
         profile = info.get("profile")
-        container = str(info.get("container", ""))
+        ext = Path(path_str).suffix.lstrip(".").upper() if path_str else ""
+        raw_container = str(info.get("container", "")).split(",")[0].strip().upper()
+        container = ext or raw_container
         codec_str = f"{codec} ({profile})" if profile else codec
         if container:
             codec_str = f"{codec_str} · {container}"

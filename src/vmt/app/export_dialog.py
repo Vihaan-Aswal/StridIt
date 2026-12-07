@@ -1,0 +1,342 @@
+"""Export configuration dialog with size/space preflight and overwrite check.
+
+Satisfies M2-06, M2-07, FR-E01..FR-E07, P-04, T-D05, T-D07.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from fractions import Fraction
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from vmt.core.errors import DiskFullError
+from vmt.pipeline.presets import (
+    DEFAULT_RESERVE_BYTES,
+    MATTE_PRESETS,
+    check_free_space,
+    default_output_name,
+    estimate_export,
+)
+
+
+@dataclass(frozen=True)
+class ExportRequest:
+    """Validated export parameters produced by ``ExportDialog``."""
+
+    mode: str
+    preset: str
+    dest: Path
+    start_frame: int
+    frame_count: int
+    overwrite: bool = False
+    reserve_bytes: int = DEFAULT_RESERVE_BYTES
+
+
+def _parse_fps(info: dict[str, Any]) -> float:
+    for key in ("avg_frame_rate", "r_frame_rate"):
+        raw = info.get(key)
+        if isinstance(raw, str) and raw not in {"", "0/0", "N/A"}:
+            try:
+                val = float(Fraction(raw))
+                if val > 0.0:
+                    return val
+            except (ValueError, ZeroDivisionError):
+                pass
+    return 24.0
+
+
+def _format_size(nbytes: int) -> str:
+    gb = nbytes / float(1024**3)
+    if gb >= 1.0:
+        return f"{gb:.2f} GB"
+    mb = nbytes / float(1024**2)
+    if mb >= 1.0:
+        return f"{mb:.1f} MB"
+    return f"{max(1, nbytes // 1024)} KB"
+
+
+class ExportDialog(QDialog):
+    """Modal dialog for configuring matte or video-with-matte exports."""
+
+    def __init__(
+        self,
+        source_info: dict[str, Any],
+        *,
+        in_frame: int | None = None,
+        out_frame: int | None = None,
+        default_preset: str = "prores422hq_gray",
+        default_dir: Path | None = None,
+        reserve_bytes: int = DEFAULT_RESERVE_BYTES,
+        confirm_overwrite: Callable[[Path], bool] | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Export Matte")
+        self.setMinimumWidth(520)
+
+        self._source_info = source_info
+        self._source_path = Path(str(source_info.get("path", "source.mp4")))
+        self._display_w = int(source_info.get("display_w", 1920))
+        self._display_h = int(source_info.get("display_h", 1080))
+        self._total_frames = max(1, int(source_info.get("frame_count", 1)))
+        self._fps = _parse_fps(source_info)
+        self._reserve_bytes = reserve_bytes
+        self._confirm_overwrite = confirm_overwrite
+        self.request: ExportRequest | None = None
+        self.last_error: str | None = None
+
+        self._in_frame = in_frame
+        self._out_frame = out_frame
+
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+
+        self.mode_combo = QComboBox(self)
+        self.mode_combo.addItem("Matte only", "matte")
+        self.mode_combo.addItem("Video with matte (Composite)", "composite")
+        self.mode_combo.addItem("Video with alpha (ProRes 4444)", "alpha_video")
+        form.addRow("Output mode:", self.mode_combo)
+
+        self.preset_combo = QComboBox(self)
+        default_idx = 0
+        for idx, spec in enumerate(MATTE_PRESETS.values()):
+            self.preset_combo.addItem(spec.label, spec.preset_id)
+            if spec.preset_id == default_preset:
+                default_idx = idx
+        self.preset_combo.setCurrentIndex(default_idx)
+        form.addRow("Matte preset:", self.preset_combo)
+
+        self.preset_desc_label = QLabel("", self)
+        self.preset_desc_label.setWordWrap(True)
+        self.preset_desc_label.setStyleSheet("color: #b0b5be;")
+        form.addRow("", self.preset_desc_label)
+
+        self.range_combo = QComboBox(self)
+        self.range_combo.addItem(f"Full clip (0–{self._total_frames - 1})", "full")
+        if in_frame is not None or out_frame is not None:
+            lo = 0 if in_frame is None else max(0, min(in_frame, self._total_frames - 1))
+            hi = (
+                self._total_frames - 1
+                if out_frame is None
+                else max(0, min(out_frame, self._total_frames - 1))
+            )
+            if lo > hi:
+                lo, hi = hi, lo
+            self.range_combo.addItem(f"In/Out range ({lo}–{hi})", "range")
+            self.range_combo.setCurrentIndex(1)
+        form.addRow("Frame range:", self.range_combo)
+
+        dest_row = QHBoxLayout()
+        base_dir = (
+            default_dir if default_dir is not None else (self._source_path.parent / "exports")
+        )
+        init_name = default_output_name(self._source_path, self.selected_preset(), mode="matte")
+        self.dest_edit = QLineEdit(str(base_dir / init_name), self)
+        self.browse_btn = QPushButton("Browse...", self)
+        self.browse_btn.clicked.connect(self._on_browse)
+        dest_row.addWidget(self.dest_edit, stretch=1)
+        dest_row.addWidget(self.browse_btn)
+        form.addRow("Destination:", dest_row)
+
+        layout.addLayout(form)
+
+        self.estimate_label = QLabel("", self)
+        layout.addWidget(self.estimate_label)
+
+        self.space_banner = QLabel("", self)
+        self.space_banner.setWordWrap(True)
+        layout.addWidget(self.space_banner)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        self.cancel_btn = QPushButton("Cancel", self)
+        self.cancel_btn.clicked.connect(self.reject)
+        self.export_btn = QPushButton("Export", self)
+        self.export_btn.setDefault(True)
+        self.export_btn.clicked.connect(self.try_accept)
+        btn_row.addWidget(self.cancel_btn)
+        btn_row.addWidget(self.export_btn)
+        layout.addLayout(btn_row)
+
+        self.mode_combo.currentIndexChanged.connect(self._on_format_changed)
+        self.preset_combo.currentIndexChanged.connect(self._on_format_changed)
+        self.range_combo.currentIndexChanged.connect(self._refresh_estimates)
+        self.dest_edit.textChanged.connect(self._refresh_estimates)
+
+        self._on_format_changed()
+
+    def selected_mode(self) -> str:
+        return str(self.mode_combo.currentData())
+
+    def selected_preset(self) -> str:
+        return str(self.preset_combo.currentData())
+
+    def selected_range(self) -> tuple[int, int]:
+        if self.range_combo.currentData() == "range":
+            lo = (
+                0 if self._in_frame is None else max(0, min(self._in_frame, self._total_frames - 1))
+            )
+            hi = (
+                self._total_frames - 1
+                if self._out_frame is None
+                else max(0, min(self._out_frame, self._total_frames - 1))
+            )
+            if lo > hi:
+                lo, hi = hi, lo
+            return lo, hi - lo + 1
+        return 0, self._total_frames
+
+    def _on_format_changed(self) -> None:
+        mode = self.selected_mode()
+        self.preset_combo.setEnabled(mode == "matte")
+        if mode == "matte":
+            self.preset_desc_label.setText(MATTE_PRESETS[self.selected_preset()].description)
+        elif mode == "composite":
+            self.preset_desc_label.setText(
+                "H.264 composite over solid color with source audio stream-copied."
+            )
+        else:
+            self.preset_desc_label.setText(
+                "ProRes 4444 RGBA with embedded alpha and source audio stream-copied."
+            )
+
+        cur_dest = Path(self.dest_edit.text().strip() or ".")
+        parent = (
+            cur_dest.parent if str(cur_dest.parent) != "." else self._source_path.parent / "exports"
+        )
+        new_name = default_output_name(self._source_path, self.selected_preset(), mode=mode)
+        self.dest_edit.setText(str(parent / new_name))
+        self._refresh_estimates()
+
+    def _on_browse(self) -> None:
+        cur = Path(self.dest_edit.text().strip())
+        mode = self.selected_mode()
+        preset = self.selected_preset()
+        if mode == "matte" and MATTE_PRESETS[preset].is_sequence:
+            chosen_dir = QFileDialog.getExistingDirectory(
+                self, "Choose Destination Folder", str(cur.parent)
+            )
+            if chosen_dir:
+                name = default_output_name(self._source_path, preset, mode="matte")
+                self.dest_edit.setText(str(Path(chosen_dir) / name))
+            return
+
+        selected, _ = QFileDialog.getSaveFileName(self, "Export Destination", str(cur))
+        if selected:
+            self.dest_edit.setText(selected)
+
+    def _refresh_estimates(self) -> None:
+        mode = self.selected_mode()
+        preset = self.selected_preset()
+        _, count = self.selected_range()
+        est = estimate_export(
+            preset,
+            self._display_w,
+            self._display_h,
+            count,
+            fps=self._fps,
+            mode=mode,
+        )
+        self.estimate_label.setText(
+            f"Estimated size: {_format_size(est.bytes_est)} · "
+            f"Estimated time: ~{est.seconds_est:.1f} s ({count} frames)"
+        )
+
+        dest_path = Path(self.dest_edit.text().strip() or ".")
+        try:
+            space = check_free_space(
+                dest_path.parent, est.bytes_est, reserve_bytes=self._reserve_bytes
+            )
+        except DiskFullError as exc:
+            self.space_banner.setText(f"⚠ {exc.detail}")
+            self.space_banner.setStyleSheet(
+                "background-color: #4a1e1e; color: #ffb4b4; "
+                "border: 1px solid #a83838; border-radius: 4px; padding: 6px;"
+            )
+            self.export_btn.setEnabled(False)
+            return
+        except Exception as exc:
+            self.space_banner.setText(f"⚠ {exc}")
+            self.space_banner.setStyleSheet("color: #f6d38b;")
+            self.export_btn.setEnabled(False)
+            return
+
+        self.export_btn.setEnabled(True)
+        if space.warning:
+            self.space_banner.setText(f"⚠ {space.warning}")
+            self.space_banner.setStyleSheet(
+                "background-color: #3a2e18; color: #f6d38b; "
+                "border: 1px solid #8a6a2b; border-radius: 4px; padding: 6px;"
+            )
+        else:
+            self.space_banner.setText(f"Free space: {_format_size(space.free_bytes)}")
+            self.space_banner.setStyleSheet("color: #9aa0a6;")
+
+    def try_accept(self) -> bool:
+        """Validate destination, free space, and overwrite confirmation before accepting."""
+        self.last_error = None
+        dest = Path(self.dest_edit.text().strip())
+        try:
+            if dest.resolve() == self._source_path.resolve():
+                self.last_error = "Destination cannot overwrite the source video (FR-M04)."
+                QMessageBox.warning(self, "Invalid Destination", self.last_error)
+                return False
+        except OSError:
+            pass
+
+        mode = self.selected_mode()
+        preset = self.selected_preset()
+        start_frame, count = self.selected_range()
+        est = estimate_export(
+            preset, self._display_w, self._display_h, count, fps=self._fps, mode=mode
+        )
+        try:
+            check_free_space(dest.parent, est.bytes_est, reserve_bytes=self._reserve_bytes)
+        except DiskFullError as exc:
+            self.last_error = exc.detail
+            self._refresh_estimates()
+            return False
+
+        overwrite = False
+        if dest.exists():
+            if self._confirm_overwrite is not None:
+                confirmed = self._confirm_overwrite(dest)
+            else:
+                ans = QMessageBox.question(
+                    self,
+                    "Confirm Overwrite",
+                    f"A file or folder named '{dest.name}' already exists. Replace it?",
+                )
+                confirmed = ans == QMessageBox.StandardButton.Yes
+            if not confirmed:
+                self.last_error = f"Overwrite declined for '{dest.name}'."
+                return False
+            overwrite = True
+
+        self.request = ExportRequest(
+            mode=mode,
+            preset=preset,
+            dest=dest,
+            start_frame=start_frame,
+            frame_count=count,
+            overwrite=overwrite,
+            reserve_bytes=self._reserve_bytes,
+        )
+        self.accept()
+        return True
