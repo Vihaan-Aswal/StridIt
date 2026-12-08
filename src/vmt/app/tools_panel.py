@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QComboBox,
     QFrame,
     QLabel,
     QPushButton,
@@ -26,6 +27,9 @@ class ToolsPanel(QFrame):
     track_range_clicked = Signal()
     track_full_clicked = Signal()
     cancel_track_clicked = Signal()
+    refine_matte_clicked = Signal()
+    cancel_matte_clicked = Signal()
+    matting_quality_changed = Signal(float)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -117,6 +121,31 @@ class ToolsPanel(QFrame):
         self.cancel_track_btn.clicked.connect(self.cancel_track_clicked.emit)
         layout.addWidget(self.cancel_track_btn)
 
+        sep2 = QFrame(content)
+        sep2.setFrameShape(QFrame.Shape.HLine)
+        layout.addWidget(sep2)
+
+        matte_lbl = QLabel("Final Quality Matting", content)
+        matte_lbl.setStyleSheet("color: #c8c8d4; font-size: 11px; font-weight: bold;")
+        layout.addWidget(matte_lbl)
+
+        self.matte_quality_combo = QComboBox(content)
+        self.matte_quality_combo.addItem("Standard (0.42 MP)", 0.42)
+        self.matte_quality_combo.addItem("High Detail (0.94 MP)", 0.94)
+        self.matte_quality_combo.currentIndexChanged.connect(
+            lambda: self.matting_quality_changed.emit(self.selected_matting_budget_mp())
+        )
+        layout.addWidget(self.matte_quality_combo)
+
+        self.refine_matte_btn = QPushButton("Refine Matte (Final)", content)
+        self.refine_matte_btn.clicked.connect(self.refine_matte_clicked.emit)
+        layout.addWidget(self.refine_matte_btn)
+
+        self.cancel_matte_btn = QPushButton("Cancel Matte", content)
+        self.cancel_matte_btn.setVisible(False)
+        self.cancel_matte_btn.clicked.connect(self.cancel_matte_clicked.emit)
+        layout.addWidget(self.cancel_matte_btn)
+
         self.ai_warning_label = QLabel("", content)
         self.ai_warning_label.setWordWrap(True)
         self.ai_warning_label.setVisible(False)
@@ -132,7 +161,16 @@ class ToolsPanel(QFrame):
 
         self._ai_enabled = True
         self._clip_loaded = False
+        self._tracking_active = False
+        self._matting_active = False
         self._refresh_enabled()
+
+    def selected_matting_budget_mp(self) -> float:
+        return float(self.matte_quality_combo.currentData())
+
+    def set_matting_budget_mp(self, budget_mp: float) -> None:
+        idx = 1 if budget_mp >= 0.8 else 0
+        self.matte_quality_combo.setCurrentIndex(idx)
 
     def set_tool_mode(self, mode: ToolMode) -> None:
         mapping = {
@@ -160,20 +198,32 @@ class ToolsPanel(QFrame):
         self._refresh_enabled()
 
     def set_tracking_active(self, active: bool) -> None:
+        self._tracking_active = active
         self.cancel_track_btn.setText("Cancel Track")
         self.cancel_track_btn.setEnabled(True)
         self.cancel_track_btn.setVisible(active)
-        self.track_forward_btn.setEnabled(self._ai_enabled and self._clip_loaded and not active)
-        self.track_range_btn.setEnabled(self._ai_enabled and self._clip_loaded and not active)
-        self.track_full_btn.setEnabled(self._ai_enabled and self._clip_loaded and not active)
+        self._refresh_enabled()
 
     def set_tracking_cancelling(self) -> None:
         self.cancel_track_btn.setText("Cancelling...")
         self.cancel_track_btn.setEnabled(False)
         self.cancel_track_btn.setVisible(True)
 
+    def set_matting_active(self, active: bool) -> None:
+        self._matting_active = active
+        self.cancel_matte_btn.setText("Cancel Matte")
+        self.cancel_matte_btn.setEnabled(True)
+        self.cancel_matte_btn.setVisible(active)
+        self._refresh_enabled()
+
+    def set_matting_cancelling(self) -> None:
+        self.cancel_matte_btn.setText("Cancelling...")
+        self.cancel_matte_btn.setEnabled(False)
+        self.cancel_matte_btn.setVisible(True)
+
     def _refresh_enabled(self) -> None:
-        can_ai = self._ai_enabled and self._clip_loaded
+        busy = self._tracking_active or self._matting_active
+        can_ai = self._ai_enabled and self._clip_loaded and not busy
         for w in (
             self.point_pos_btn,
             self.point_neg_btn,
@@ -183,6 +233,8 @@ class ToolsPanel(QFrame):
             self.track_forward_btn,
             self.track_range_btn,
             self.track_full_btn,
+            self.matte_quality_combo,
+            self.refine_matte_btn,
         ):
             w.setEnabled(can_ai)
         self.pan_btn.setEnabled(self._clip_loaded)

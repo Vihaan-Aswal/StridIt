@@ -18,11 +18,13 @@ from vmt.pipeline.mask_store import MaskStore
 from vmt.pipeline.matting import (
     DEFAULT_MATTING_BUDGET_MP,
     CropBox,
+    blend_overlap_alpha,
     compute_matting_size,
     mask_bbox_xyxy,
     paste_alpha_to_full_frame,
     plan_matting_chunks,
     prepare_first_mask_crop,
+    prepare_seed_alpha_crop,
     scale_and_pad_box,
 )
 from vmt.workers.matting import MatAnyone2Matter, MattingWorker
@@ -71,18 +73,46 @@ def test_plan_matting_chunks_handles_empty_spans_and_high_waste_splits() -> None
         1920,
         1080,
         chunk_length=48,
+        overlap_frames=4,
     )
     assert len(chunks) >= 3
     empty_chunks = [c for c in chunks if c.empty]
     assert len(empty_chunks) == 1
     assert empty_chunks[0].start_frame == 20 and empty_chunks[0].end_frame == 24
 
-    for c in chunks:
+    for idx, c in enumerate(chunks):
         if not c.empty:
             assert c.crop_box is not None
             assert c.matte_w % 2 == 0 and c.matte_h % 2 == 0
             assert c.matte_w * c.matte_h <= 420_000
             assert mask_bbox_xyxy(masks[c.seed_frame]) is not None
+            if idx > 0 and chunks[idx - 1].empty:
+                # Must not overlap across an empty span
+                assert c.overlap_prev == 0
+            elif idx > 0 and not chunks[idx - 1].empty:
+                assert c.overlap_prev > 0
+                assert c.start_frame == chunks[idx - 1].end_frame + 1 - c.overlap_prev
+                assert c.seed_frame == c.start_frame
+
+
+def test_seed_alpha_crop_and_overlap_crossfade() -> None:
+    full_alpha = np.zeros((1080, 1920), dtype=np.uint8)
+    full_alpha[100:500, 200:700] = 180
+    full_alpha[200:400, 300:600] = 255
+    crop_box = CropBox(x0=150, y0=80, x1=750, y1=520)
+    seed_crop = prepare_seed_alpha_crop(full_alpha, crop_box, 300, 220)
+    assert seed_crop.shape == (220, 300)
+    assert seed_crop.dtype == np.uint8
+    assert int(np.count_nonzero((seed_crop > 0) & (seed_crop < 255))) > 0
+
+    prev_a = np.full((32, 32), 0, dtype=np.uint8)
+    curr_a = np.full((32, 32), 255, dtype=np.uint8)
+    b0 = blend_overlap_alpha(prev_a, curr_a, 0, 4)
+    b1 = blend_overlap_alpha(prev_a, curr_a, 1, 4)
+    b2 = blend_overlap_alpha(prev_a, curr_a, 2, 4)
+    b3 = blend_overlap_alpha(prev_a, curr_a, 3, 4)
+    assert int(b0[0, 0]) < int(b1[0, 0]) < int(b2[0, 0]) < int(b3[0, 0])
+    assert int(b0[0, 0]) == 51 and int(b3[0, 0]) == 204
 
 
 def test_paste_alpha_to_full_frame_seams_borders_and_empty_fallback() -> None:

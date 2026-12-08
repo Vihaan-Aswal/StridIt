@@ -9,7 +9,9 @@ Layout follows docs/07 §1:
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import logging
+import shutil
 import threading
 import time
 from collections.abc import Callable
@@ -76,6 +78,14 @@ from vmt.core.shm import FrameDescriptor, PixelFormat, ShmSenderChannel, read_sh
 from vmt.core.supervisor import WorkerSupervisor
 from vmt.core.workspace import SessionHandle, WorkspaceManager
 from vmt.pipeline.mask_store import MaskStore
+from vmt.pipeline.matting import (
+    DEFAULT_CHUNK_OVERLAP,
+    blend_overlap_alpha,
+    paste_alpha_to_full_frame,
+    plan_matting_chunks,
+    prepare_first_mask_crop,
+    prepare_seed_alpha_crop,
+)
 from vmt.pipeline.presets import select_export_frame_rate
 from vmt.pipeline.proxy import compute_proxy_dimensions
 from vmt.pipeline.segments import plan_segments
@@ -148,6 +158,10 @@ class MainWindow(QMainWindow):
     _track_progress_sig = Signal(int, int, int, str)
     _track_done_sig = Signal(int, int, bool)
     _track_failed_sig = Signal(int, str, str)
+    _matte_frame_sig = Signal(int, int, object)
+    _matte_progress_sig = Signal(int, int, int, str)
+    _matte_done_sig = Signal(int, int, bool)
+    _matte_failed_sig = Signal(int, str, str)
     _status_msg_sig = Signal(str)
     _prompt_failed_sig = Signal(str)
 
@@ -211,6 +225,13 @@ class MainWindow(QMainWindow):
         self._track_run_seq: int = 0
         self._active_track_run_id: int | None = None
         self._cancelling_track: bool = False
+        self._matte_done_event = threading.Event()
+        self._matte_error_msg: str | None = None
+        self._matting_load_lock = threading.Lock()
+        self._matting_loaded = False
+        self._matte_run_seq: int = 0
+        self._active_matte_run_id: int | None = None
+        self._cancelling_matte: bool = False
 
         self.media_bridge = MediaBridge(self.supervisor, parent=self)
         self.playback = PlaybackController(parent=self)
@@ -224,6 +245,26 @@ class MainWindow(QMainWindow):
 
     def _on_supervisor_event(self, role: str, msg: Message) -> None:
         self.media_bridge.handle_supervisor_event(role, msg)
+        if role == "matting":
+            if msg.name == "progress":
+                run_id = self._active_matte_run_id
+                if run_id is None or self._cancelling_matte:
+                    return
+                done = int(msg.payload.get("done", 0))
+                total = int(msg.payload.get("total", 1))
+                eta_s = float(msg.payload.get("eta_s", 0.0))
+                self._matte_progress_sig.emit(run_id, done, total, f"ETA {eta_s:.1f}s")
+            elif msg.name == "matte.done":
+                self._matte_error_msg = None
+                self._matte_done_event.set()
+            elif msg.name == "matte.error":
+                self._matte_error_msg = str(msg.payload.get("detail", "Matting failed."))
+                self._matte_done_event.set()
+            elif msg.name == "worker.crashed":
+                self._matting_loaded = False
+                self._matte_error_msg = "Matting worker stopped unexpectedly."
+                self._matte_done_event.set()
+            return
         if role != "tracker":
             return
         if msg.name == "track.mask":
@@ -394,6 +435,9 @@ class MainWindow(QMainWindow):
         self.tools_panel.track_range_clicked.connect(lambda: self.start_tracking("range"))
         self.tools_panel.track_full_clicked.connect(lambda: self.start_tracking("full"))
         self.tools_panel.cancel_track_clicked.connect(self.cancel_active_job)
+        self.tools_panel.refine_matte_clicked.connect(lambda: self.start_matting())
+        self.tools_panel.cancel_matte_clicked.connect(self.cancel_active_job)
+        self.tools_panel.matting_quality_changed.connect(self._on_matting_quality_changed)
 
         self.viewer_panel.point_prompted.connect(self._on_point_prompted)
         self.viewer_panel.box_prompted.connect(self._on_box_prompted)
@@ -403,6 +447,10 @@ class MainWindow(QMainWindow):
         self._track_progress_sig.connect(self._on_track_progress_ui)
         self._track_done_sig.connect(self._on_track_done_ui)
         self._track_failed_sig.connect(self._on_track_failed_ui)
+        self._matte_frame_sig.connect(self._on_matte_frame_ui)
+        self._matte_progress_sig.connect(self._on_matte_progress_ui)
+        self._matte_done_sig.connect(self._on_matte_done_ui)
+        self._matte_failed_sig.connect(self._on_matte_failed_ui)
         self._status_msg_sig.connect(self._on_status_msg_ui)
         self._prompt_failed_sig.connect(self._on_prompt_failed_ui)
 
@@ -486,6 +534,7 @@ class MainWindow(QMainWindow):
         else:
             self._mask_store = None
         self.tools_panel.set_clip_loaded(frame_count > 0)
+        self.tools_panel.set_matting_budget_mp(self.config.matting_budget_mp)
         self._on_tool_selected("point_pos")
 
         if frame_count > 0:
@@ -534,7 +583,11 @@ class MainWindow(QMainWindow):
 
     def _on_frame_ready(self, index: int, image: QImage, latency_ms: float) -> None:
         self.last_frame_latency_ms = latency_ms
-        mask_u8 = self._mask_store.get_mask(index) if self._mask_store is not None else None
+        mask_u8: NDArray[np.uint8] | None = None
+        if self._mask_store is not None:
+            mask_u8 = self._mask_store.get_alpha(index)
+            if mask_u8 is None:
+                mask_u8 = self._mask_store.get_mask(index)
         pts, box = self._frame_prompts.get(index, ([], None))
         self.viewer_panel.set_frame(index, image, mask_u8=mask_u8)
         self.viewer_panel.set_prompts(pts, box, frame_index=index)
@@ -586,6 +639,7 @@ class MainWindow(QMainWindow):
         self.export_action.setEnabled(False)
         self.tools_panel.set_clip_loaded(False)
         self.tools_panel.set_tracking_active(False)
+        self.tools_panel.set_matting_active(False)
         self._close_active_session()
 
     def _on_tool_selected(self, mode_str: str) -> None:
@@ -652,6 +706,11 @@ class MainWindow(QMainWindow):
         with self._tracker_load_lock:
             if self._tracker_loaded and self.supervisor.is_running("tracker"):
                 return
+            # D-07: stop matting GPU worker before starting tracker
+            if self.supervisor.is_running("matting"):
+                self._status_msg_sig.emit("JOBS: Stopping matting worker (D-07)...")
+                self.supervisor.stop_worker("matting", timeout=2.0)
+                self._matting_loaded = False
             self._tracker_loaded = False
             self._loaded_tracker_seg = None
             self._status_msg_sig.emit("JOBS: Loading tracker model...")
@@ -663,6 +722,30 @@ class MainWindow(QMainWindow):
                 {"vram_cap_gb": self.config.vram_cap_gb, "session_id": session.session_id},
             ).result(timeout=90.0)
             self._tracker_loaded = True
+
+    def _ensure_matting_loaded(self, budget_mp: float) -> None:
+        with self._matting_load_lock:
+            if self._matting_loaded and self.supervisor.is_running("matting"):
+                return
+            # D-07: stop tracker GPU worker before starting matting
+            if self.supervisor.is_running("tracker"):
+                self._status_msg_sig.emit("JOBS: Stopping tracker worker (D-07)...")
+                self.supervisor.stop_worker("tracker", timeout=2.0)
+                self._tracker_loaded = False
+                self._loaded_tracker_seg = None
+            self._matting_loaded = False
+            self._status_msg_sig.emit("JOBS: Loading matting model...")
+            if not self.supervisor.is_running("matting"):
+                self.supervisor.start_worker("matting", handshake_timeout=30.0)
+            self.supervisor.send_command(
+                "matting",
+                "matte.load",
+                {"vram_cap_gb": self.config.vram_cap_gb, "budget_mp": budget_mp},
+            ).result(timeout=120.0)
+            self._matting_loaded = True
+
+    def _on_matting_quality_changed(self, budget_mp: float) -> None:
+        self.config = dataclasses.replace(self.config, matting_budget_mp=float(budget_mp))
 
     def _run_prompt_async(self, frame_idx: int) -> None:
         if (
@@ -1038,6 +1121,335 @@ class MainWindow(QMainWindow):
             return
         self._show_error(title, message)
 
+    def _run_matting_range_blocking(
+        self,
+        ctx: JobContext,
+        session: SessionHandle,
+        store: MaskStore,
+        start_f: int,
+        end_f: int,
+        full_w: int,
+        full_h: int,
+        budget_mp: float,
+        *,
+        run_id: int | None = None,
+    ) -> tuple[int, bool]:
+        """Run planned MatAnyone 2 chunks sequentially on ``[start_f, end_f]``."""
+        chunks = plan_matting_chunks(
+            start_f,
+            end_f,
+            lambda idx: store.get_mask(idx),
+            store.width,
+            store.height,
+            full_w,
+            full_h,
+            budget_mp=budget_mp,
+        )
+        non_empty = [c for c in chunks if not c.empty and c.crop_box is not None]
+        if not non_empty:
+            return 0, False
+
+        self._ensure_matting_loaded(budget_mp)
+        total_refined = 0
+        was_cancelled = False
+        tail_full_alphas: dict[int, NDArray[np.uint8]] = {}
+
+        for plan in chunks:
+            ctx.check_cancelled()
+            if plan.empty or plan.crop_box is None:
+                tail_full_alphas.clear()
+                continue
+
+            matte_dir = session.session_dir / f"matte_{plan.chunk_index}"
+            in_dir = matte_dir / "in"
+            out_dir = matte_dir / "out"
+            matte_dir.mkdir(parents=True, exist_ok=True)
+            first_mask_png = matte_dir / "first_mask.png"
+
+            try:
+                if plan.overlap_prev > 0 and plan.seed_frame in tail_full_alphas:
+                    seed_crop = prepare_seed_alpha_crop(
+                        tail_full_alphas[plan.seed_frame],
+                        plan.crop_box,
+                        plan.matte_w,
+                        plan.matte_h,
+                    )
+                else:
+                    seed_mask = store.get_mask(plan.seed_frame)
+                    if seed_mask is None:
+                        continue
+                    seed_crop = prepare_first_mask_crop(
+                        seed_mask,
+                        plan.crop_box,
+                        plan.matte_w,
+                        plan.matte_h,
+                        full_w,
+                        full_h,
+                    )
+                cv2.imwrite(str(first_mask_png), seed_crop)
+
+                self.supervisor.send_command(
+                    "media",
+                    "media.crop_chunk",
+                    {
+                        "start": plan.start_frame,
+                        "count": plan.count,
+                        "box": plan.crop_box.to_list(),
+                        "out_w": plan.matte_w,
+                        "out_h": plan.matte_h,
+                        "dir": str(in_dir),
+                    },
+                ).result(timeout=180.0)
+                ctx.check_cancelled()
+
+                self._matte_done_event.clear()
+                self._matte_error_msg = None
+                self.supervisor.send_command(
+                    "matting",
+                    "matte.run_chunk",
+                    {
+                        "in_dir": str(in_dir),
+                        "first_mask_png": str(first_mask_png),
+                        "out_dir": str(out_dir),
+                        "count": plan.count,
+                        "warmup": 2,
+                    },
+                ).result(timeout=10.0)
+
+                while not self._matte_done_event.wait(timeout=0.05):
+                    if ctx.cancelled:
+                        with contextlib.suppress(Exception):
+                            self.supervisor.send_command("matting", "matte.cancel", {}).result(
+                                timeout=1.5
+                            )
+                        if not self._matte_done_event.wait(timeout=1.0):
+                            with contextlib.suppress(Exception):
+                                self.supervisor.stop_worker("matting", timeout=0.5)
+                            self._matting_loaded = False
+                        was_cancelled = True
+                        break
+
+                if self._matte_error_msg:
+                    raise RuntimeError(self._matte_error_msg)
+                if was_cancelled or ctx.cancelled:
+                    was_cancelled = True
+                    break
+
+                for offset in range(plan.count):
+                    ctx.check_cancelled()
+                    alpha_crop_raw = cv2.imread(
+                        str(out_dir / f"{offset:05d}.png"), cv2.IMREAD_GRAYSCALE
+                    )
+                    if alpha_crop_raw is None:
+                        continue
+                    alpha_crop = np.ascontiguousarray(alpha_crop_raw, dtype=np.uint8)
+                    full_rgb: NDArray[np.uint8] | None = None
+                    if self.config.refine_edges:
+                        f_desc = FrameDescriptor.from_dict(
+                            self.supervisor.send_command(
+                                "media", "media.full_frame", {"index": plan.start_frame + offset}
+                            )
+                            .result(timeout=30.0)
+                            .payload
+                        )
+                        f_raw = read_shm_frame(f_desc)
+                        self.supervisor.send_command("media", "shm.ack", {"shm": f_desc.shm})
+                        full_rgb = (
+                            np.frombuffer(f_raw, dtype=np.uint8)
+                            .reshape((f_desc.h, f_desc.w, 3))
+                            .copy()
+                        )
+                    full_alpha = paste_alpha_to_full_frame(
+                        alpha_crop,
+                        plan.crop_box,
+                        full_w,
+                        full_h,
+                        full_rgb=full_rgb,
+                        refine_edges=self.config.refine_edges,
+                    )
+                    fidx = plan.start_frame + offset
+                    if offset < plan.overlap_prev and fidx in tail_full_alphas:
+                        full_alpha = blend_overlap_alpha(
+                            tail_full_alphas[fidx],
+                            full_alpha,
+                            offset,
+                            plan.overlap_prev,
+                        )
+                    tail_full_alphas[fidx] = full_alpha
+                    if full_alpha.shape != (store.height, store.width):
+                        resized = cv2.resize(
+                            full_alpha,
+                            (store.width, store.height),
+                            interpolation=cv2.INTER_AREA,
+                        )
+                        proxy_alpha = np.ascontiguousarray(resized, dtype=np.uint8)
+                    else:
+                        proxy_alpha = full_alpha
+                    store.put_alpha(fidx, proxy_alpha)
+                    total_refined += 1
+                    if run_id is not None:
+                        self._matte_frame_sig.emit(run_id, fidx, proxy_alpha)
+                # Keep only the tail frames needed to seed/crossfade the next chunk
+                keep_start = max(plan.start_frame, plan.end_frame - DEFAULT_CHUNK_OVERLAP + 1)
+                tail_full_alphas = {k: v for k, v in tail_full_alphas.items() if k >= keep_start}
+            finally:
+                shutil.rmtree(matte_dir, ignore_errors=True)
+
+        return total_refined, was_cancelled
+
+    def start_matting(
+        self,
+        start_frame: int | None = None,
+        end_frame: int | None = None,
+        *,
+        budget_mp: float | None = None,
+    ) -> str:
+        """Run Final Quality MatAnyone 2 refinement on tracked frames (M5-04, D-07)."""
+        if not self.hardware.ai_ready:
+            self._show_error("AI Unavailable", self.ai_disabled_reason or "GPU unavailable.")
+            return ""
+        if (
+            self.current_source_info is None
+            or self._active_session is None
+            or self._mask_store is None
+        ):
+            raise RuntimeError("No open clip session for matting")
+
+        info = dict(self.current_source_info)
+        session = self._active_session
+        store = self._mask_store
+        total_frames = int(info["frame_count"])
+        full_w = int(info["display_w"])
+        full_h = int(info["display_h"])
+
+        if start_frame is not None and end_frame is not None:
+            start_f, end_f = start_frame, end_frame
+        elif self.in_frame is not None or self.out_frame is not None:
+            lo = 0 if self.in_frame is None else max(0, min(self.in_frame, total_frames - 1))
+            hi = (
+                total_frames - 1
+                if self.out_frame is None
+                else max(0, min(self.out_frame, total_frames - 1))
+            )
+            start_f, end_f = min(lo, hi), max(lo, hi)
+        else:
+            start_f, end_f = 0, total_frames - 1
+
+        has_masks = any(
+            (m := store.get_mask(f)) is not None and int(np.count_nonzero(m)) > 0
+            for f in range(start_f, end_f + 1)
+        )
+        if not has_masks:
+            self._show_error(
+                "No Tracked Masks",
+                "Track a subject first before running Final Quality matting.",
+            )
+            return ""
+
+        resolved_budget = (
+            float(budget_mp)
+            if budget_mp is not None
+            else self.tools_panel.selected_matting_budget_mp()
+        )
+
+        self._matte_run_seq += 1
+        run_id = self._matte_run_seq
+        self._active_matte_run_id = run_id
+        self._cancelling_matte = False
+
+        self.tools_panel.set_matting_active(True)
+        self.export_progress_bar.setRange(0, max(1, end_f - start_f + 1))
+        self.export_progress_bar.setValue(0)
+        self.export_progress_bar.setVisible(True)
+        self.cancel_job_btn.setText("Cancel")
+        self.cancel_job_btn.setEnabled(True)
+        self.cancel_job_btn.setVisible(True)
+        self.jobs_label.setText("JOBS: Matting (0%)")
+
+        def _force_cancel() -> None:
+            if self.supervisor.is_running("matting"):
+                with contextlib.suppress(Exception):
+                    self.supervisor.send_command("matting", "matte.cancel", {}).result(timeout=1.5)
+                if not self._matte_done_event.wait(timeout=0.5):
+                    with contextlib.suppress(Exception):
+                        self.supervisor.stop_worker("matting", timeout=0.5)
+                    self._matting_loaded = False
+                    self._matte_done_event.set()
+
+        def _run_matte(ctx: JobContext) -> None:
+            total_refined = 0
+            try:
+                total_refined, was_cancelled = self._run_matting_range_blocking(
+                    ctx,
+                    session,
+                    store,
+                    start_f,
+                    end_f,
+                    full_w,
+                    full_h,
+                    resolved_budget,
+                    run_id=run_id,
+                )
+                self._matte_done_sig.emit(run_id, total_refined, was_cancelled)
+            except CancelledError:
+                self._matte_done_sig.emit(run_id, total_refined, True)
+                raise
+            except VmtError as exc:
+                self._matte_failed_sig.emit(run_id, "Matting Failed", format_error_for_user(exc))
+                raise
+            except Exception as exc:
+                err = exception_to_vmt_error(exc)
+                self._matte_failed_sig.emit(run_id, "Matting Failed", format_error_for_user(err))
+                raise
+
+        job_id = self.jobs.submit(
+            "Refine Matte",
+            _run_matte,
+            uses_gpu=True,
+            on_force_cancel=_force_cancel,
+        )
+        self._active_job_id = job_id
+        return job_id
+
+    def _on_matte_frame_ui(self, run_id: int, frame_idx: int, alpha_obj: object) -> None:
+        if run_id != self._active_matte_run_id or self._cancelling_matte:
+            return
+        alpha_u8: NDArray[np.uint8] = alpha_obj  # type: ignore[assignment]
+        self._strip_states[frame_idx] = "refined"
+        self.timeline_bar.strip.set_frame_states(self._strip_states)
+        if self.playback.current_frame == frame_idx:
+            self.viewer_panel.set_mask(alpha_u8)
+
+    def _on_matte_progress_ui(self, run_id: int, done: int, total: int, eta_text: str) -> None:
+        if run_id != self._active_matte_run_id or self._cancelling_matte:
+            return
+        self.export_progress_bar.setMaximum(max(1, total))
+        self.export_progress_bar.setValue(done)
+        pct = int((done / max(1, total)) * 100)
+        self.jobs_label.setText(f"JOBS: Matting {pct}% · {eta_text}")
+
+    def _on_matte_done_ui(self, run_id: int, _count: int, cancelled: bool) -> None:
+        if run_id != self._active_matte_run_id:
+            return
+        self._active_matte_run_id = None
+        self._cancelling_matte = False
+        self.tools_panel.set_matting_active(False)
+        self._reset_export_bar()
+        self.jobs_label.setText("JOBS: Matting cancelled" if cancelled else "JOBS: Matting done")
+
+    def _on_matte_failed_ui(self, run_id: int, title: str, message: str) -> None:
+        if run_id != self._active_matte_run_id:
+            return
+        was_cancelling = self._cancelling_matte
+        self._active_matte_run_id = None
+        self._cancelling_matte = False
+        self.tools_panel.set_matting_active(False)
+        self._reset_export_bar()
+        if was_cancelling:
+            self.jobs_label.setText("JOBS: Matting cancelled")
+            return
+        self._show_error(title, message)
+
     def _on_export_dialog(self) -> None:
         if self.current_source_info is None:
             return
@@ -1046,6 +1458,8 @@ class MainWindow(QMainWindow):
             in_frame=self.in_frame,
             out_frame=self.out_frame,
             default_preset=self.config.matte_preset_default,
+            default_quality=self.config.quality_default,
+            default_budget_mp=self.tools_panel.selected_matting_budget_mp(),
             parent=self,
         )
         if dlg.exec() == ExportDialog.DialogCode.Accepted and dlg.request is not None:
@@ -1074,6 +1488,13 @@ class MainWindow(QMainWindow):
 
         def _default_provider(idx: int, fw: int, fh: int, pfmt: str) -> bytes:
             if pfmt == "gray8" and self._mask_store is not None:
+                if request.quality == "final":
+                    alpha = self._mask_store.get_alpha(idx)
+                    if alpha is not None:
+                        if alpha.shape != (fh, fw):
+                            up = cv2.resize(alpha, (fw, fh), interpolation=cv2.INTER_CUBIC)
+                            return np.ascontiguousarray(up, dtype=np.uint8).tobytes()
+                        return alpha.tobytes()
                 stored = self._mask_store.get_mask(idx)
                 if stored is not None:
                     if stored.shape != (fh, fw):
@@ -1095,6 +1516,9 @@ class MainWindow(QMainWindow):
 
         def _force_cancel() -> None:
             with contextlib.suppress(Exception):
+                if self.supervisor.is_running("matting"):
+                    self.supervisor.send_command("matting", "matte.cancel", {}).result(timeout=1.5)
+            with contextlib.suppress(Exception):
                 if self.supervisor.is_running("export"):
                     self.supervisor.send_command("export", "export.abort", {}).result(timeout=1.5)
 
@@ -1102,6 +1526,35 @@ class MainWindow(QMainWindow):
             partial_path: Path | None = None
             t0 = time.perf_counter()
             try:
+                # Auto-refine tracked frames when Final Quality is selected and alpha is absent
+                if (
+                    request.quality == "final"
+                    and frame_provider is None
+                    and self._mask_store is not None
+                    and self.hardware.ai_ready
+                ):
+                    end_f = request.start_frame + request.frame_count - 1
+                    needs_matte = any(
+                        not self._mask_store.has_alpha(f)
+                        and (m := self._mask_store.get_mask(f)) is not None
+                        and int(np.count_nonzero(m)) > 0
+                        for f in range(request.start_frame, end_f + 1)
+                    )
+                    if needs_matte:
+                        self._status_msg_sig.emit("JOBS: Refining matte (Final Quality)...")
+                        _cnt, cancelled_matte = self._run_matting_range_blocking(
+                            ctx,
+                            session,
+                            self._mask_store,
+                            request.start_frame,
+                            end_f,
+                            w,
+                            h,
+                            request.matting_budget_mp,
+                        )
+                        if cancelled_matte or ctx.cancelled:
+                            raise CancelledError("Export cancelled during matting")
+
                 if not self.supervisor.is_running("export"):
                     self.supervisor.start_worker("export", handshake_timeout=10.0)
                 start_res = self.supervisor.send_command(
@@ -1199,10 +1652,13 @@ class MainWindow(QMainWindow):
         if job_id is None:
             return
         self._cancelling_track = True
+        self._cancelling_matte = True
         self.cancel_job_btn.setText("Cancelling...")
         self.cancel_job_btn.setEnabled(False)
         if self._active_track_run_id is not None:
             self.tools_panel.set_tracking_cancelling()
+        if self._active_matte_run_id is not None:
+            self.tools_panel.set_matting_cancelling()
         self.jobs_label.setText("JOBS: Cancelling...")
         threading.Thread(
             target=lambda: self.jobs.cancel(job_id, kill_timeout_sec=1.0),
@@ -1272,6 +1728,7 @@ class MainWindow(QMainWindow):
             return
         self._cleaned_up = True
         self._tracker_loaded = False
+        self._matting_loaded = False
         self._loaded_tracker_seg = None
         self.playback.reset()
         self.media_bridge.close_clip()

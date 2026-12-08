@@ -75,7 +75,9 @@ class MaskStateStrip(QWidget):
                 if idx < 0 or idx >= self._total_frames:
                     continue
                 color = (
-                    QColor(235, 145, 52)
+                    QColor(52, 199, 120)
+                    if state == "refined"
+                    else QColor(235, 145, 52)
                     if state == "locked"
                     else QColor(64, 132, 224)
                     if state == "ai"

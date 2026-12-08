@@ -25,6 +25,7 @@ DEFAULT_CROP_MARGIN = 0.12
 DEFAULT_WASTE_SPLIT_THRESHOLD = 2.0
 DEFAULT_SINGLE_CHUNK_WASTE_LIMIT = 1.5
 DEFAULT_CHUNK_LENGTH = 48
+DEFAULT_CHUNK_OVERLAP = 4
 MIN_SPLIT_CHUNK_FRAMES = 8
 DEFAULT_SEAM_FEATHER_PX = 8
 
@@ -68,6 +69,7 @@ class MattingChunkPlan:
     matte_h: int
     scale: float
     crop_waste: float
+    overlap_prev: int = 0
 
     @property
     def count(self) -> int:
@@ -302,6 +304,7 @@ def plan_matting_chunks(
     chunk_length: int = DEFAULT_CHUNK_LENGTH,
     single_chunk_waste_limit: float = DEFAULT_SINGLE_CHUNK_WASTE_LIMIT,
     waste_split_threshold: float = DEFAULT_WASTE_SPLIT_THRESHOLD,
+    overlap_frames: int = DEFAULT_CHUNK_OVERLAP,
 ) -> list[MattingChunkPlan]:
     """Plan matting chunks and crop boxes over ``[start_frame, end_frame]`` inclusive.
 
@@ -414,21 +417,56 @@ def plan_matting_chunks(
                 )
                 pos = sub_end + 1
 
-    return [
-        MattingChunkPlan(
-            chunk_index=idx,
-            start_frame=p.start_frame,
-            end_frame=p.end_frame,
-            seed_frame=p.seed_frame,
-            empty=p.empty,
-            crop_box=p.crop_box,
-            matte_w=p.matte_w,
-            matte_h=p.matte_h,
-            scale=p.scale,
-            crop_waste=p.crop_waste,
+    indexed: list[MattingChunkPlan] = []
+    for idx, p in enumerate(plans):
+        ov = 0
+        s_frame = p.start_frame
+        seed_f = p.seed_frame
+        c_box = p.crop_box
+        mw, mh, sc, waste = p.matte_w, p.matte_h, p.scale, p.crop_waste
+
+        if (
+            overlap_frames > 0
+            and idx > 0
+            and not p.empty
+            and not plans[idx - 1].empty
+            and plans[idx - 1].end_frame + 1 == p.start_frame
+        ):
+            prev_p = plans[idx - 1]
+            ov = min(overlap_frames, prev_p.count, p.count)
+            if ov > 0:
+                s_frame = p.start_frame - ov
+                seed_f = s_frame
+                rx0 = min(raw_boxes[f][0] for f in range(s_frame, p.end_frame + 1))
+                ry0 = min(raw_boxes[f][1] for f in range(s_frame, p.end_frame + 1))
+                rx1 = max(raw_boxes[f][2] for f in range(s_frame, p.end_frame + 1))
+                ry1 = max(raw_boxes[f][3] for f in range(s_frame, p.end_frame + 1))
+                c_box = scale_and_pad_box(
+                    (rx0, ry0, rx1, ry1), proxy_w, proxy_h, full_w, full_h, margin=margin
+                )
+                n_ov = p.end_frame - s_frame + 1
+                mean_area = sum(
+                    padded_boxes[f].area for f in range(s_frame, p.end_frame + 1)
+                ) / float(n_ov)
+                waste = c_box.area / max(1.0, mean_area)
+                mw, mh, sc = compute_matting_size(c_box.width, c_box.height, budget_mp=budget_mp)
+
+        indexed.append(
+            MattingChunkPlan(
+                chunk_index=idx,
+                start_frame=s_frame,
+                end_frame=p.end_frame,
+                seed_frame=seed_f,
+                empty=p.empty,
+                crop_box=c_box,
+                matte_w=mw,
+                matte_h=mh,
+                scale=sc,
+                crop_waste=waste,
+                overlap_prev=ov,
+            )
         )
-        for idx, p in enumerate(plans)
-    ]
+    return indexed
 
 
 def prepare_first_mask_crop(
@@ -447,6 +485,43 @@ def prepare_first_mask_crop(
     resized = cv2.resize(cropped, (matte_w, matte_h), interpolation=cv2.INTER_NEAREST)
     binary = ((resized > 127).astype(np.uint8)) * np.uint8(255)
     return np.ascontiguousarray(binary, dtype=np.uint8)
+
+
+def prepare_seed_alpha_crop(
+    full_alpha_u8: NDArray[np.uint8],
+    crop_box: CropBox,
+    matte_w: int,
+    matte_h: int,
+) -> NDArray[np.uint8]:
+    """Crop and resize a refined full-res soft alpha ``(0–255)`` to ``(matte_h, matte_w)``."""
+    if full_alpha_u8.ndim != 2:
+        raise BadInputError(f"Expected 2D full alpha, got {full_alpha_u8.shape}")
+    cropped = full_alpha_u8[crop_box.y0 : crop_box.y1, crop_box.x0 : crop_box.x1]
+    if cropped.shape == (matte_h, matte_w):
+        return np.ascontiguousarray(cropped, dtype=np.uint8)
+    interp = (
+        cv2.INTER_AREA
+        if (matte_w <= crop_box.width and matte_h <= crop_box.height)
+        else cv2.INTER_LINEAR
+    )
+    resized = cv2.resize(cropped, (matte_w, matte_h), interpolation=interp)
+    return np.ascontiguousarray(resized, dtype=np.uint8)
+
+
+def blend_overlap_alpha(
+    prev_alpha_u8: NDArray[np.uint8],
+    curr_alpha_u8: NDArray[np.uint8],
+    overlap_index: int,
+    overlap_count: int,
+) -> NDArray[np.uint8]:
+    """Linearly crossfade two full-res alpha mattes across ``overlap_count`` frames."""
+    if prev_alpha_u8.shape != curr_alpha_u8.shape:
+        raise BadInputError(
+            f"Overlap alpha shape mismatch: {prev_alpha_u8.shape} vs {curr_alpha_u8.shape}"
+        )
+    w = (overlap_index + 1) / float(max(1, overlap_count) + 1)
+    blended = prev_alpha_u8.astype(np.float32) * (1.0 - w) + curr_alpha_u8.astype(np.float32) * w
+    return np.ascontiguousarray(np.rint(blended).clip(0, 255), dtype=np.uint8)
 
 
 def refine_alpha_guided(

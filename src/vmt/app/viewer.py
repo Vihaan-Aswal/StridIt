@@ -59,24 +59,23 @@ def _compose_overlay_image(
     mask = mask_u8
     if mask.shape != (h, w):
         mask = np.ascontiguousarray(
-            cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST), dtype=np.uint8
+            cv2.resize(mask, (w, h), interpolation=cv2.INTER_LINEAR), dtype=np.uint8
         )
 
-    fg = mask > 127
     if mode == "matte":
         out_matte = np.ascontiguousarray(np.repeat(mask[:, :, None], 3, axis=2), dtype=np.uint8)
         return QImage(out_matte.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
 
     if mode == "fill":
-        out = rgb.copy()
-        # 45% red tint on foreground mask (docs/07 §3), fast integer blend
-        tint_u16 = np.array([235, 55, 55], dtype=np.uint16)
-        out_fg = (out[fg].astype(np.uint16) * np.uint16(141) + tint_u16 * np.uint16(115)) >> 8
-        out[fg] = out_fg.astype(np.uint8)
+        alpha_f = (mask.astype(np.float32) / 255.0)[..., None] * 0.45
+        tint = np.array([235.0, 55.0, 55.0], dtype=np.float32)
+        out_f = rgb.astype(np.float32) * (1.0 - alpha_f) + tint * alpha_f
+        out = np.rint(out_f).clip(0, 255).astype(np.uint8)
         return QImage(out.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
 
     if mode == "outline":
         out = rgb.copy()
+        fg = mask > 127
         fg_u8 = (fg.astype(np.uint8)) * 255
         kernel = np.ones((3, 3), dtype=np.uint8)
         eroded = cv2.erode(fg_u8, kernel, iterations=1)
@@ -85,15 +84,16 @@ def _compose_overlay_image(
         return QImage(out.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
 
     if mode == "green":
-        out = np.empty_like(rgb)
-        out[:, :] = np.array([0, 177, 64], dtype=np.uint8)
-        out[fg] = rgb[fg]
+        alpha_f = (mask.astype(np.float32) / 255.0)[..., None]
+        green_bg = np.array([0.0, 177.0, 64.0], dtype=np.float32)
+        out_f = rgb.astype(np.float32) * alpha_f + green_bg * (1.0 - alpha_f)
+        out = np.rint(out_f).clip(0, 255).astype(np.uint8)
         return QImage(out.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
 
     if mode == "checkerboard":
         rgba = np.empty((h, w, 4), dtype=np.uint8)
         rgba[..., :3] = rgb
-        rgba[..., 3] = np.where(fg, 255, 0).astype(np.uint8)
+        rgba[..., 3] = mask
         return QImage(rgba.data, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
 
     return base_image

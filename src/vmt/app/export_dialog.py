@@ -46,6 +46,8 @@ class ExportRequest:
     frame_count: int
     overwrite: bool = False
     reserve_bytes: int = DEFAULT_RESERVE_BYTES
+    quality: str = "final"
+    matting_budget_mp: float = 0.42
 
 
 def _parse_fps(info: dict[str, Any]) -> float:
@@ -81,6 +83,8 @@ class ExportDialog(QDialog):
         in_frame: int | None = None,
         out_frame: int | None = None,
         default_preset: str = "prores422hq_gray",
+        default_quality: str = "final",
+        default_budget_mp: float = 0.42,
         default_dir: Path | None = None,
         reserve_bytes: int = DEFAULT_RESERVE_BYTES,
         confirm_overwrite: Callable[[Path], bool] | None = None,
@@ -98,6 +102,7 @@ class ExportDialog(QDialog):
         self._fps = _parse_fps(source_info)
         self._reserve_bytes = reserve_bytes
         self._confirm_overwrite = confirm_overwrite
+        self._default_budget_mp = float(default_budget_mp)
         self.request: ExportRequest | None = None
         self.last_error: str | None = None
 
@@ -112,6 +117,12 @@ class ExportDialog(QDialog):
         self.mode_combo.addItem("Video with matte (Composite)", "composite")
         self.mode_combo.addItem("Video with alpha (ProRes 4444)", "alpha_video")
         form.addRow("Output mode:", self.mode_combo)
+
+        self.quality_combo = QComboBox(self)
+        self.quality_combo.addItem("Final Quality (Soft Matte)", "final")
+        self.quality_combo.addItem("Draft Quality (Fast Binary)", "draft")
+        self.quality_combo.setCurrentIndex(1 if default_quality == "draft" else 0)
+        form.addRow("Mask quality:", self.quality_combo)
 
         self.preset_combo = QComboBox(self)
         default_idx = 0
@@ -183,6 +194,9 @@ class ExportDialog(QDialog):
 
     def selected_mode(self) -> str:
         return str(self.mode_combo.currentData())
+
+    def selected_quality(self) -> str:
+        return str(self.quality_combo.currentData())
 
     def selected_preset(self) -> str:
         return str(self.preset_combo.currentData())
@@ -337,6 +351,8 @@ class ExportDialog(QDialog):
             frame_count=count,
             overwrite=overwrite,
             reserve_bytes=self._reserve_bytes,
+            quality=self.selected_quality(),
+            matting_budget_mp=self._default_budget_mp,
         )
         self.accept()
         return True

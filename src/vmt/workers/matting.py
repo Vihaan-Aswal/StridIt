@@ -106,6 +106,7 @@ class MatAnyone2Matter:
         self._ckpt_override = ckpt_override
         self._guard = guard if guard is not None else VramGuard()
         self._model: Any = None
+        self.last_peak_nvml_bytes: int = 0
 
     def vram_estimate_bytes(self, w: int, h: int) -> int:
         if (w > 0 and h > 0 and w * h > 550_000) or self.budget_mp >= 0.8:
@@ -177,7 +178,9 @@ class MatAnyone2Matter:
             )
 
         if mask_arr.shape != (h, w):
-            mask_arr = cv2.resize(mask_arr, (w, h), interpolation=cv2.INTER_NEAREST)
+            has_soft = bool(np.any((mask_arr > 0) & (mask_arr < 255)))
+            interp = cv2.INTER_LINEAR if has_soft else cv2.INTER_NEAREST
+            mask_arr = cv2.resize(mask_arr, (w, h), interpolation=interp)
 
         out_path = Path(out_dir)
         out_path.mkdir(parents=True, exist_ok=True)
@@ -189,6 +192,7 @@ class MatAnyone2Matter:
             torch.cuda.reset_peak_memory_stats()
 
         proc: Any = None
+        peak_nvml = 0
         try:
             with (
                 self._guard.guard_cuda_oom(),
@@ -237,9 +241,14 @@ class MatAnyone2Matter:
                     if not cv2.imwrite(str(out_path / f"{idx:05d}.png"), alpha_u8):
                         raise BadInputError(f"Failed to write alpha frame {idx:05d}.png")
 
+                    nvml_now = self._guard.query_snapshot().used_bytes
+                    if nvml_now > peak_nvml:
+                        peak_nvml = nvml_now
+
                     if on_frame is not None:
                         on_frame(idx + 1, count, dt_ms)
         finally:
+            self.last_peak_nvml_bytes = max(peak_nvml, self._guard.query_snapshot().used_bytes)
             del proc
             self._guard.release_cache()
 
@@ -498,6 +507,8 @@ class MattingWorker(WorkerBase):
             self._chunk_running.clear()
 
         snap = self._guard.query_snapshot()
+        peak_nvml = getattr(self._matter, "last_peak_nvml_bytes", 0)
+        nvml_used = max(snap.used_bytes, int(peak_nvml) if isinstance(peak_nvml, int) else 0)
         med_ms = statistics.median(frame_times_ms) if frame_times_ms else 0.0
         p95_ms = _percentile(frame_times_ms, 0.95)
         self.emit_event(
@@ -509,7 +520,7 @@ class MattingWorker(WorkerBase):
                 "med_ms": med_ms,
                 "p95_ms": p95_ms,
                 "peak_vram_bytes": snap.torch_peak_allocated_bytes,
-                "nvml_used_bytes": snap.used_bytes,
+                "nvml_used_bytes": nvml_used,
             },
         )
 
