@@ -104,7 +104,7 @@ def test_m3_09_hardware_gate_disables_ai_with_exact_message(
         assert _spin_until(app, lambda: win.current_source_info is not None)
         assert _spin_until(app, lambda: win.viewer_panel.current_index == 0)
         assert win.tools_panel.track_forward_btn.isEnabled() is False
-        assert win.tools_panel.point_pos_btn.isEnabled() is False
+        assert win.tools_panel.point_btn.isEnabled() is False
         assert win.tools_panel.pan_btn.isEnabled() is True
     finally:
         win.close()
@@ -229,7 +229,7 @@ def test_m3_real_gpu_cold_start_prompt_and_coalescing(vmt_data_dir: Path) -> Non
             lambda: win.current_source_info is not None and win._mask_store is not None,
             timeout_s=20.0,
         )
-        assert win.tools_panel.point_pos_btn.isChecked() is True
+        assert win.tools_panel.point_btn.isChecked() is True
 
         # Rapid burst of 5 clicks during cold start with zero sleep
         for i in range(5):

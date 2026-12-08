@@ -1,15 +1,17 @@
-"""Left-hand prompting and tracking tools panel with hardware gate banner (M3-09, M3-11)."""
+"""Left-hand prompting, brush/eraser, and tracking tools panel (M3-09, M3-11, M4-03)."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
     QFrame,
+    QHBoxLayout,
     QLabel,
     QPushButton,
     QScrollArea,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -18,9 +20,11 @@ from vmt.app.viewer import ToolMode
 
 
 class ToolsPanel(QFrame):
-    """Prompt tool selector, tracking triggers, and AI hardware-gate warning."""
+    """Prompt/brush tool selector, tracking/matting triggers, and hardware-gate warning."""
 
     tool_selected = Signal(str)
+    brush_size_changed = Signal(int)
+    brush_hardness_changed = Signal(int)
     undo_prompt_clicked = Signal()
     clear_prompts_clicked = Signal()
     track_forward_clicked = Signal()
@@ -34,7 +38,7 @@ class ToolsPanel(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setFrameShape(QFrame.Shape.StyledPanel)
-        self.setMinimumWidth(160)
+        self.setMinimumWidth(170)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(6, 6, 6, 6)
@@ -56,9 +60,10 @@ class ToolsPanel(QFrame):
         self._tool_group = QButtonGroup(self)
         self._tool_group.setExclusive(True)
 
-        self.point_pos_btn = QPushButton("Point (+)", content)
-        self.point_neg_btn = QPushButton("Point (−)", content)
+        self.point_btn = QPushButton("Point (+/−)", content)
         self.box_btn = QPushButton("Box", content)
+        self.brush_btn = QPushButton("Brush (B)", content)
+        self.eraser_btn = QPushButton("Eraser (E)", content)
         self.pan_btn = QPushButton("Pan", content)
 
         tool_btn_style = (
@@ -72,9 +77,10 @@ class ToolsPanel(QFrame):
         )
 
         for btn, mode in (
-            (self.point_pos_btn, "point_pos"),
-            (self.point_neg_btn, "point_neg"),
+            (self.point_btn, "point"),
             (self.box_btn, "box"),
+            (self.brush_btn, "brush"),
+            (self.eraser_btn, "eraser"),
             (self.pan_btn, "pan"),
         ):
             btn.setCheckable(True)
@@ -82,15 +88,41 @@ class ToolsPanel(QFrame):
             self._tool_group.addButton(btn)
             btn.clicked.connect(lambda _chk=False, m=mode: self.tool_selected.emit(m))
             layout.addWidget(btn)
-        self.point_pos_btn.setChecked(True)
+        self.point_btn.setChecked(True)
 
         self.click_hint_label = QLabel(
-            "Point (+): L=Add, R=Remove · Point (−): L=Remove, R=Add",
+            "Point (+/−): L-click/drag = Add · R-click/drag = Remove",
             content,
         )
         self.click_hint_label.setWordWrap(True)
         self.click_hint_label.setStyleSheet("color: #a0a0b0; font-size: 11px;")
         layout.addWidget(self.click_hint_label)
+
+        size_row = QHBoxLayout()
+        size_row.setContentsMargins(0, 0, 0, 0)
+        self.brush_size_label = QLabel("Size: 24 px", content)
+        self.brush_size_label.setStyleSheet("font-size: 11px; color: #c8c8d4;")
+        size_row.addWidget(self.brush_size_label)
+        layout.addLayout(size_row)
+
+        self.brush_size_slider = QSlider(Qt.Orientation.Horizontal, content)
+        self.brush_size_slider.setRange(4, 120)
+        self.brush_size_slider.setValue(24)
+        self.brush_size_slider.valueChanged.connect(self._on_size_slider)
+        layout.addWidget(self.brush_size_slider)
+
+        hard_row = QHBoxLayout()
+        hard_row.setContentsMargins(0, 0, 0, 0)
+        self.brush_hardness_label = QLabel("Hardness: 80%", content)
+        self.brush_hardness_label.setStyleSheet("font-size: 11px; color: #c8c8d4;")
+        hard_row.addWidget(self.brush_hardness_label)
+        layout.addLayout(hard_row)
+
+        self.brush_hardness_slider = QSlider(Qt.Orientation.Horizontal, content)
+        self.brush_hardness_slider.setRange(0, 100)
+        self.brush_hardness_slider.setValue(80)
+        self.brush_hardness_slider.valueChanged.connect(self._on_hardness_slider)
+        layout.addWidget(self.brush_hardness_slider)
 
         self.undo_prompt_btn = QPushButton("Undo Prompt", content)
         self.undo_prompt_btn.clicked.connect(self.undo_prompt_clicked.emit)
@@ -165,6 +197,28 @@ class ToolsPanel(QFrame):
         self._matting_active = False
         self._refresh_enabled()
 
+    def _on_size_slider(self, value: int) -> None:
+        self.brush_size_label.setText(f"Size: {value} px")
+        self.brush_size_changed.emit(value)
+
+    def _on_hardness_slider(self, value: int) -> None:
+        self.brush_hardness_label.setText(f"Hardness: {value}%")
+        self.brush_hardness_changed.emit(value)
+
+    def brush_size(self) -> int:
+        return int(self.brush_size_slider.value())
+
+    def set_brush_size(self, size: int) -> None:
+        clamped = max(4, min(120, int(size)))
+        self.brush_size_slider.setValue(clamped)
+
+    def brush_hardness(self) -> int:
+        return int(self.brush_hardness_slider.value())
+
+    def set_brush_hardness(self, hardness_pct: int) -> None:
+        clamped = max(0, min(100, int(hardness_pct)))
+        self.brush_hardness_slider.setValue(clamped)
+
     def selected_matting_budget_mp(self) -> float:
         return float(self.matte_quality_combo.currentData())
 
@@ -174,9 +228,10 @@ class ToolsPanel(QFrame):
 
     def set_tool_mode(self, mode: ToolMode) -> None:
         mapping = {
-            "point_pos": self.point_pos_btn,
-            "point_neg": self.point_neg_btn,
+            "point": self.point_btn,
             "box": self.box_btn,
+            "brush": self.brush_btn,
+            "eraser": self.eraser_btn,
             "pan": self.pan_btn,
         }
         btn = mapping.get(mode)
@@ -224,9 +279,9 @@ class ToolsPanel(QFrame):
     def _refresh_enabled(self) -> None:
         busy = self._tracking_active or self._matting_active
         can_ai = self._ai_enabled and self._clip_loaded and not busy
+        can_edit = self._clip_loaded and not busy
         for w in (
-            self.point_pos_btn,
-            self.point_neg_btn,
+            self.point_btn,
             self.box_btn,
             self.undo_prompt_btn,
             self.clear_prompts_btn,
@@ -237,4 +292,11 @@ class ToolsPanel(QFrame):
             self.refine_matte_btn,
         ):
             w.setEnabled(can_ai)
+        for w_edit in (
+            self.brush_btn,
+            self.eraser_btn,
+            self.brush_size_slider,
+            self.brush_hardness_slider,
+        ):
+            w_edit.setEnabled(can_edit)
         self.pan_btn.setEnabled(self._clip_loaded)

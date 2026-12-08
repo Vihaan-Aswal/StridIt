@@ -77,7 +77,15 @@ from vmt.core.protocol import Message
 from vmt.core.shm import FrameDescriptor, PixelFormat, ShmSenderChannel, read_shm_frame
 from vmt.core.supervisor import WorkerSupervisor
 from vmt.core.workspace import SessionHandle, WorkspaceManager
-from vmt.pipeline.mask_store import MaskStore
+from vmt.pipeline.mask_edit import (
+    DirtyRoi,
+    EditTarget,
+    MaskUndoStack,
+    PromptEdit,
+    apply_patch,
+    make_mask_patch_edit,
+)
+from vmt.pipeline.mask_store import KeyFlag, MaskStore
 from vmt.pipeline.matting import (
     DEFAULT_CHUNK_OVERLAP,
     blend_overlap_alpha,
@@ -232,6 +240,12 @@ class MainWindow(QMainWindow):
         self._matte_run_seq: int = 0
         self._active_matte_run_id: int | None = None
         self._cancelling_matte: bool = False
+        self._undo_stack = MaskUndoStack()
+        self._pre_stroke_mask: NDArray[np.uint8] | None = None
+        self._pre_stroke_target: EditTarget = "mask"
+        self._pre_stroke_key_flag: str | None = None
+        self._pre_stroke_strip_state: str | None = None
+        self._pre_stroke_had_alpha: bool = False
 
         self.media_bridge = MediaBridge(self.supervisor, parent=self)
         self.playback = PlaybackController(parent=self)
@@ -327,7 +341,16 @@ class MainWindow(QMainWindow):
         exit_action.triggered.connect(self.close)
         file_menu.addAction(exit_action)
 
-        mb.addMenu("&Edit")
+        edit_menu = mb.addMenu("&Edit")
+        self.undo_action = QAction("&Undo", self)
+        self.undo_action.setShortcut(QKeySequence("Ctrl+Z"))
+        self.undo_action.triggered.connect(self.undo_edit)
+        edit_menu.addAction(self.undo_action)
+
+        self.redo_action = QAction("&Redo", self)
+        self.redo_action.setShortcuts([QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")])
+        self.redo_action.triggered.connect(self.redo_edit)
+        edit_menu.addAction(self.redo_action)
 
         view_menu = mb.addMenu("&View")
         self.zoom_fit_action = QAction("Zoom &Fit", self)
@@ -429,6 +452,8 @@ class MainWindow(QMainWindow):
         self._export_cancelled_sig.connect(self._on_export_cancelled_ui)
 
         self.tools_panel.tool_selected.connect(self._on_tool_selected)
+        self.tools_panel.brush_size_changed.connect(self.viewer_panel.set_brush_size)
+        self.tools_panel.brush_hardness_changed.connect(self.viewer_panel.set_brush_hardness)
         self.tools_panel.undo_prompt_clicked.connect(self.undo_prompt)
         self.tools_panel.clear_prompts_clicked.connect(self.clear_frame_prompts)
         self.tools_panel.track_forward_clicked.connect(lambda: self.start_tracking("forward"))
@@ -440,7 +465,10 @@ class MainWindow(QMainWindow):
         self.tools_panel.matting_quality_changed.connect(self._on_matting_quality_changed)
 
         self.viewer_panel.point_prompted.connect(self._on_point_prompted)
+        self.viewer_panel.prompt_stroke_finished.connect(self._on_prompt_stroke_finished)
         self.viewer_panel.box_prompted.connect(self._on_box_prompted)
+        self.viewer_panel.brush_stroke_started.connect(self._on_brush_stroke_started)
+        self.viewer_panel.brush_stroke_finished.connect(self._on_brush_stroke_finished)
 
         self._prompt_mask_sig.connect(self._on_prompt_mask_ui)
         self._track_mask_sig.connect(self._on_track_mask_ui)
@@ -468,6 +496,18 @@ class MainWindow(QMainWindow):
             ("Z", self.viewer_panel.fit_to_view),
             ("1", self.viewer_panel.zoom_100),
             ("M", self.viewer_panel.cycle_display_mode),
+            ("B", lambda: self._on_tool_selected("brush")),
+            ("E", lambda: self._on_tool_selected("eraser")),
+            ("[", lambda: self.tools_panel.set_brush_size(self.tools_panel.brush_size() - 4)),
+            ("]", lambda: self.tools_panel.set_brush_size(self.tools_panel.brush_size() + 4)),
+            (
+                "Shift+[",
+                lambda: self.tools_panel.set_brush_hardness(self.tools_panel.brush_hardness() - 10),
+            ),
+            (
+                "Shift+]",
+                lambda: self.tools_panel.set_brush_hardness(self.tools_panel.brush_hardness() + 10),
+            ),
             ("T", lambda: self.start_tracking("forward")),
             ("Escape", self.cancel_active_job),
         ]
@@ -525,6 +565,7 @@ class MainWindow(QMainWindow):
 
         self._frame_prompts.clear()
         self._strip_states.clear()
+        self._undo_stack.clear()
         self._loaded_tracker_seg = None
         if self._active_session is not None and frame_count > 0:
             dw = int(info.get("display_w", 1280))
@@ -535,7 +576,8 @@ class MainWindow(QMainWindow):
             self._mask_store = None
         self.tools_panel.set_clip_loaded(frame_count > 0)
         self.tools_panel.set_matting_budget_mp(self.config.matting_budget_mp)
-        self._on_tool_selected("point_pos")
+        self._undo_stack.clear()
+        self._on_tool_selected("point")
 
         if frame_count > 0:
             self.media_bridge.request_frame(0)
@@ -630,6 +672,7 @@ class MainWindow(QMainWindow):
         self._mask_store = None
         self._frame_prompts.clear()
         self._strip_states.clear()
+        self._undo_stack.clear()
         self._loaded_tracker_seg = None
         with self._prompt_lock:
             self._pending_prompt_frame = None
@@ -656,6 +699,40 @@ class MainWindow(QMainWindow):
         idx = self.playback.current_frame
         pts, box = self._frame_prompts.get(idx, ([], None))
         new_pts = [*pts, (px, py, label)]
+        self._undo_stack.push(
+            PromptEdit(
+                frame_idx=idx,
+                before_points=tuple(pts),
+                before_box=box,
+                after_points=tuple(new_pts),
+                after_box=box,
+            )
+        )
+        self._frame_prompts[idx] = (new_pts, box)
+        self.viewer_panel.set_prompts(new_pts, box, frame_index=idx)
+        self._run_prompt_async(idx)
+
+    def _on_prompt_stroke_finished(self, sampled_obj: object, label: int) -> None:
+        if not self.hardware.ai_ready:
+            self._show_error("AI Unavailable", self.ai_disabled_reason or "GPU unavailable.")
+            return
+        if self.current_source_info is None or self._mask_store is None:
+            return
+        sampled: list[tuple[float, float]] = sampled_obj  # type: ignore[assignment]
+        if not sampled:
+            return
+        idx = self.playback.current_frame
+        pts, box = self._frame_prompts.get(idx, ([], None))
+        new_pts = [*pts, *[(x, y, label) for x, y in sampled]]
+        self._undo_stack.push(
+            PromptEdit(
+                frame_idx=idx,
+                before_points=tuple(pts),
+                before_box=box,
+                after_points=tuple(new_pts),
+                after_box=box,
+            )
+        )
         self._frame_prompts[idx] = (new_pts, box)
         self.viewer_panel.set_prompts(new_pts, box, frame_index=idx)
         self._run_prompt_async(idx)
@@ -667,13 +744,199 @@ class MainWindow(QMainWindow):
         if self.current_source_info is None or self._mask_store is None:
             return
         idx = self.playback.current_frame
-        pts, _ = self._frame_prompts.get(idx, ([], None))
+        pts, box = self._frame_prompts.get(idx, ([], None))
         new_box = (x0, y0, x1, y1)
+        self._undo_stack.push(
+            PromptEdit(
+                frame_idx=idx,
+                before_points=tuple(pts),
+                before_box=box,
+                after_points=tuple(pts),
+                after_box=new_box,
+            )
+        )
         self._frame_prompts[idx] = (pts, new_box)
         self.viewer_panel.set_prompts(pts, new_box, frame_index=idx)
         self._run_prompt_async(idx)
 
+    def _on_brush_stroke_started(self) -> None:
+        if self._mask_store is None:
+            return
+        idx = self.playback.current_frame
+        alpha = self._mask_store.get_alpha(idx)
+        if alpha is not None:
+            self._pre_stroke_mask = alpha.copy()
+            self._pre_stroke_target = "alpha"
+            self._pre_stroke_had_alpha = True
+        else:
+            existing = self._mask_store.get_mask(idx)
+            self._pre_stroke_mask = (
+                existing.copy()
+                if existing is not None
+                else np.zeros((self._mask_store.height, self._mask_store.width), dtype=np.uint8)
+            )
+            self._pre_stroke_target = "mask"
+            self._pre_stroke_had_alpha = False
+        self._pre_stroke_key_flag = self._mask_store.get_key_flag(idx)
+        self._pre_stroke_strip_state = self._strip_states.get(idx)
+
+    def _on_brush_stroke_finished(self, edited_obj: object, roi_obj: object) -> None:
+        if self._mask_store is None or self._pre_stroke_mask is None:
+            return
+        idx = self.playback.current_frame
+        edited_u8: NDArray[np.uint8] = edited_obj  # type: ignore[assignment]
+        roi: DirtyRoi = roi_obj  # type: ignore[assignment]
+        before_u8 = self._pre_stroke_mask
+        if edited_u8.shape != before_u8.shape:
+            edited_u8 = np.ascontiguousarray(
+                cv2.resize(
+                    edited_u8,
+                    (before_u8.shape[1], before_u8.shape[0]),
+                    interpolation=cv2.INTER_LINEAR,
+                ),
+                dtype=np.uint8,
+            )
+        patch = make_mask_patch_edit(
+            idx,
+            self._pre_stroke_target,
+            before_u8,
+            edited_u8,
+            roi,
+            prev_key_flag=self._pre_stroke_key_flag,
+            prev_strip_state=self._pre_stroke_strip_state,
+            had_alpha_before=self._pre_stroke_had_alpha,
+        )
+        self._undo_stack.push(patch)
+        self._pre_stroke_mask = None
+
+        if self._pre_stroke_target == "alpha":
+            self._mask_store.put_alpha(idx, edited_u8)
+            bin_u8 = np.ascontiguousarray((edited_u8 > 127).astype(np.uint8) * np.uint8(255))
+            self._mask_store.put_mask(idx, bin_u8, key_flag="locked", force=True)
+        else:
+            self._mask_store.put_mask(idx, edited_u8, key_flag="locked", force=True)
+            self._mask_store.delete_alpha(idx)
+
+        self._strip_states[idx] = "locked"
+        self.timeline_bar.strip.set_frame_states(self._strip_states)
+
+    def _apply_prompt_state(
+        self,
+        idx: int,
+        pts: list[tuple[float, float, int]],
+        box: tuple[float, float, float, float] | None,
+    ) -> None:
+        if pts or box is not None:
+            self._frame_prompts[idx] = (pts, box)
+            self._prompt_reset_frames.add(idx)
+            self.viewer_panel.set_prompts(pts, box, frame_index=idx)
+            if self.hardware.ai_ready:
+                self._run_prompt_async(idx)
+        else:
+            self._frame_prompts.pop(idx, None)
+            self._prompt_reset_frames.add(idx)
+            self.viewer_panel.set_prompts([], None, frame_index=idx)
+            self.viewer_panel.set_mask(None)
+            if self._mask_store is not None:
+                h, w = self._mask_store.height, self._mask_store.width
+                self._mask_store.put_mask(
+                    idx, np.zeros((h, w), dtype=np.uint8), key_flag="ai", force=True
+                )
+            self._strip_states.pop(idx, None)
+            self.timeline_bar.strip.set_frame_states(self._strip_states)
+
+    def undo_edit(self) -> bool:
+        """Revert the most recent mask brush/eraser or prompt edit (M4-04, T-U03)."""
+        rec = self._undo_stack.undo()
+        if rec is None:
+            return False
+        if isinstance(rec, PromptEdit):
+            if self.playback.current_frame != rec.frame_idx:
+                self.playback.set_current_frame(rec.frame_idx, emit=True)
+            self._apply_prompt_state(rec.frame_idx, list(rec.before_points), rec.before_box)
+            return True
+
+        if self._mask_store is None:
+            return False
+        idx = rec.frame_idx
+        if rec.target == "alpha":
+            cur = self._mask_store.get_alpha(idx)
+            base = (
+                cur
+                if cur is not None
+                else np.zeros((self._mask_store.height, self._mask_store.width), dtype=np.uint8)
+            )
+            restored = apply_patch(base, rec.roi, rec.before_zlib)
+            self._mask_store.put_alpha(idx, restored)
+            kflag: KeyFlag = "locked" if rec.prev_key_flag == "locked" else "ai"
+            bin_u8 = np.ascontiguousarray((restored > 127).astype(np.uint8) * np.uint8(255))
+            self._mask_store.put_mask(idx, bin_u8, key_flag=kflag, force=True)
+        else:
+            cur = self._mask_store.get_mask(idx)
+            base = (
+                cur
+                if cur is not None
+                else np.zeros((self._mask_store.height, self._mask_store.width), dtype=np.uint8)
+            )
+            restored = apply_patch(base, rec.roi, rec.before_zlib)
+            kflag = "locked" if rec.prev_key_flag == "locked" else "ai"
+            self._mask_store.put_mask(idx, restored, key_flag=kflag, force=True)
+            self._mask_store.delete_alpha(idx)
+
+        if rec.prev_strip_state is None:
+            self._strip_states.pop(idx, None)
+        else:
+            self._strip_states[idx] = rec.prev_strip_state
+        self.timeline_bar.strip.set_frame_states(self._strip_states)
+        if self.playback.current_frame == idx:
+            self.viewer_panel.set_mask(restored)
+        return True
+
+    def redo_edit(self) -> bool:
+        """Re-apply the most recently undone mask or prompt edit (M4-04, T-U03)."""
+        rec = self._undo_stack.redo()
+        if rec is None:
+            return False
+        if isinstance(rec, PromptEdit):
+            if self.playback.current_frame != rec.frame_idx:
+                self.playback.set_current_frame(rec.frame_idx, emit=True)
+            self._apply_prompt_state(rec.frame_idx, list(rec.after_points), rec.after_box)
+            return True
+
+        if self._mask_store is None:
+            return False
+        idx = rec.frame_idx
+        if rec.target == "alpha":
+            cur = self._mask_store.get_alpha(idx)
+            base = (
+                cur
+                if cur is not None
+                else np.zeros((self._mask_store.height, self._mask_store.width), dtype=np.uint8)
+            )
+            restored = apply_patch(base, rec.roi, rec.after_zlib)
+            self._mask_store.put_alpha(idx, restored)
+            bin_u8 = np.ascontiguousarray((restored > 127).astype(np.uint8) * np.uint8(255))
+            self._mask_store.put_mask(idx, bin_u8, key_flag="locked", force=True)
+        else:
+            cur = self._mask_store.get_mask(idx)
+            base = (
+                cur
+                if cur is not None
+                else np.zeros((self._mask_store.height, self._mask_store.width), dtype=np.uint8)
+            )
+            restored = apply_patch(base, rec.roi, rec.after_zlib)
+            self._mask_store.put_mask(idx, restored, key_flag="locked", force=True)
+            self._mask_store.delete_alpha(idx)
+
+        self._strip_states[idx] = rec.new_strip_state
+        self.timeline_bar.strip.set_frame_states(self._strip_states)
+        if self.playback.current_frame == idx:
+            self.viewer_panel.set_mask(restored)
+        return True
+
     def undo_prompt(self) -> None:
+        if self.undo_edit():
+            return
         idx = self.playback.current_frame
         pts, box = self._frame_prompts.get(idx, ([], None))
         if pts:

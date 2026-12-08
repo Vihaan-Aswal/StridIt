@@ -5,13 +5,14 @@ Satisfies M1-08, M3-07, M3-11, P-06, NFR-P3, and docs/07 §3.
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Literal
 
 import cv2
 import numpy as np
 from numpy.typing import NDArray
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QImage,
@@ -23,6 +24,13 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from vmt.pipeline.mask_edit import (
+    DirtyRoi,
+    apply_brush_segment,
+    make_brush_stamp,
+    sample_stroke_prompt_points,
+)
+
 DISPLAY_MODES: tuple[str, ...] = (
     "fill",
     "outline",
@@ -31,7 +39,7 @@ DISPLAY_MODES: tuple[str, ...] = (
     "checkerboard",
     "source",
 )
-ToolMode = Literal["point_pos", "point_neg", "box", "pan"]
+ToolMode = Literal["point", "box", "brush", "eraser", "pan"]
 MIN_ZOOM = 0.25
 MAX_ZOOM = 8.0
 
@@ -67,10 +75,21 @@ def _compose_overlay_image(
         return QImage(out_matte.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
 
     if mode == "fill":
-        alpha_f = (mask.astype(np.float32) / 255.0)[..., None] * 0.45
-        tint = np.array([235.0, 55.0, 55.0], dtype=np.float32)
-        out_f = rgb.astype(np.float32) * (1.0 - alpha_f) + tint * alpha_f
-        out = np.rint(out_f).clip(0, 255).astype(np.uint8)
+        out = rgb.copy()
+        full_fg = mask == 255
+        if np.any(full_fg):
+            tint_u16 = np.array([235, 55, 55], dtype=np.uint16)
+            out[full_fg] = (
+                (out[full_fg].astype(np.uint16) * np.uint16(141) + tint_u16 * np.uint16(115)) >> 8
+            ).astype(np.uint8)
+        semi = (mask > 0) & (mask < 255)
+        if np.any(semi):
+            tint_u16 = np.array([235, 55, 55], dtype=np.uint16)
+            w_t = (mask[semi].astype(np.uint16)[:, None] * np.uint16(115)) // np.uint16(255)
+            w_bg = np.uint16(256) - w_t
+            out[semi] = ((out[semi].astype(np.uint16) * w_bg + tint_u16 * w_t) >> 8).astype(
+                np.uint8
+            )
         return QImage(out.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
 
     if mode == "outline":
@@ -84,10 +103,20 @@ def _compose_overlay_image(
         return QImage(out.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
 
     if mode == "green":
-        alpha_f = (mask.astype(np.float32) / 255.0)[..., None]
-        green_bg = np.array([0.0, 177.0, 64.0], dtype=np.float32)
-        out_f = rgb.astype(np.float32) * alpha_f + green_bg * (1.0 - alpha_f)
-        out = np.rint(out_f).clip(0, 255).astype(np.uint8)
+        out = np.empty_like(rgb)
+        out[:, :] = np.array([0, 177, 64], dtype=np.uint8)
+        full_fg = mask == 255
+        if np.any(full_fg):
+            out[full_fg] = rgb[full_fg]
+        semi = (mask > 0) & (mask < 255)
+        if np.any(semi):
+            green_u16 = np.array([0, 177, 64], dtype=np.uint16)
+            a_u16 = mask[semi].astype(np.uint16)[:, None]
+            inv_u16 = np.uint16(255) - a_u16
+            out[semi] = (
+                (rgb[semi].astype(np.uint16) * a_u16 + green_u16 * inv_u16 + np.uint16(127))
+                // np.uint16(255)
+            ).astype(np.uint8)
         return QImage(out.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
 
     if mode == "checkerboard":
@@ -105,7 +134,10 @@ class ViewerWidget(QWidget):
     zoom_changed = Signal(float)
     display_mode_changed = Signal(str)
     point_prompted = Signal(float, float, int)  # (x, y, label: 1=pos, 0=neg)
+    prompt_stroke_finished = Signal(object, int)  # (list[(x, y)], label)
     box_prompted = Signal(float, float, float, float)  # (x0, y0, x1, y1)
+    brush_stroke_started = Signal()
+    brush_stroke_finished = Signal(object, object)  # (mask_u8 copy, dirty_roi)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -124,13 +156,23 @@ class ViewerWidget(QWidget):
         self._last_mouse_pos = QPointF(0.0, 0.0)
         self._space_held: bool = False
         self._display_mode_idx: int = 0
-        self._tool_mode: ToolMode = "point_pos"
+        self._tool_mode: ToolMode = "point"
 
         self._points: list[tuple[float, float, int]] = []
         self._box: tuple[float, float, float, float] | None = None
         self._prompt_frame_index: int = -1
         self._box_drag_start: tuple[float, float] | None = None
         self._box_drag_cur: tuple[float, float] | None = None
+
+        self._prompt_stroke_pts: list[tuple[float, float]] = []
+        self._prompt_stroke_label: int = 1
+
+        self._brush_size: int = 24
+        self._brush_hardness: float = 0.8
+        self._hover_image_pos: tuple[float, float] | None = None
+        self._brush_last_pt: tuple[float, float] | None = None
+        self._brush_dirty_roi: DirtyRoi | None = None
+        self._active_stamp: NDArray[np.float32] | None = None
 
         self.paint_count: int = 0
         self.last_paint_ms: float = 0.0
@@ -165,7 +207,18 @@ class ViewerWidget(QWidget):
         self._tool_mode = mode
         self._box_drag_start = None
         self._box_drag_cur = None
+        self._prompt_stroke_pts = []
+        self._brush_last_pt = None
+        self._brush_dirty_roi = None
+        self._active_stamp = None
         self.update()
+
+    def set_brush_size(self, size: int) -> None:
+        self._brush_size = max(4, min(120, int(size)))
+        self.update()
+
+    def set_brush_hardness(self, hardness_pct: int) -> None:
+        self._brush_hardness = max(0.0, min(1.0, float(hardness_pct) / 100.0))
 
     def set_space_pan(self, active: bool) -> None:
         self._space_held = active
@@ -351,6 +404,25 @@ class ViewerWidget(QWidget):
                 painter.setPen(pen)
                 painter.drawRect(QRectF(p0, p1))
 
+            # Draw active disappearing prompt stroke while dragging
+            if len(self._prompt_stroke_pts) >= 2:
+                s_col = (
+                    QColor(65, 220, 110) if self._prompt_stroke_label == 1 else QColor(235, 70, 70)
+                )
+                painter.setPen(QPen(s_col, 3.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                for idx in range(len(self._prompt_stroke_pts) - 1):
+                    p0 = self._image_to_widget_point(
+                        self._prompt_stroke_pts[idx][0],
+                        self._prompt_stroke_pts[idx][1],
+                        dst,
+                    )
+                    p1 = self._image_to_widget_point(
+                        self._prompt_stroke_pts[idx + 1][0],
+                        self._prompt_stroke_pts[idx + 1][1],
+                        dst,
+                    )
+                    painter.drawLine(p0, p1)
+
             # Draw point prompts only for the currently displayed frame
             if prompts_match:
                 for px, py, lbl in self._points:
@@ -359,6 +431,25 @@ class ViewerWidget(QWidget):
                     painter.setPen(QPen(QColor(15, 15, 15), 2))
                     painter.setBrush(color)
                     painter.drawEllipse(wp, 5.0, 5.0)
+
+            # Draw zoom-scaled brush cursor when Brush or Eraser is active
+            if (
+                self._tool_mode in ("brush", "eraser")
+                and self._hover_image_pos is not None
+                and not self._panning
+            ):
+                wp = self._image_to_widget_point(
+                    self._hover_image_pos[0], self._hover_image_pos[1], dst
+                )
+                r_widget = (self._brush_size * 0.5) * self.effective_zoom
+                c_col = (
+                    QColor(80, 230, 130, 220)
+                    if self._tool_mode == "brush"
+                    else QColor(245, 95, 95, 220)
+                )
+                painter.setPen(QPen(c_col, 1.5))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(wp, max(2.0, r_widget), max(2.0, r_widget))
         finally:
             painter.end()
             self.paint_count += 1
@@ -388,21 +479,47 @@ class ViewerWidget(QWidget):
             coords = self.widget_to_image_coords(event.position())
             if coords is not None:
                 ix, iy = coords
-                if event.button() == Qt.MouseButton.RightButton:
-                    label = 1 if self._tool_mode == "point_neg" else 0
-                    self.point_prompted.emit(ix, iy, label)
+                if self._tool_mode in ("brush", "eraser") and (
+                    event.button() == Qt.MouseButton.LeftButton
+                ):
+                    assert self._image is not None
+                    if self._mask_u8 is None:
+                        self._mask_u8 = np.zeros(
+                            (self._image.height(), self._image.width()), dtype=np.uint8
+                        )
+                    self.brush_stroke_started.emit()
+                    radius = self._brush_size * 0.5
+                    self._active_stamp = make_brush_stamp(radius, self._brush_hardness)
+                    self._brush_last_pt = (ix, iy)
+                    self._hover_image_pos = (ix, iy)
+                    self._brush_dirty_roi = apply_brush_segment(
+                        self._mask_u8,
+                        (ix, iy),
+                        (ix, iy),
+                        radius=radius,
+                        hardness=self._brush_hardness,
+                        erase=(self._tool_mode == "eraser"),
+                        stamp=self._active_stamp,
+                    )
+                    self._rebuild_composite()
+                    self.update()
                     event.accept()
                     return
-                if event.button() == Qt.MouseButton.LeftButton:
-                    if self._tool_mode == "box":
-                        self._box_drag_start = (ix, iy)
-                        self._box_drag_cur = (ix, iy)
-                        self.update()
-                        event.accept()
-                        return
+                if self._tool_mode == "point" and event.button() in (
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.RightButton,
+                ):
                     alt_held = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
-                    label = 0 if (alt_held or self._tool_mode == "point_neg") else 1
-                    self.point_prompted.emit(ix, iy, label)
+                    label = 0 if (event.button() == Qt.MouseButton.RightButton or alt_held) else 1
+                    self._prompt_stroke_pts = [(ix, iy)]
+                    self._prompt_stroke_label = label
+                    self.update()
+                    event.accept()
+                    return
+                if event.button() == Qt.MouseButton.LeftButton and self._tool_mode == "box":
+                    self._box_drag_start = (ix, iy)
+                    self._box_drag_cur = (ix, iy)
+                    self.update()
                     event.accept()
                     return
 
@@ -417,19 +534,95 @@ class ViewerWidget(QWidget):
             self.update()
             event.accept()
             return
+        coords = self.widget_to_image_coords(event.position()) if self.has_frame else None
+        if self._brush_last_pt is not None and coords is not None and self._mask_u8 is not None:
+            ix, iy = coords
+            self._hover_image_pos = (ix, iy)
+            seg_roi = apply_brush_segment(
+                self._mask_u8,
+                self._brush_last_pt,
+                (ix, iy),
+                radius=self._brush_size * 0.5,
+                hardness=self._brush_hardness,
+                erase=(self._tool_mode == "eraser"),
+                stamp=self._active_stamp,
+            )
+            if seg_roi is not None:
+                if self._brush_dirty_roi is None:
+                    self._brush_dirty_roi = seg_roi
+                else:
+                    a = self._brush_dirty_roi
+                    self._brush_dirty_roi = (
+                        min(a[0], seg_roi[0]),
+                        min(a[1], seg_roi[1]),
+                        max(a[2], seg_roi[2]),
+                        max(a[3], seg_roi[3]),
+                    )
+            self._brush_last_pt = (ix, iy)
+            self._rebuild_composite()
+            self.update()
+            event.accept()
+            return
+        if self._prompt_stroke_pts and coords is not None:
+            self._prompt_stroke_pts.append(coords)
+            self.update()
+            event.accept()
+            return
         if self._box_drag_start is not None:
-            coords = self.widget_to_image_coords(event.position())
             if coords is not None:
                 self._box_drag_cur = coords
                 self.update()
             event.accept()
             return
+        if self._tool_mode in ("brush", "eraser") and coords is not None:
+            self._hover_image_pos = coords
+            self.update()
+        elif self._hover_image_pos is not None:
+            self._hover_image_pos = None
+            self.update()
         super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event: QEvent) -> None:
+        if self._hover_image_pos is not None:
+            self._hover_image_pos = None
+            self.update()
+        super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if self._panning:
             self._panning = False
             self.unsetCursor()
+            event.accept()
+            return
+        if self._brush_last_pt is not None and event.button() == Qt.MouseButton.LeftButton:
+            self._brush_last_pt = None
+            self._active_stamp = None
+            roi = self._brush_dirty_roi
+            self._brush_dirty_roi = None
+            if self._mask_u8 is not None and roi is not None:
+                self.brush_stroke_finished.emit(self._mask_u8.copy(), roi)
+            self.update()
+            event.accept()
+            return
+        if self._prompt_stroke_pts and event.button() in (
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.RightButton,
+        ):
+            pts = list(self._prompt_stroke_pts)
+            label = self._prompt_stroke_label
+            # Immediately clear/hide the temporary stroke on release
+            self._prompt_stroke_pts = []
+            self.update()
+
+            total_len = sum(
+                math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1])
+                for i in range(len(pts) - 1)
+            )
+            if total_len < 6.0:
+                self.point_prompted.emit(pts[0][0], pts[0][1], label)
+            else:
+                sampled = sample_stroke_prompt_points(pts)
+                self.prompt_stroke_finished.emit(sampled, label)
             event.accept()
             return
         if self._box_drag_start is not None and event.button() == Qt.MouseButton.LeftButton:

@@ -304,7 +304,7 @@ class MaskStore:
 
     def get_alpha(self, frame_idx: int) -> NDArray[np.uint8] | None:
         """Load lossless 8-bit soft alpha ``(H, W)`` uint8 for ``frame_idx``, or ``None``."""
-        if frame_idx < 0:
+        if frame_idx < 0 or frame_idx not in self._alpha_frames:
             return None
         cid = self._chunk_id(frame_idx)
         frames = self._read_chunk_map(cid, alpha=True)
@@ -319,6 +319,26 @@ class MaskStore:
 
     def has_alpha(self, frame_idx: int) -> bool:
         return frame_idx in self._alpha_frames
+
+    def delete_alpha(self, frame_idx: int) -> bool:
+        """Invalidate stored soft alpha for ``frame_idx`` without touching other frames."""
+        if frame_idx not in self._alpha_frames:
+            return False
+        cid = self._chunk_id(frame_idx)
+        frames = self._read_chunk_map(cid, alpha=True)
+        removed = frames.pop(frame_idx, None) is not None
+        self._alpha_frames.discard(frame_idx)
+        if removed:
+            if frames:
+                self._write_chunk_map(cid, frames, alpha=True)
+            else:
+                path = self._alpha_chunk_path(cid)
+                path.unlink(missing_ok=True)
+                self._chunk_hashes.pop(path.name, None)
+                self._save_index()
+        else:
+            self._save_index()
+        return True
 
     def clear_alpha(self) -> None:
         for p in self.masks_dir.glob("alpha_chunk_*.vmk"):

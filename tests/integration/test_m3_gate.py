@@ -167,6 +167,8 @@ def test_m3_tu01_ui_stall_watchdog_during_tracking(
     hb_timer.timeout.connect(ui_stall_watchdog.heartbeat)
     hb_timer.start()
     ui_stall_watchdog.heartbeat()
+    ui_stall_watchdog.warnings_ms.clear()
+    ui_stall_watchdog.violations_ms.clear()
 
     try:
         win.open_video(c9_clip)

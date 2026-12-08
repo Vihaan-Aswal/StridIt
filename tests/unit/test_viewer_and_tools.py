@@ -94,11 +94,13 @@ def test_mask_state_strip_renders_all_states_and_scene_cuts() -> None:
 def test_tools_panel_default_checked_style_and_hint() -> None:
     _ensure_offscreen_app()
     panel = ToolsPanel()
-    assert panel.point_pos_btn.isChecked() is True
-    assert ":checked" in panel.point_pos_btn.styleSheet()
-    assert ":checked" in panel.point_neg_btn.styleSheet()
-    assert "Point (+): L=Add, R=Remove" in panel.click_hint_label.text()
-    assert "Point (−): L=Remove, R=Add" in panel.click_hint_label.text()
+    assert panel.point_btn.isChecked() is True
+    assert ":checked" in panel.point_btn.styleSheet()
+    assert ":checked" in panel.brush_btn.styleSheet()
+    assert ":checked" in panel.eraser_btn.styleSheet()
+    assert (
+        "Point (+/−): L-click/drag = Add · R-click/drag = Remove" in panel.click_hint_label.text()
+    )
     panel.close()
 
 
@@ -114,7 +116,7 @@ def test_viewer_left_right_click_labels_by_tool_mode() -> None:
     viewer.point_prompted.connect(lambda x, y, lbl: emitted.append((x, y, lbl)))
 
     pos = QPointF(200.0, 100.0)
-    left_ev = QMouseEvent(
+    left_press = QMouseEvent(
         QEvent.Type.MouseButtonPress,
         pos,
         pos,
@@ -122,25 +124,37 @@ def test_viewer_left_right_click_labels_by_tool_mode() -> None:
         Qt.MouseButton.LeftButton,
         Qt.KeyboardModifier.NoModifier,
     )
-    right_ev = QMouseEvent(
+    left_rel = QMouseEvent(
+        QEvent.Type.MouseButtonRelease,
+        pos,
+        pos,
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    right_press = QMouseEvent(
         QEvent.Type.MouseButtonPress,
         pos,
         pos,
         Qt.MouseButton.RightButton,
         Qt.MouseButton.RightButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    right_rel = QMouseEvent(
+        QEvent.Type.MouseButtonRelease,
+        pos,
+        pos,
+        Qt.MouseButton.RightButton,
+        Qt.MouseButton.NoButton,
         Qt.KeyboardModifier.NoModifier,
     )
 
-    viewer.set_tool_mode("point_pos")
-    viewer.mousePressEvent(left_ev)
-    viewer.mousePressEvent(right_ev)
+    viewer.set_tool_mode("point")
+    viewer.mousePressEvent(left_press)
+    viewer.mouseReleaseEvent(left_rel)
+    viewer.mousePressEvent(right_press)
+    viewer.mouseReleaseEvent(right_rel)
     assert [lbl for _, _, lbl in emitted] == [1, 0]
-
-    emitted.clear()
-    viewer.set_tool_mode("point_neg")
-    viewer.mousePressEvent(left_ev)
-    viewer.mousePressEvent(right_ev)
-    assert [lbl for _, _, lbl in emitted] == [0, 1]
     viewer.close()
 
 
