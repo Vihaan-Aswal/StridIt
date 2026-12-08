@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import os
 import statistics
 import threading
 import time
@@ -156,6 +157,7 @@ class TrackerWorker(WorkerBase):
         raw_ckpt = msg.payload.get("ckpt")
         override = Path(raw_ckpt) if isinstance(raw_ckpt, str) and raw_ckpt.strip() else None
         ckpt_path = verify_model_weights("edgetam", override_path=override)
+        os.environ["HF_HUB_OFFLINE"] = "1"
 
         raw_cap = msg.payload.get("vram_cap_gb")
         cap_gb = float(raw_cap) if isinstance(raw_cap, (int, float)) else None

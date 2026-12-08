@@ -92,9 +92,10 @@ def resolve_model_path(
         p = Path(env_val)
         return p if p.is_file() else None
 
-    cfg_candidate = load_config().resolved_models_dir() / spec.subdir / spec.filename
-    if cfg_candidate.is_file():
-        return cfg_candidate
+    models_dir = load_config().resolved_models_dir()
+    for cfg_candidate in (models_dir / spec.subdir / spec.filename, models_dir / spec.filename):
+        if cfg_candidate.is_file():
+            return cfg_candidate
 
     if model_name == "edgetam":
         if DEV_EDGETAM_DEFAULT.is_file():

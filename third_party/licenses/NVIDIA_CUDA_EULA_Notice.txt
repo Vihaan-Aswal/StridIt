@@ -1,0 +1,13 @@
+NVIDIA CUDA and cuDNN Runtime Libraries Notice (docs/11 §2, §5, E-R03)
+======================================================================
+
+This application bundles PyTorch for Windows with CUDA 12.6 runtime libraries
+(cudart, cublas, cublasLt, cufft, cusparse, cusolver, curand, nvrtc, cuDNN).
+
+These runtime libraries are governed by the NVIDIA CUDA Toolkit End User License
+Agreement (EULA) and cuDNN Supplement:
+- https://docs.nvidia.com/cuda/eula/index.html
+- https://docs.nvidia.com/deeplearning/cudnn/latest/reference/eula.html
+
+They are provided solely for use by this application and may not be extracted or
+redistributed independently except as permitted by the NVIDIA EULA.

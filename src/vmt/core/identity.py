@@ -10,14 +10,18 @@ from typing import Final
 APP_NAME: Final[str] = "VMT"
 APP_SLUG: Final[str] = "vmt"
 APP_TITLE: Final[str] = "VMT"
+APP_VERSION: Final[str] = "0.1.0"
+NON_COMMERCIAL_NOTICE: Final[str] = "Non-commercial use only."
 
 DATA_DIR_NAME: Final[str] = "VMT"
 DATA_DIR_ENV_VAR: Final[str] = "VMT_DATA_DIR"
 EDGETAM_CKPT_ENV_VAR: Final[str] = "VMT_EDGETAM_CKPT"
 MATANYONE2_CKPT_ENV_VAR: Final[str] = "VMT_MATANYONE2_CKPT"
+FFMPEG_DIR_ENV_VAR: Final[str] = "VMT_FFMPEG_DIR"
 
 UI_EXECUTABLE_NAME: Final[str] = "VMT.exe"
 WORKER_EXECUTABLE_NAME: Final[str] = "vmt-worker.exe"
+THIRD_PARTY_LICENSES_FILENAME: Final[str] = "THIRD_PARTY_LICENSES.txt"
 
 LOG_FILENAME: Final[str] = "vmt.log"
 CONFIG_FILENAME: Final[str] = "config.json"

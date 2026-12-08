@@ -1,0 +1,16 @@
+FFmpeg / FFprobe Notice (docs/11 §2, §4, P-08)
+==============================================
+
+FFmpeg and FFprobe are executed as separate standalone programs (ffmpeg.exe /
+ffprobe.exe) and are never statically or dynamically linked into VMT's Python
+process.
+
+Development & local bundle build:
+- Source: gyan.dev Windows portable build (9.1-full_build-www.gyan.dev)
+- License: GNU General Public License v3.0 (GPL-3.0-or-later)
+- Official FFmpeg source code: https://ffmpeg.org/download.html
+- Full GPLv3 text: https://www.gnu.org/licenses/gpl-3.0.txt
+
+Distribution note (P-08):
+Before public redistribution, confirm whether to ship an LGPL-only FFmpeg build
+or a GPLv3 FFmpeg build with its full license text and corresponding source offer.

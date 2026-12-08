@@ -22,7 +22,7 @@ from types import TracebackType
 from typing import IO, Literal
 
 from vmt.core.errors import BadInputError, DiskFullError, FfmpegError
-from vmt.pipeline.ffmpeg_utils import ffmpeg_path_arg, find_executable
+from vmt.pipeline.ffmpeg_utils import ffmpeg_path_arg, find_executable, windows_creationflags
 from vmt.pipeline.presets import detect_nvenc_available, get_preset_spec
 
 logger = logging.getLogger(__name__)
@@ -292,6 +292,7 @@ class ExportSession:
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
+            creationflags=windows_creationflags(),
         )
         self._stderr_thread = threading.Thread(
             target=self._drain_stderr,

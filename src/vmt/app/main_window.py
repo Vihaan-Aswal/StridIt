@@ -50,6 +50,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from vmt.app.about_dialog import AboutDialog
 from vmt.app.export_dialog import ExportDialog, ExportRequest
 from vmt.app.inspector import InspectorPanel
 from vmt.app.media_bridge import MediaBridge
@@ -461,6 +462,11 @@ class MainWindow(QMainWindow):
         self.shortcuts_action.triggered.connect(self.show_shortcuts_dialog)
         help_menu.addAction(self.shortcuts_action)
 
+        help_menu.addSeparator()
+        self.about_action = QAction(f"&About {APP_NAME} && Licenses...", self)
+        self.about_action.triggered.connect(self.show_about_dialog)
+        help_menu.addAction(self.about_action)
+
         # GPU readiness corner widget (docs/07 §1)
         gpu = self.hardware.selected_gpu
         if self.hardware.ai_ready and gpu is not None:
@@ -676,6 +682,11 @@ class MainWindow(QMainWindow):
     def show_shortcuts_dialog(self) -> None:
         """Open the keyboard shortcuts cheat sheet (M4-07)."""
         dlg = ShortcutsDialog(self)
+        dlg.exec()
+
+    def show_about_dialog(self) -> None:
+        """Open the About and third-party licenses dialog (M6A-03, FR-Y03)."""
+        dlg = AboutDialog(self)
         dlg.exec()
 
     def open_video(self, path: Path) -> None:

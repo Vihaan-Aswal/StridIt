@@ -45,6 +45,19 @@ DEFAULT_MAX_RESTARTS = 3
 EventCallback = Callable[[str, Message], None]
 
 
+def build_worker_command(role: str) -> list[str]:
+    """Return the subprocess command list for ``role`` in dev or frozen mode (D-13)."""
+    if bool(getattr(sys, "frozen", False)):
+        return [sys.executable, "--worker-role", role]
+    return [sys.executable, "-m", "vmt.workers", role]
+
+
+def _windows_creationflags() -> int:
+    if os.name == "nt":
+        return int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return 0
+
+
 class GpuWorkerConflictError(VmtError):
     """Raised when attempting to start a second concurrent GPU worker (D-07)."""
 
@@ -132,15 +145,17 @@ class WorkerSupervisor:
 
             env = os.environ.copy()
             env["PYTHONUNBUFFERED"] = "1"
+            env.setdefault("HF_HUB_OFFLINE", "1")
             if role in GPU_ROLES:
                 env.update(worker_gpu_env(self._gpu_index))
 
             proc = subprocess.Popen(
-                [sys.executable, "-m", "vmt.workers", role],
+                build_worker_command(role),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=env,
+                creationflags=_windows_creationflags(),
             )
 
             stopping = threading.Event()
