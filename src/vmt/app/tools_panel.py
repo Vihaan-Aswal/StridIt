@@ -27,9 +27,9 @@ class ToolsPanel(QFrame):
     brush_hardness_changed = Signal(int)
     undo_prompt_clicked = Signal()
     clear_prompts_clicked = Signal()
+    track_backward_clicked = Signal()
+    track_clicked = Signal()
     track_forward_clicked = Signal()
-    track_range_clicked = Signal()
-    track_full_clicked = Signal()
     cancel_track_clicked = Signal()
     refine_matte_clicked = Signal()
     cancel_matte_clicked = Signal()
@@ -136,17 +136,35 @@ class ToolsPanel(QFrame):
         sep.setFrameShape(QFrame.Shape.HLine)
         layout.addWidget(sep)
 
-        self.track_forward_btn = QPushButton("Track Forward (T)", content)
+        track_row = QHBoxLayout()
+        track_row.setContentsMargins(0, 0, 0, 0)
+        track_row.setSpacing(4)
+
+        self.track_backward_btn = QPushButton("◀", content)
+        self.track_backward_btn.setFixedWidth(36)
+        self.track_backward_btn.setToolTip(
+            "Track Backward from current frame (Shift+T) — stops at locked keys / scene cuts"
+        )
+        self.track_backward_btn.clicked.connect(self.track_backward_clicked.emit)
+        track_row.addWidget(self.track_backward_btn)
+
+        self.track_btn = QPushButton("Track (T)", content)
+        self.track_btn.setToolTip(
+            "Smart bidirectional track from current frame across active I/O range "
+            "(or full clip), stopping at locked keys / scene cuts"
+        )
+        self.track_btn.clicked.connect(self.track_clicked.emit)
+        track_row.addWidget(self.track_btn, stretch=1)
+
+        self.track_forward_btn = QPushButton("▶", content)
+        self.track_forward_btn.setFixedWidth(36)
+        self.track_forward_btn.setToolTip(
+            "Track Forward from current frame — stops at locked keys / scene cuts"
+        )
         self.track_forward_btn.clicked.connect(self.track_forward_clicked.emit)
-        layout.addWidget(self.track_forward_btn)
+        track_row.addWidget(self.track_forward_btn)
 
-        self.track_range_btn = QPushButton("Track Range", content)
-        self.track_range_btn.clicked.connect(self.track_range_clicked.emit)
-        layout.addWidget(self.track_range_btn)
-
-        self.track_full_btn = QPushButton("Track Full", content)
-        self.track_full_btn.clicked.connect(self.track_full_clicked.emit)
-        layout.addWidget(self.track_full_btn)
+        layout.addLayout(track_row)
 
         self.cancel_track_btn = QPushButton("Cancel Track", content)
         self.cancel_track_btn.setVisible(False)
@@ -285,9 +303,9 @@ class ToolsPanel(QFrame):
             self.box_btn,
             self.undo_prompt_btn,
             self.clear_prompts_btn,
+            self.track_backward_btn,
+            self.track_btn,
             self.track_forward_btn,
-            self.track_range_btn,
-            self.track_full_btn,
             self.matte_quality_combo,
             self.refine_matte_btn,
         ):

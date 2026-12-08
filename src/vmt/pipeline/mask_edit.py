@@ -199,9 +199,9 @@ class MaskPatchEdit:
     before_zlib: bytes
     after_zlib: bytes
     prev_key_flag: str | None
-    new_key_flag: str
+    new_key_flag: str | None
     prev_strip_state: str | None
-    new_strip_state: str
+    new_strip_state: str | None
     had_alpha_before: bool = False
 
     @property
@@ -224,7 +224,18 @@ class PromptEdit:
         return (len(self.before_points) + len(self.after_points)) * 32 + 64
 
 
-EditRecord = MaskPatchEdit | PromptEdit
+@dataclass(frozen=True)
+class BatchMaskEdit:
+    """Group of mask patch edits undone/redone as a single step (M4-05)."""
+
+    edits: tuple[MaskPatchEdit, ...]
+
+    @property
+    def byte_size(self) -> int:
+        return sum(e.byte_size for e in self.edits) + 64
+
+
+EditRecord = MaskPatchEdit | PromptEdit | BatchMaskEdit
 
 
 def make_mask_patch_edit(
@@ -236,6 +247,8 @@ def make_mask_patch_edit(
     *,
     prev_key_flag: str | None,
     prev_strip_state: str | None,
+    new_key_flag: str | None = "locked",
+    new_strip_state: str | None = "locked",
     had_alpha_before: bool = False,
 ) -> MaskPatchEdit:
     """Create a compressed ROI patch record from ``before_u8`` and ``after_u8``."""
@@ -249,9 +262,9 @@ def make_mask_patch_edit(
         before_zlib=zlib.compress(b_patch, level=1),
         after_zlib=zlib.compress(a_patch, level=1),
         prev_key_flag=prev_key_flag,
-        new_key_flag="locked",
+        new_key_flag=new_key_flag,
         prev_strip_state=prev_strip_state,
-        new_strip_state="locked",
+        new_strip_state=new_strip_state,
         had_alpha_before=had_alpha_before,
     )
 

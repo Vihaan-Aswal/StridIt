@@ -80,6 +80,32 @@ def _logits_to_mask_u8(logits: Any, expected_h: int, expected_w: int) -> NDArray
     return clean_binary_mask_u8(mask_u8)
 
 
+def _sample_seed_anchors(
+    seed_u8: NDArray[np.uint8],
+    neg_points: list[tuple[float, float]],
+    *,
+    max_anchors: int = 3,
+) -> list[tuple[float, float]]:
+    """Sample well-spaced interior positive anchors inside ``seed_u8`` away from negative clicks."""
+    fg = np.ascontiguousarray((seed_u8 > 127).astype(np.uint8))
+    for nx, ny in neg_points:
+        cv2.circle(fg, (int(round(nx)), int(round(ny))), 20, 0, -1)
+    if int(np.count_nonzero(fg)) == 0:
+        return []
+    dist = cv2.distanceTransform(fg, cv2.DIST_L2, 5)
+    anchors: list[tuple[float, float]] = []
+    for _ in range(max_anchors):
+        max_val = float(np.max(dist))
+        if max_val < 2.0:
+            break
+        flat_idx = int(np.argmax(dist))
+        ay, ax = divmod(flat_idx, dist.shape[1])
+        anchors.append((float(ax), float(ay)))
+        suppress_r = max(24, int(max_val * 1.5))
+        cv2.circle(dist, (ax, ay), suppress_r, 0.0, -1)
+    return anchors
+
+
 def _percentile(values: list[float], pct: float) -> float:
     if not values:
         return 0.0
@@ -250,6 +276,7 @@ class TrackerWorker(WorkerBase):
                                 storage.pop(local_idx, None)
 
         raw_mask = msg.payload.get("mask")
+        raw_seed_mask = msg.payload.get("seed_mask")
         with self._guard.guard_cuda_oom(), torch.inference_mode():
             if isinstance(raw_mask, dict):
                 in_desc = FrameDescriptor.from_dict(raw_mask)
@@ -279,6 +306,34 @@ class TrackerWorker(WorkerBase):
 
                 if pts_arr is None and box_arr is None:
                     raise BadInputError("track.prompt requires 'points', 'box', or 'mask'")
+
+                # Seed SAM 2 / EdgeTAM with an existing tracked mask so correction points
+                # refine prev_sam_mask_logits instead of resetting the frame from scratch.
+                if isinstance(raw_seed_mask, dict):
+                    seed_desc = FrameDescriptor.from_dict(raw_seed_mask)
+                    seed_bytes = read_shm_frame(seed_desc)
+                    seed_arr = np.frombuffer(seed_bytes, dtype=np.uint8).reshape(
+                        (seed_desc.h, seed_desc.w)
+                    )
+                    seed_bool = seed_arr > 127
+                    self._predictor.add_new_mask(
+                        inference_state=self._state,
+                        frame_idx=local_idx,
+                        obj_id=1,
+                        mask=seed_bool,
+                    )
+                    if box_arr is None and pts_arr is not None and lbl_arr is not None:
+                        neg_pts = [
+                            (float(pts_arr[i, 0]), float(pts_arr[i, 1]))
+                            for i in range(len(lbl_arr))
+                            if int(lbl_arr[i]) == 0
+                        ]
+                        anchors = _sample_seed_anchors(seed_arr, neg_pts, max_anchors=3)
+                        if anchors:
+                            a_pts = np.array(anchors, dtype=np.float32)
+                            a_lbl = np.ones((len(anchors),), dtype=np.int32)
+                            pts_arr = np.concatenate([a_pts, pts_arr], axis=0)
+                            lbl_arr = np.concatenate([a_lbl, lbl_arr], axis=0)
 
                 clear_old = bool(msg.payload.get("clear_old_points", True))
                 _, _, out_logits = self._predictor.add_new_points_or_box(

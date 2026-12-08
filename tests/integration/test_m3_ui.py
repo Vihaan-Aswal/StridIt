@@ -320,6 +320,7 @@ def test_m3_real_gpu_tracking_prompts_and_cancel_recovery(vmt_data_dir: Path) ->
         _assert_range_non_collapsing(area_f0_a)
 
         # (b) Box prompt -> track 0..30
+        win.playback.set_current_frame(0, emit=False)
         win.clear_frame_prompts()
         ys, xs = np.where(m0_a > 127)
         x0, x1 = float(np.min(xs)), float(np.max(xs))
@@ -340,6 +341,7 @@ def test_m3_real_gpu_tracking_prompts_and_cancel_recovery(vmt_data_dir: Path) ->
         _assert_range_non_collapsing(area_f0_b)
 
         # (c) 15-pos + 5-neg point prompt -> track 0..30
+        win.playback.set_current_frame(0, emit=False)
         win.clear_frame_prompts()
         bys, bxs = np.where(m0_a == 0)
         rng = np.random.default_rng(7)

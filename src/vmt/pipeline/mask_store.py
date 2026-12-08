@@ -12,6 +12,7 @@ import json
 import logging
 import struct
 import zlib
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -220,6 +221,7 @@ class MaskStore:
         frames: dict[int, tuple[KeyFlag, bytes]],
         *,
         alpha: bool = False,
+        save_index: bool = True,
     ) -> None:
         start = chunk_id * self.chunk_size
         codec_id = CODEC_ALPHA_PNG if alpha else CODEC_PACKBITS_ZLIB
@@ -229,7 +231,8 @@ class MaskStore:
         path = self._alpha_chunk_path(chunk_id) if alpha else self._chunk_path(chunk_id)
         atomic_write_bytes(path, raw)
         self._chunk_hashes[path.name] = hashlib.sha256(raw).hexdigest().upper()
-        self._save_index()
+        if save_index:
+            self._save_index()
 
     def put_mask(
         self,
@@ -319,6 +322,136 @@ class MaskStore:
 
     def has_alpha(self, frame_idx: int) -> bool:
         return frame_idx in self._alpha_frames
+
+    def delete_mask(self, frame_idx: int) -> bool:
+        """Delete stored binary mask and soft alpha for ``frame_idx``."""
+        return self.delete_frames_batch((frame_idx,)) > 0
+
+    def delete_frames_batch(self, frame_indices: Iterable[int]) -> int:
+        """Delete binary masks and soft alpha for ``frame_indices`` in one batched pass."""
+        by_chunk: dict[int, list[int]] = {}
+        for fidx in frame_indices:
+            if fidx >= 0:
+                by_chunk.setdefault(self._chunk_id(fidx), []).append(fidx)
+        if not by_chunk:
+            return 0
+
+        removed_frames: set[int] = set()
+        index_dirty = False
+
+        for cid, f_list in by_chunk.items():
+            mask_targets = [f for f in f_list if f in self._states]
+            if mask_targets:
+                frames = self._read_chunk_map(cid, alpha=False)
+                for f in mask_targets:
+                    if frames.pop(f, None) is not None or f in self._states:
+                        removed_frames.add(f)
+                    self._states.pop(f, None)
+                if frames:
+                    self._write_chunk_map(cid, frames, alpha=False, save_index=False)
+                else:
+                    path = self._chunk_path(cid)
+                    path.unlink(missing_ok=True)
+                    self._chunk_hashes.pop(path.name, None)
+                index_dirty = True
+
+            alpha_targets = [f for f in f_list if f in self._alpha_frames]
+            if alpha_targets:
+                a_frames = self._read_chunk_map(cid, alpha=True)
+                for f in alpha_targets:
+                    if a_frames.pop(f, None) is not None or f in self._alpha_frames:
+                        removed_frames.add(f)
+                    self._alpha_frames.discard(f)
+                if a_frames:
+                    self._write_chunk_map(cid, a_frames, alpha=True, save_index=False)
+                else:
+                    a_path = self._alpha_chunk_path(cid)
+                    a_path.unlink(missing_ok=True)
+                    self._chunk_hashes.pop(a_path.name, None)
+                index_dirty = True
+
+        if index_dirty:
+            self._save_index()
+        return len(removed_frames)
+
+    def get_masks_in_range(self, start_frame: int, end_frame: int) -> dict[int, NDArray[np.uint8]]:
+        """Load all stored binary masks in ``[start_frame, end_frame]``, reading each chunk once."""
+        lo = max(0, start_frame)
+        if end_frame < lo:
+            return {}
+        by_chunk: dict[int, list[int]] = {}
+        for fidx in range(lo, end_frame + 1):
+            if fidx in self._states:
+                by_chunk.setdefault(self._chunk_id(fidx), []).append(fidx)
+        result: dict[int, NDArray[np.uint8]] = {}
+        n_px = self.width * self.height
+        for cid, f_list in by_chunk.items():
+            frames = self._read_chunk_map(cid, alpha=False)
+            for fidx in f_list:
+                entry = frames.get(fidx)
+                if entry is None:
+                    continue
+                _kflag, compressed = entry
+                packed = np.frombuffer(zlib.decompress(compressed), dtype=np.uint8)
+                bits = np.unpackbits(packed)[:n_px]
+                result[fidx] = (bits.reshape((self.height, self.width)) * np.uint8(255)).astype(
+                    np.uint8
+                )
+        return result
+
+    def put_masks_batch(
+        self,
+        items: dict[int, tuple[NDArray[np.uint8], KeyFlag]],
+        *,
+        force: bool = False,
+        delete_alpha: bool = False,
+    ) -> int:
+        """Store multiple binary masks in one batched write per touched chunk."""
+        if not items:
+            return 0
+        by_chunk: dict[int, list[tuple[int, NDArray[np.uint8], KeyFlag]]] = {}
+        for fidx, (mask_u8, kflag) in items.items():
+            if fidx < 0:
+                raise BadInputError(f"frame_idx must be >= 0, got {fidx}")
+            if mask_u8.shape != (self.height, self.width):
+                raise BadInputError(
+                    f"Mask shape mismatch: expected {(self.height, self.width)}, "
+                    f"got {mask_u8.shape}"
+                )
+            if not force and kflag == "ai" and self._states.get(fidx) == "locked":
+                continue
+            by_chunk.setdefault(self._chunk_id(fidx), []).append((fidx, mask_u8, kflag))
+        if not by_chunk:
+            return 0
+
+        written = 0
+        alpha_to_delete: dict[int, list[int]] = {}
+        for cid, entries in by_chunk.items():
+            frames = self._read_chunk_map(cid, alpha=False)
+            for fidx, mask_u8, kflag in entries:
+                packed = np.packbits((mask_u8 > 127).astype(np.uint8).ravel()).tobytes()
+                compressed = zlib.compress(packed, level=6)
+                frames[fidx] = (kflag, compressed)
+                self._states[fidx] = kflag
+                written += 1
+                if delete_alpha and fidx in self._alpha_frames:
+                    alpha_to_delete.setdefault(cid, []).append(fidx)
+            self._write_chunk_map(cid, frames, alpha=False, save_index=False)
+
+        for cid, f_list in alpha_to_delete.items():
+            a_frames = self._read_chunk_map(cid, alpha=True)
+            for fidx in f_list:
+                a_frames.pop(fidx, None)
+                self._alpha_frames.discard(fidx)
+            if a_frames:
+                self._write_chunk_map(cid, a_frames, alpha=True, save_index=False)
+            else:
+                a_path = self._alpha_chunk_path(cid)
+                a_path.unlink(missing_ok=True)
+                self._chunk_hashes.pop(a_path.name, None)
+
+        self._save_index()
+        return written
 
     def delete_alpha(self, frame_idx: int) -> bool:
         """Invalidate stored soft alpha for ``frame_idx`` without touching other frames."""

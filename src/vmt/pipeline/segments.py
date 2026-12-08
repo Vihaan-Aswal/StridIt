@@ -5,6 +5,7 @@ Satisfies M3-03, P-10, D-20, and docs/04 §8.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from vmt.core.errors import BadInputError
@@ -91,4 +92,111 @@ def plan_segments(
             b_handoff = cur_start
             cur_end = cur_start  # 1-frame overlap
 
+    return plans
+
+
+def compute_correction_span(
+    anchor_frame: int,
+    range_start: int,
+    range_end: int,
+    *,
+    locked_frames: Iterable[int] = (),
+    scene_cuts: Iterable[int] = (),
+    direction: str = "both",
+) -> tuple[int, int]:
+    """Compute span ``[span_start, span_end]`` around ``anchor_frame`` (M4-02, T-Q06).
+
+    Stops strictly before any upstream/downstream ``locked`` keyframe (excluding
+    ``anchor_frame`` itself) and any detected hard scene cut (``P-14``).
+    """
+    if range_start < 0 or range_end < range_start:
+        raise BadInputError(f"Invalid range [{range_start}, {range_end}]")
+    if anchor_frame < range_start or anchor_frame > range_end:
+        raise BadInputError(f"anchor_frame {anchor_frame} outside [{range_start}, {range_end}]")
+    if direction not in ("forward", "backward", "both"):
+        raise BadInputError(f"Invalid direction {direction!r}")
+
+    span_start = anchor_frame if direction == "forward" else range_start
+    span_end = anchor_frame if direction == "backward" else range_end
+
+    other_locked = [f for f in locked_frames if f != anchor_frame]
+    cuts = list(scene_cuts)
+
+    if direction in ("backward", "both"):
+        for lf in other_locked:
+            if span_start <= lf < anchor_frame:
+                span_start = max(span_start, lf + 1)
+        for cut in cuts:
+            if span_start < cut <= anchor_frame:
+                span_start = max(span_start, cut)
+
+    if direction in ("forward", "both"):
+        for lf in other_locked:
+            if anchor_frame < lf <= span_end:
+                span_end = min(span_end, lf - 1)
+        for cut in cuts:
+            if anchor_frame < cut <= span_end:
+                span_end = min(span_end, cut - 1)
+
+    return span_start, span_end
+
+
+@dataclass(frozen=True)
+class GapFillPlan:
+    """One contiguous empty gap span inside an active range and its adjacent seed frame."""
+
+    gap_start: int
+    gap_end: int  # inclusive
+    seed_frame: int
+    direction: str  # "forward" | "backward"
+
+    @property
+    def count(self) -> int:
+        return self.gap_end - self.gap_start + 1
+
+
+def find_mask_gaps(
+    range_start: int,
+    range_end: int,
+    masked_frames: Iterable[int],
+    *,
+    total_frames: int,
+) -> list[GapFillPlan]:
+    """Find contiguous empty frame gaps in ``[range_start, range_end]`` with an adjacent seed."""
+    if total_frames <= 0:
+        return []
+    lo = max(0, range_start)
+    hi = min(total_frames - 1, range_end)
+    if hi < lo:
+        return []
+    masked_set = set(masked_frames)
+
+    plans: list[GapFillPlan] = []
+    idx = lo
+    while idx <= hi:
+        if idx in masked_set:
+            idx += 1
+            continue
+        g_start = idx
+        while idx <= hi and idx not in masked_set:
+            idx += 1
+        g_end = idx - 1
+        if g_start - 1 >= 0 and (g_start - 1) in masked_set:
+            plans.append(
+                GapFillPlan(
+                    gap_start=g_start,
+                    gap_end=g_end,
+                    seed_frame=g_start - 1,
+                    direction="forward",
+                )
+            )
+        elif g_end + 1 < total_frames and (g_end + 1) in masked_set:
+            plans.append(
+                GapFillPlan(
+                    gap_start=g_start,
+                    gap_end=g_end,
+                    seed_frame=g_end + 1,
+                    direction="backward",
+                )
+            )
     return plans

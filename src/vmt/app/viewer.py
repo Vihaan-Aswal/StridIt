@@ -249,7 +249,7 @@ class ViewerWidget(QWidget):
 
     def set_mask(self, mask_u8: NDArray[np.uint8] | None) -> None:
         """Update only the mask overlay on the currently displayed frame."""
-        self._mask_u8 = mask_u8
+        self._mask_u8 = mask_u8.copy() if mask_u8 is not None else None
         self._rebuild_composite()
         self.update()
 
@@ -483,11 +483,11 @@ class ViewerWidget(QWidget):
                     event.button() == Qt.MouseButton.LeftButton
                 ):
                     assert self._image is not None
+                    self.brush_stroke_started.emit()
                     if self._mask_u8 is None:
                         self._mask_u8 = np.zeros(
                             (self._image.height(), self._image.width()), dtype=np.uint8
                         )
-                    self.brush_stroke_started.emit()
                     radius = self._brush_size * 0.5
                     self._active_stamp = make_brush_stamp(radius, self._brush_hardness)
                     self._brush_last_pt = (ix, iy)

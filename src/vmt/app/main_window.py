@@ -22,7 +22,7 @@ from typing import Any, Literal
 import cv2
 import numpy as np
 from numpy.typing import NDArray
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -53,6 +54,7 @@ from vmt.app.export_dialog import ExportDialog, ExportRequest
 from vmt.app.inspector import InspectorPanel
 from vmt.app.media_bridge import MediaBridge
 from vmt.app.playback import PlaybackController
+from vmt.app.shortcuts_dialog import ShortcutsDialog
 from vmt.app.timeline import TimelineWidget
 from vmt.app.tools_panel import ToolsPanel
 from vmt.app.viewer import ToolMode, ViewerWidget
@@ -71,15 +73,17 @@ from vmt.core.hardware import (
     HardwareReport,
     probe_hardware,
 )
-from vmt.core.identity import APP_TITLE
+from vmt.core.identity import APP_NAME, APP_TITLE
 from vmt.core.jobs import JobContext, JobManager
 from vmt.core.protocol import Message
 from vmt.core.shm import FrameDescriptor, PixelFormat, ShmSenderChannel, read_shm_frame
 from vmt.core.supervisor import WorkerSupervisor
 from vmt.core.workspace import SessionHandle, WorkspaceManager
 from vmt.pipeline.mask_edit import (
+    BatchMaskEdit,
     DirtyRoi,
     EditTarget,
+    MaskPatchEdit,
     MaskUndoStack,
     PromptEdit,
     apply_patch,
@@ -95,8 +99,29 @@ from vmt.pipeline.matting import (
     prepare_seed_alpha_crop,
 )
 from vmt.pipeline.presets import select_export_frame_rate
+from vmt.pipeline.project import (
+    PROJECT_EXT,
+    ProjectLockedKey,
+    ProjectMediaRef,
+    ProjectPrompt,
+    ProjectSettings,
+    VmtProject,
+    autosave_path,
+    clear_autosave,
+    decode_mask_b64,
+    encode_mask_b64,
+    find_autosave,
+    load_project,
+    relink_project_media,
+    save_project,
+)
 from vmt.pipeline.proxy import compute_proxy_dimensions
-from vmt.pipeline.segments import plan_segments
+from vmt.pipeline.segments import (
+    SegmentPlan,
+    compute_correction_span,
+    find_mask_gaps,
+    plan_segments,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -172,6 +197,8 @@ class MainWindow(QMainWindow):
     _matte_failed_sig = Signal(int, str, str)
     _status_msg_sig = Signal(str)
     _prompt_failed_sig = Signal(str)
+    _project_loaded_sig = Signal(object, str)
+    _project_load_failed_sig = Signal(str, str)
 
     def __init__(
         self,
@@ -219,8 +246,11 @@ class MainWindow(QMainWindow):
         self._frame_prompts: dict[
             int, tuple[list[tuple[float, float, int]], tuple[float, float, float, float] | None]
         ] = {}
+        self._frame_seed_masks: dict[int, NDArray[np.uint8]] = {}
         self._strip_states: dict[int, str] = {}
         self._loaded_tracker_seg: tuple[int, int] | None = None
+        self._last_track_preview_t: float = 0.0
+        self._cached_media_ref: ProjectMediaRef | None = None
         self._track_done_event = threading.Event()
         self._track_error_msg: str | None = None
         self._tracker_load_lock = threading.Lock()
@@ -232,6 +262,7 @@ class MainWindow(QMainWindow):
         self._error_dialog_open = False
         self._track_run_seq: int = 0
         self._active_track_run_id: int | None = None
+        self._active_track_write_bounds: tuple[int, int] | None = None
         self._cancelling_track: bool = False
         self._matte_done_event = threading.Event()
         self._matte_error_msg: str | None = None
@@ -246,6 +277,14 @@ class MainWindow(QMainWindow):
         self._pre_stroke_key_flag: str | None = None
         self._pre_stroke_strip_state: str | None = None
         self._pre_stroke_had_alpha: bool = False
+        self._scene_cuts: list[int] = []
+        self._project_path: Path | None = None
+        self._project_dirty: bool = False
+        self._pending_project: VmtProject | None = None
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setInterval(60_000)
+        self._autosave_timer.timeout.connect(self._on_autosave_timer)
+        self._autosave_timer.start()
 
         self.media_bridge = MediaBridge(self.supervisor, parent=self)
         self.playback = PlaybackController(parent=self)
@@ -289,11 +328,16 @@ class MainWindow(QMainWindow):
             run_id = self._active_track_run_id
             if run_id is None or self._cancelling_track:
                 return
-            mask_u8 = np.frombuffer(raw, dtype=np.uint8).reshape((desc.h, desc.w)).copy()
             fidx = int(msg.payload["frame"])
+            bounds = self._active_track_write_bounds
+            if bounds is not None and not (bounds[0] <= fidx <= bounds[1]):
+                return
+            mask_u8 = np.frombuffer(raw, dtype=np.uint8).reshape((desc.h, desc.w)).copy()
             area_px = int(msg.payload.get("area_px", 0))
-            if self._mask_store is not None:
-                self._mask_store.put_mask(fidx, mask_u8, key_flag="ai")
+            if self._mask_store is not None and self._mask_store.put_mask(
+                fidx, mask_u8, key_flag="ai"
+            ):
+                self._mask_store.delete_alpha(fidx)
             self._track_mask_sig.emit(run_id, fidx, mask_u8, area_px)
         elif msg.name == "progress":
             run_id = self._active_track_run_id
@@ -324,6 +368,22 @@ class MainWindow(QMainWindow):
         self.open_action.triggered.connect(self._on_open_dialog)
         file_menu.addAction(self.open_action)
 
+        self.open_project_action = QAction("Open &Project...", self)
+        self.open_project_action.triggered.connect(self._on_open_project_dialog)
+        file_menu.addAction(self.open_project_action)
+
+        self.save_project_action = QAction("&Save Project", self)
+        self.save_project_action.setShortcut(QKeySequence("Ctrl+S"))
+        self.save_project_action.setEnabled(False)
+        self.save_project_action.triggered.connect(self._on_save_project)
+        file_menu.addAction(self.save_project_action)
+
+        self.save_project_as_action = QAction("Save Project &As...", self)
+        self.save_project_as_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
+        self.save_project_as_action.setEnabled(False)
+        self.save_project_as_action.triggered.connect(self._on_save_project_as)
+        file_menu.addAction(self.save_project_as_action)
+
         self.close_clip_action = QAction("&Close Clip", self)
         self.close_clip_action.setShortcut(QKeySequence("Ctrl+W"))
         self.close_clip_action.setEnabled(False)
@@ -352,6 +412,26 @@ class MainWindow(QMainWindow):
         self.redo_action.triggered.connect(self.redo_edit)
         edit_menu.addAction(self.redo_action)
 
+        self.mask_menu = mb.addMenu("&Mask")
+        self.clear_mask_action = QAction("&Clear Frame Mask", self)
+        self.clear_mask_action.triggered.connect(lambda: self.clear_frame_mask())
+        self.mask_menu.addAction(self.clear_mask_action)
+
+        self.copy_prev_mask_action = QAction("Copy Mask from &Previous Frame", self)
+        self.copy_prev_mask_action.triggered.connect(lambda: self.copy_mask_from_neighbor(-1))
+        self.mask_menu.addAction(self.copy_prev_mask_action)
+
+        self.mask_menu.addSeparator()
+        self.clear_range_masks_action = QAction("Clear Masks in &Range", self)
+        self.clear_range_masks_action.triggered.connect(
+            lambda: self.clear_masks_in_range(confirm_full=True)
+        )
+        self.mask_menu.addAction(self.clear_range_masks_action)
+
+        self.fill_gaps_action = QAction("&Fill Mask Gaps in Range", self)
+        self.fill_gaps_action.triggered.connect(self.fill_mask_gaps_in_range)
+        self.mask_menu.addAction(self.fill_gaps_action)
+
         view_menu = mb.addMenu("&View")
         self.zoom_fit_action = QAction("Zoom &Fit", self)
         self.zoom_fit_action.triggered.connect(lambda: self.viewer_panel.fit_to_view())
@@ -376,7 +456,10 @@ class MainWindow(QMainWindow):
         self.display_mode_action.triggered.connect(lambda: self.viewer_panel.cycle_display_mode())
         view_menu.addAction(self.display_mode_action)
 
-        mb.addMenu("&Help")
+        help_menu = mb.addMenu("&Help")
+        self.shortcuts_action = QAction("&Keyboard Shortcuts...", self)
+        self.shortcuts_action.triggered.connect(self.show_shortcuts_dialog)
+        help_menu.addAction(self.shortcuts_action)
 
         # GPU readiness corner widget (docs/07 §1)
         gpu = self.hardware.selected_gpu
@@ -442,6 +525,7 @@ class MainWindow(QMainWindow):
         self.timeline_bar.in_clicked.connect(self.set_in_point)
         self.timeline_bar.out_clicked.connect(self.set_out_point)
         self.timeline_bar.clear_range_clicked.connect(self.clear_in_out_range)
+        self.timeline_bar.mask_context_menu_requested.connect(self._on_timeline_context_menu)
 
         self.playback.frame_requested.connect(self._on_playback_frame_requested)
         self.playback.playing_changed.connect(self.timeline_bar.set_playing)
@@ -456,9 +540,9 @@ class MainWindow(QMainWindow):
         self.tools_panel.brush_hardness_changed.connect(self.viewer_panel.set_brush_hardness)
         self.tools_panel.undo_prompt_clicked.connect(self.undo_prompt)
         self.tools_panel.clear_prompts_clicked.connect(self.clear_frame_prompts)
+        self.tools_panel.track_backward_clicked.connect(lambda: self.start_tracking("backward"))
+        self.tools_panel.track_clicked.connect(lambda: self.start_tracking("smart"))
         self.tools_panel.track_forward_clicked.connect(lambda: self.start_tracking("forward"))
-        self.tools_panel.track_range_clicked.connect(lambda: self.start_tracking("range"))
-        self.tools_panel.track_full_clicked.connect(lambda: self.start_tracking("full"))
         self.tools_panel.cancel_track_clicked.connect(self.cancel_active_job)
         self.tools_panel.refine_matte_clicked.connect(lambda: self.start_matting())
         self.tools_panel.cancel_matte_clicked.connect(self.cancel_active_job)
@@ -481,12 +565,19 @@ class MainWindow(QMainWindow):
         self._matte_failed_sig.connect(self._on_matte_failed_ui)
         self._status_msg_sig.connect(self._on_status_msg_ui)
         self._prompt_failed_sig.connect(self._on_prompt_failed_ui)
+        self._project_loaded_sig.connect(self._on_project_loaded_ui)
+        self._project_load_failed_sig.connect(self._on_project_load_failed_ui)
 
     def _wire_shortcuts(self) -> None:
         bindings: list[tuple[str, Any]] = [
             ("Space", self.playback.toggle_play),
+            ("K", self.playback.toggle_play),
             ("Left", lambda: self.playback.step(-1)),
             ("Right", lambda: self.playback.step(1)),
+            ("J", lambda: self.playback.step(-1)),
+            ("L", lambda: self.playback.step(1)),
+            (",", lambda: self.playback.step(-1)),
+            (".", lambda: self.playback.step(1)),
             ("Shift+Left", lambda: self.playback.step(-10)),
             ("Shift+Right", lambda: self.playback.step(10)),
             ("Home", self.playback.go_home),
@@ -508,7 +599,10 @@ class MainWindow(QMainWindow):
                 "Shift+]",
                 lambda: self.tools_panel.set_brush_hardness(self.tools_panel.brush_hardness() + 10),
             ),
-            ("T", lambda: self.start_tracking("forward")),
+            ("T", lambda: self.start_tracking("smart")),
+            ("Shift+T", lambda: self.start_tracking("backward")),
+            ("?", self.show_shortcuts_dialog),
+            ("F1", self.show_shortcuts_dialog),
             ("Escape", self.cancel_active_job),
         ]
         self._shortcuts: list[QShortcut] = []
@@ -526,7 +620,63 @@ class MainWindow(QMainWindow):
             "Video Files (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.mts *.m2ts);;All Files (*)",
         )
         if selected:
-            self.open_video(Path(selected))
+            p = Path(selected)
+            if p.name.endswith(PROJECT_EXT):
+                self.load_project_file_async(p)
+            else:
+                self.open_video(p)
+
+    def _on_open_project_dialog(self) -> None:
+        selected, _ = QFileDialog.getOpenFileName(
+            self,
+            f"Open {APP_NAME} Project",
+            "",
+            f"{APP_NAME} Project (*{PROJECT_EXT});;All Files (*)",
+        )
+        if selected:
+            self.load_project_file_async(Path(selected))
+
+    def _on_timeline_context_menu(self, global_pos_obj: object) -> None:
+        if self.current_source_info is None:
+            return
+        pos: QPoint = global_pos_obj  # type: ignore[assignment]
+        menu = QMenu(self)
+        menu.addAction(self.clear_mask_action)
+        menu.addAction(self.copy_prev_mask_action)
+        menu.addSeparator()
+        menu.addAction(self.clear_range_masks_action)
+        menu.addAction(self.fill_gaps_action)
+        menu.exec(pos)
+
+    def _on_save_project(self) -> None:
+        if self.current_source_info is None:
+            return
+        if self._project_path is not None:
+            self.save_project_file(self._project_path)
+        else:
+            self._on_save_project_as()
+
+    def _on_save_project_as(self) -> None:
+        if self.current_source_info is None:
+            return
+        src = Path(str(self.current_source_info.get("path", "project")))
+        default_p = str(src.with_suffix(PROJECT_EXT))
+        selected, _ = QFileDialog.getSaveFileName(
+            self,
+            f"Save {APP_NAME} Project",
+            default_p,
+            f"{APP_NAME} Project (*{PROJECT_EXT})",
+        )
+        if selected:
+            p = Path(selected)
+            if not p.name.endswith(PROJECT_EXT):
+                p = p.with_name(p.name + PROJECT_EXT)
+            self.save_project_file(p)
+
+    def show_shortcuts_dialog(self) -> None:
+        """Open the keyboard shortcuts cheat sheet (M4-07)."""
+        dlg = ShortcutsDialog(self)
+        dlg.exec()
 
     def open_video(self, path: Path) -> None:
         """Open ``path`` in an ephemeral session via the non-blocking ``media`` worker."""
@@ -561,12 +711,17 @@ class MainWindow(QMainWindow):
         self.inspector_panel.set_source_info(info)
         self.close_clip_action.setEnabled(True)
         self.export_action.setEnabled(True)
+        self.save_project_action.setEnabled(True)
+        self.save_project_as_action.setEnabled(True)
         self.jobs_label.setText("JOBS: idle")
 
         self._frame_prompts.clear()
+        self._frame_seed_masks.clear()
         self._strip_states.clear()
+        self._scene_cuts.clear()
         self._undo_stack.clear()
         self._loaded_tracker_seg = None
+        self._cached_media_ref = None
         if self._active_session is not None and frame_count > 0:
             dw = int(info.get("display_w", 1280))
             dh = int(info.get("display_h", 720))
@@ -576,8 +731,12 @@ class MainWindow(QMainWindow):
             self._mask_store = None
         self.tools_panel.set_clip_loaded(frame_count > 0)
         self.tools_panel.set_matting_budget_mp(self.config.matting_budget_mp)
-        self._undo_stack.clear()
         self._on_tool_selected("point")
+
+        if self._pending_project is not None:
+            proj = self._pending_project
+            self._pending_project = None
+            self._apply_project_data(proj)
 
         if frame_count > 0:
             self.media_bridge.request_frame(0)
@@ -671,15 +830,24 @@ class MainWindow(QMainWindow):
         self.current_source_info = None
         self._mask_store = None
         self._frame_prompts.clear()
+        self._frame_seed_masks.clear()
         self._strip_states.clear()
+        self._scene_cuts.clear()
         self._undo_stack.clear()
         self._loaded_tracker_seg = None
+        self._active_track_write_bounds = None
+        self._cached_media_ref = None
+        self._project_path = None
+        self._project_dirty = False
+        clear_autosave(self.workspace.data_root)
         with self._prompt_lock:
             self._pending_prompt_frame = None
         self.in_frame = None
         self.out_frame = None
         self.close_clip_action.setEnabled(False)
         self.export_action.setEnabled(False)
+        self.save_project_action.setEnabled(False)
+        self.save_project_as_action.setEnabled(False)
         self.tools_panel.set_clip_loaded(False)
         self.tools_panel.set_tracking_active(False)
         self.tools_panel.set_matting_active(False)
@@ -698,6 +866,10 @@ class MainWindow(QMainWindow):
             return
         idx = self.playback.current_frame
         pts, box = self._frame_prompts.get(idx, ([], None))
+        if not pts and box is None and idx not in self._frame_seed_masks:
+            existing = self._mask_store.get_mask(idx)
+            if existing is not None and int(np.count_nonzero(existing)) > 0:
+                self._frame_seed_masks[idx] = existing.copy()
         new_pts = [*pts, (px, py, label)]
         self._undo_stack.push(
             PromptEdit(
@@ -723,6 +895,10 @@ class MainWindow(QMainWindow):
             return
         idx = self.playback.current_frame
         pts, box = self._frame_prompts.get(idx, ([], None))
+        if not pts and box is None and idx not in self._frame_seed_masks:
+            existing = self._mask_store.get_mask(idx)
+            if existing is not None and int(np.count_nonzero(existing)) > 0:
+                self._frame_seed_masks[idx] = existing.copy()
         new_pts = [*pts, *[(x, y, label) for x, y in sampled]]
         self._undo_stack.push(
             PromptEdit(
@@ -779,6 +955,7 @@ class MainWindow(QMainWindow):
             self._pre_stroke_had_alpha = False
         self._pre_stroke_key_flag = self._mask_store.get_key_flag(idx)
         self._pre_stroke_strip_state = self._strip_states.get(idx)
+        self.viewer_panel.set_mask(self._pre_stroke_mask.copy())
 
     def _on_brush_stroke_finished(self, edited_obj: object, roi_obj: object) -> None:
         if self._mask_store is None or self._pre_stroke_mask is None:
@@ -836,29 +1013,38 @@ class MainWindow(QMainWindow):
             self._frame_prompts.pop(idx, None)
             self._prompt_reset_frames.add(idx)
             self.viewer_panel.set_prompts([], None, frame_index=idx)
-            self.viewer_panel.set_mask(None)
-            if self._mask_store is not None:
-                h, w = self._mask_store.height, self._mask_store.width
-                self._mask_store.put_mask(
-                    idx, np.zeros((h, w), dtype=np.uint8), key_flag="ai", force=True
-                )
-            self._strip_states.pop(idx, None)
+            seed = self._frame_seed_masks.pop(idx, None)
+            if seed is not None and self._mask_store is not None:
+                self._mask_store.put_mask(idx, seed, key_flag="ai", force=True)
+                self._strip_states[idx] = "ai"
+                self.viewer_panel.set_mask(seed)
+            else:
+                self.viewer_panel.set_mask(None)
+                if self._mask_store is not None:
+                    self._mask_store.delete_mask(idx)
+                self._strip_states.pop(idx, None)
             self.timeline_bar.strip.set_frame_states(self._strip_states)
 
-    def undo_edit(self) -> bool:
-        """Revert the most recent mask brush/eraser or prompt edit (M4-04, T-U03)."""
-        rec = self._undo_stack.undo()
-        if rec is None:
-            return False
-        if isinstance(rec, PromptEdit):
-            if self.playback.current_frame != rec.frame_idx:
-                self.playback.set_current_frame(rec.frame_idx, emit=True)
-            self._apply_prompt_state(rec.frame_idx, list(rec.before_points), rec.before_box)
-            return True
-
+    def _apply_patch_record(
+        self,
+        rec: MaskPatchEdit,
+        *,
+        reverse: bool,
+    ) -> tuple[bool, NDArray[np.uint8] | None]:
+        """Apply a single patch edit; returns ``(applied, viewer_mask_or_None)``."""
         if self._mask_store is None:
-            return False
+            return False, None
         idx = rec.frame_idx
+        target_flag_raw = rec.prev_key_flag if reverse else rec.new_key_flag
+        target_state = rec.prev_strip_state if reverse else rec.new_strip_state
+
+        if target_flag_raw is None:
+            self._mask_store.delete_mask(idx)
+            self._strip_states.pop(idx, None)
+            return True, None
+
+        patch_bytes = rec.before_zlib if reverse else rec.after_zlib
+        kflag: KeyFlag = "locked" if target_flag_raw == "locked" else "ai"
         if rec.target == "alpha":
             cur = self._mask_store.get_alpha(idx)
             base = (
@@ -866,9 +1052,8 @@ class MainWindow(QMainWindow):
                 if cur is not None
                 else np.zeros((self._mask_store.height, self._mask_store.width), dtype=np.uint8)
             )
-            restored = apply_patch(base, rec.roi, rec.before_zlib)
+            restored = apply_patch(base, rec.roi, patch_bytes)
             self._mask_store.put_alpha(idx, restored)
-            kflag: KeyFlag = "locked" if rec.prev_key_flag == "locked" else "ai"
             bin_u8 = np.ascontiguousarray((restored > 127).astype(np.uint8) * np.uint8(255))
             self._mask_store.put_mask(idx, bin_u8, key_flag=kflag, force=True)
         else:
@@ -878,22 +1063,93 @@ class MainWindow(QMainWindow):
                 if cur is not None
                 else np.zeros((self._mask_store.height, self._mask_store.width), dtype=np.uint8)
             )
-            restored = apply_patch(base, rec.roi, rec.before_zlib)
-            kflag = "locked" if rec.prev_key_flag == "locked" else "ai"
+            restored = apply_patch(base, rec.roi, patch_bytes)
             self._mask_store.put_mask(idx, restored, key_flag=kflag, force=True)
             self._mask_store.delete_alpha(idx)
 
-        if rec.prev_strip_state is None:
+        if target_state is None:
             self._strip_states.pop(idx, None)
         else:
-            self._strip_states[idx] = rec.prev_strip_state
+            self._strip_states[idx] = target_state
+        return True, restored
+
+    def _apply_batch_edit(self, rec: BatchMaskEdit, *, reverse: bool) -> None:
+        if self._mask_store is None:
+            return
+        items = tuple(reversed(rec.edits)) if reverse else rec.edits
+        cur_f = self.playback.current_frame
+        cur_touched = False
+        cur_viewer_mask: NDArray[np.uint8] | None = None
+        to_delete: list[int] = []
+        to_put: dict[int, tuple[NDArray[np.uint8], KeyFlag]] = {}
+        h, w = self._mask_store.height, self._mask_store.width
+
+        for item in items:
+            idx = item.frame_idx
+            target_flag_raw = item.prev_key_flag if reverse else item.new_key_flag
+            target_state = item.prev_strip_state if reverse else item.new_strip_state
+            if target_flag_raw is None:
+                to_delete.append(idx)
+                self._strip_states.pop(idx, None)
+                if idx == cur_f:
+                    cur_touched = True
+                    cur_viewer_mask = None
+                continue
+            if item.target == "alpha":
+                ok, res = self._apply_patch_record(item, reverse=reverse)
+                if ok and idx == cur_f:
+                    cur_touched = True
+                    cur_viewer_mask = res
+                continue
+            patch_bytes = item.before_zlib if reverse else item.after_zlib
+            base = np.zeros((h, w), dtype=np.uint8)
+            restored = apply_patch(base, item.roi, patch_bytes)
+            kflag: KeyFlag = "locked" if target_flag_raw == "locked" else "ai"
+            to_put[idx] = (restored, kflag)
+            if target_state is None:
+                self._strip_states.pop(idx, None)
+            else:
+                self._strip_states[idx] = target_state
+            if idx == cur_f:
+                cur_touched = True
+                cur_viewer_mask = restored
+
+        if to_delete:
+            self._mask_store.delete_frames_batch(to_delete)
+        if to_put:
+            self._mask_store.put_masks_batch(to_put, force=True, delete_alpha=True)
         self.timeline_bar.strip.set_frame_states(self._strip_states)
-        if self.playback.current_frame == idx:
+        if cur_touched:
+            self.viewer_panel.set_mask(cur_viewer_mask)
+
+    def undo_edit(self) -> bool:
+        """Revert the most recent mask brush/eraser, range, or prompt edit (M4-04, T-U03)."""
+        rec = self._undo_stack.undo()
+        if rec is None:
+            return False
+        if isinstance(rec, PromptEdit):
+            if self.playback.current_frame != rec.frame_idx:
+                self.playback.set_current_frame(rec.frame_idx, emit=True)
+            self._apply_prompt_state(rec.frame_idx, list(rec.before_points), rec.before_box)
+            self._project_dirty = True
+            return True
+
+        if isinstance(rec, BatchMaskEdit):
+            self._apply_batch_edit(rec, reverse=True)
+            self._project_dirty = True
+            return True
+
+        ok, restored = self._apply_patch_record(rec, reverse=True)
+        if not ok:
+            return False
+        self.timeline_bar.strip.set_frame_states(self._strip_states)
+        if self.playback.current_frame == rec.frame_idx:
             self.viewer_panel.set_mask(restored)
+        self._project_dirty = True
         return True
 
     def redo_edit(self) -> bool:
-        """Re-apply the most recently undone mask or prompt edit (M4-04, T-U03)."""
+        """Re-apply the most recently undone mask, range, or prompt edit (M4-04, T-U03)."""
         rec = self._undo_stack.redo()
         if rec is None:
             return False
@@ -901,38 +1157,199 @@ class MainWindow(QMainWindow):
             if self.playback.current_frame != rec.frame_idx:
                 self.playback.set_current_frame(rec.frame_idx, emit=True)
             self._apply_prompt_state(rec.frame_idx, list(rec.after_points), rec.after_box)
+            self._project_dirty = True
             return True
 
+        if isinstance(rec, BatchMaskEdit):
+            self._apply_batch_edit(rec, reverse=False)
+            self._project_dirty = True
+            return True
+
+        ok, restored = self._apply_patch_record(rec, reverse=False)
+        if not ok:
+            return False
+        self.timeline_bar.strip.set_frame_states(self._strip_states)
+        if self.playback.current_frame == rec.frame_idx:
+            self.viewer_panel.set_mask(restored)
+        self._project_dirty = True
+        return True
+
+    def _active_range_bounds(self) -> tuple[int, int]:
+        total = (
+            int(self.current_source_info.get("frame_count", 0)) if self.current_source_info else 0
+        )
+        if total <= 0:
+            return 0, -1
+        lo = 0 if self.in_frame is None else max(0, min(self.in_frame, total - 1))
+        hi = total - 1 if self.out_frame is None else max(0, min(self.out_frame, total - 1))
+        return (lo, hi) if lo <= hi else (hi, lo)
+
+    def clear_frame_mask(self, frame_idx: int | None = None) -> bool:
+        """Delete binary mask, soft alpha, key flag, and prompts on ``frame_idx`` (M4-05)."""
         if self._mask_store is None:
             return False
-        idx = rec.frame_idx
-        if rec.target == "alpha":
-            cur = self._mask_store.get_alpha(idx)
-            base = (
-                cur
-                if cur is not None
-                else np.zeros((self._mask_store.height, self._mask_store.width), dtype=np.uint8)
-            )
-            restored = apply_patch(base, rec.roi, rec.after_zlib)
-            self._mask_store.put_alpha(idx, restored)
-            bin_u8 = np.ascontiguousarray((restored > 127).astype(np.uint8) * np.uint8(255))
-            self._mask_store.put_mask(idx, bin_u8, key_flag="locked", force=True)
-        else:
-            cur = self._mask_store.get_mask(idx)
-            base = (
-                cur
-                if cur is not None
-                else np.zeros((self._mask_store.height, self._mask_store.width), dtype=np.uint8)
-            )
-            restored = apply_patch(base, rec.roi, rec.after_zlib)
-            self._mask_store.put_mask(idx, restored, key_flag="locked", force=True)
-            self._mask_store.delete_alpha(idx)
-
-        self._strip_states[idx] = rec.new_strip_state
+        idx = self.playback.current_frame if frame_idx is None else frame_idx
+        h, w = self._mask_store.height, self._mask_store.width
+        before = self._mask_store.get_mask(idx)
+        prev_flag = self._mask_store.get_key_flag(idx)
+        prev_strip = self._strip_states.get(idx)
+        before_u8 = before if before is not None else np.zeros((h, w), dtype=np.uint8)
+        after_u8 = np.zeros((h, w), dtype=np.uint8)
+        patch = make_mask_patch_edit(
+            idx,
+            "mask",
+            before_u8,
+            after_u8,
+            (0, 0, w, h),
+            prev_key_flag=prev_flag,
+            prev_strip_state=prev_strip,
+            new_key_flag=None,
+            new_strip_state=None,
+        )
+        self._undo_stack.push(patch)
+        self._mask_store.delete_mask(idx)
+        self._frame_prompts.pop(idx, None)
+        self._frame_seed_masks.pop(idx, None)
+        self._strip_states.pop(idx, None)
         self.timeline_bar.strip.set_frame_states(self._strip_states)
         if self.playback.current_frame == idx:
-            self.viewer_panel.set_mask(restored)
+            self.viewer_panel.set_prompts([], None, frame_index=idx)
+            self.viewer_panel.set_mask(None)
+        self._project_dirty = True
         return True
+
+    def copy_mask_from_neighbor(self, delta: int = -1) -> bool:
+        """Copy mask from ``current_frame + delta`` to current frame, undoable (M4-05)."""
+        if self._mask_store is None or self.current_source_info is None:
+            return False
+        total = int(self.current_source_info.get("frame_count", 0))
+        cur = self.playback.current_frame
+        src_idx = cur + delta
+        if src_idx < 0 or src_idx >= total:
+            return False
+        src_mask = self._mask_store.get_mask(src_idx)
+        if src_mask is None:
+            return False
+        h, w = self._mask_store.height, self._mask_store.width
+        before = self._mask_store.get_mask(cur)
+        before_u8 = before if before is not None else np.zeros((h, w), dtype=np.uint8)
+        after_u8 = src_mask.copy()
+        patch = make_mask_patch_edit(
+            cur,
+            "mask",
+            before_u8,
+            after_u8,
+            (0, 0, w, h),
+            prev_key_flag=self._mask_store.get_key_flag(cur),
+            prev_strip_state=self._strip_states.get(cur),
+        )
+        self._undo_stack.push(patch)
+        self._mask_store.put_mask(cur, after_u8, key_flag="locked", force=True)
+        self._mask_store.delete_alpha(cur)
+        self._strip_states[cur] = "locked"
+        self.timeline_bar.strip.set_frame_states(self._strip_states)
+        self.viewer_panel.set_mask(after_u8)
+        self._project_dirty = True
+        return True
+
+    def clear_masks_in_range(self, *, confirm_full: bool = False) -> int:
+        """Delete masks, alpha, and key flags in the active In/Out range in one batch (M4-05)."""
+        if self._mask_store is None:
+            return 0
+        if (
+            self.in_frame is None
+            and self.out_frame is None
+            and confirm_full
+            and self._show_error_dialogs
+        ):
+            ans = QMessageBox.question(
+                self,
+                "Clear All Masks?",
+                "No In/Out range is set. Clear all masks across the entire clip?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return 0
+        lo, hi = self._active_range_bounds()
+        if hi < lo:
+            return 0
+        h, w = self._mask_store.height, self._mask_store.width
+        after_u8 = np.zeros((h, w), dtype=np.uint8)
+        existing_map = self._mask_store.get_masks_in_range(lo, hi)
+        edits: list[MaskPatchEdit] = []
+        to_delete: list[int] = []
+        for idx in range(lo, hi + 1):
+            before = existing_map.get(idx)
+            prev_flag = self._mask_store.get_key_flag(idx)
+            has_a = self._mask_store.has_alpha(idx)
+            if before is None and prev_flag is None and not has_a:
+                continue
+            before_u8 = before if before is not None else np.zeros((h, w), dtype=np.uint8)
+            edits.append(
+                make_mask_patch_edit(
+                    idx,
+                    "mask",
+                    before_u8,
+                    after_u8,
+                    (0, 0, w, h),
+                    prev_key_flag=prev_flag,
+                    prev_strip_state=self._strip_states.get(idx),
+                    new_key_flag=None,
+                    new_strip_state=None,
+                )
+            )
+            to_delete.append(idx)
+            self._frame_prompts.pop(idx, None)
+            self._frame_seed_masks.pop(idx, None)
+            self._strip_states.pop(idx, None)
+        if not edits:
+            return 0
+        self._mask_store.delete_frames_batch(to_delete)
+        self._undo_stack.push(BatchMaskEdit(tuple(edits)))
+        self.timeline_bar.strip.set_frame_states(self._strip_states)
+        cur = self.playback.current_frame
+        if lo <= cur <= hi:
+            self.viewer_panel.set_prompts([], None, frame_index=cur)
+            self.viewer_panel.set_mask(None)
+        self._project_dirty = True
+        return len(edits)
+
+    def fill_mask_gaps_in_range(self) -> int:
+        """AI-track empty contiguous mask gaps inside the active In/Out range (M4-05)."""
+        if self._mask_store is None or self.current_source_info is None:
+            return 0
+        if not self.hardware.ai_ready:
+            self._show_error(
+                "AI Unavailable",
+                self.ai_disabled_reason or "GPU unavailable for AI gap tracking.",
+            )
+            return 0
+        lo, hi = self._active_range_bounds()
+        if hi < lo:
+            return 0
+        total_frames = int(self.current_source_info["frame_count"])
+        scan_lo = max(0, lo - 1)
+        scan_hi = min(total_frames - 1, hi + 1)
+        existing_map = self._mask_store.get_masks_in_range(scan_lo, scan_hi)
+        non_empty = [f for f, m in existing_map.items() if int(np.count_nonzero(m)) > 0]
+        gaps = find_mask_gaps(lo, hi, non_empty, total_frames=total_frames)
+        if not gaps:
+            self.jobs_label.setText("JOBS: No fillable mask gaps in range")
+            return 0
+
+        steps: list[tuple[SegmentPlan, int, tuple[int, int]]] = []
+        total_gap_frames = 0
+        for gap in gaps:
+            total_gap_frames += gap.count
+            p_lo = min(gap.seed_frame, gap.gap_start)
+            p_hi = max(gap.seed_frame, gap.gap_end)
+            segs = plan_segments(p_lo, p_hi, anchor_frame=gap.seed_frame, max_segment_frames=300)
+            for seg in segs:
+                steps.append((seg, gap.seed_frame, (gap.gap_start, gap.gap_end)))
+
+        self._launch_tracking_job("Fill Mask Gaps", steps, total_gap_frames)
+        return total_gap_frames
 
     def undo_prompt(self) -> None:
         if self.undo_edit():
@@ -954,14 +1371,12 @@ class MainWindow(QMainWindow):
     def clear_frame_prompts(self) -> None:
         idx = self.playback.current_frame
         self._frame_prompts.pop(idx, None)
+        self._frame_seed_masks.pop(idx, None)
         self._prompt_reset_frames.add(idx)
         self.viewer_panel.set_prompts([], None, frame_index=idx)
         self.viewer_panel.set_mask(None)
         if self._mask_store is not None:
-            h, w = self._mask_store.height, self._mask_store.width
-            self._mask_store.put_mask(
-                idx, np.zeros((h, w), dtype=np.uint8), key_flag="ai", force=True
-            )
+            self._mask_store.delete_mask(idx)
         self._strip_states.pop(idx, None)
         self.timeline_bar.strip.set_frame_states(self._strip_states)
 
@@ -1082,9 +1497,26 @@ class MainWindow(QMainWindow):
                                 if box is not None:
                                     payload["box"] = [box[0], box[1], box[2], box[3]]
 
-                                res = self.supervisor.send_command(
-                                    "tracker", "track.prompt", payload
-                                ).result(timeout=30.0)
+                                seed_arr = self._frame_seed_masks.get(target_frame)
+                                if seed_arr is not None:
+                                    with ShmSenderChannel(
+                                        session.session_id, "prompt_seed"
+                                    ) as seed_chan:
+                                        s_desc = seed_chan.send_frame(
+                                            seed_arr.tobytes(),
+                                            w=seed_arr.shape[1],
+                                            h=seed_arr.shape[0],
+                                            fmt="gray8",
+                                        )
+                                        payload["seed_mask"] = s_desc.to_dict()
+                                        res = self.supervisor.send_command(
+                                            "tracker", "track.prompt", payload
+                                        ).result(timeout=30.0)
+                                        seed_chan.ack(s_desc.shm)
+                                else:
+                                    res = self.supervisor.send_command(
+                                        "tracker", "track.prompt", payload
+                                    ).result(timeout=30.0)
                                 desc = FrameDescriptor.from_dict(res.payload["mask"])
                                 raw = read_shm_frame(desc)
                                 self.supervisor.send_command(
@@ -1122,8 +1554,11 @@ class MainWindow(QMainWindow):
 
         threading.Thread(target=_worker_prompt, name="vmt-prompt", daemon=True).start()
 
-    def start_tracking(self, mode: Literal["forward", "range", "full"] = "forward") -> str:
-        """Run segmented EdgeTAM propagation on ``JobManager`` (M3-11, FR-T02, FR-T03)."""
+    def start_tracking(
+        self,
+        mode: Literal["smart", "forward", "backward", "range", "full", "span"] = "smart",
+    ) -> str:
+        """Run segmented EdgeTAM propagation on ``JobManager`` (M3-11, M4-02, FR-T02, FR-T03)."""
         if not self.hardware.ai_ready:
             self._show_error("AI Unavailable", self.ai_disabled_reason or "GPU unavailable.")
             return ""
@@ -1135,55 +1570,136 @@ class MainWindow(QMainWindow):
             raise RuntimeError("No open clip session for tracking")
 
         info = dict(self.current_source_info)
-        session = self._active_session
         store = self._mask_store
         total_frames = int(info["frame_count"])
         cur = self.playback.current_frame
+        has_io_range = self.in_frame is not None or self.out_frame is not None
+        write_lo, write_hi = (
+            (0, total_frames - 1) if mode == "full" else self._active_range_bounds()
+        )
+        if write_hi < write_lo:
+            return ""
 
         if mode == "forward":
-            start_f, end_f, anchor_f = cur, total_frames - 1, cur
-        elif mode == "range":
-            lo = 0 if self.in_frame is None else max(0, min(self.in_frame, total_frames - 1))
-            hi = (
-                total_frames - 1
-                if self.out_frame is None
-                else max(0, min(self.out_frame, total_frames - 1))
-            )
-            if lo > hi:
-                lo, hi = hi, lo
-            start_f, end_f = lo, hi
-            anchor_f = max(lo, min(cur, hi))
+            target_lo = max(write_lo, cur) if write_lo <= cur <= write_hi else write_lo
+            target_hi = write_hi
+        elif mode == "backward":
+            target_lo = write_lo
+            target_hi = min(write_hi, cur) if write_lo <= cur <= write_hi else write_hi
         else:
-            start_f, end_f = 0, total_frames - 1
-            anchor_f = cur
+            target_lo, target_hi = write_lo, write_hi
 
         def _has_seed(fidx: int) -> bool:
+            if fidx < 0 or fidx >= total_frames:
+                return False
             pts_f, box_f = self._frame_prompts.get(fidx, ([], None))
             if pts_f or box_f is not None:
                 return True
-            if store.get_key_flag(fidx) == "locked":
-                m = store.get_mask(fidx)
-                return m is not None and int(np.count_nonzero(m)) > 0
-            return False
+            m = store.get_mask(fidx)
+            return m is not None and int(np.count_nonzero(m)) > 0
 
-        if not _has_seed(anchor_f):
-            candidates = [f for f in range(start_f, end_f + 1) if _has_seed(f)]
-            if not candidates:
-                self._show_error(
-                    "No Prompts",
-                    "Add at least one prompt point or box before tracking.",
-                )
-                return ""
-            anchor_f = min(candidates, key=lambda f: abs(f - cur))
+        anchor_f: int | None = None
+        if write_lo <= cur <= write_hi:
+            if _has_seed(cur):
+                anchor_f = cur
+            else:
+                candidates = [f for f in range(target_lo, target_hi + 1) if _has_seed(f)]
+                if candidates:
+                    anchor_f = min(candidates, key=lambda f: abs(f - cur))
+                else:
+                    adj = [b for b in (write_lo - 1, write_hi + 1) if _has_seed(b)]
+                    if mode == "forward" and (write_lo - 1) in adj:
+                        anchor_f = write_lo - 1
+                    elif mode == "backward" and (write_hi + 1) in adj:
+                        anchor_f = write_hi + 1
+                    elif adj:
+                        anchor_f = min(adj, key=lambda b: (abs(b - cur), b))
+                    else:
+                        self._show_error(
+                            "No Prompts",
+                            "Add at least one prompt point, box, or mask before tracking.",
+                        )
+                        return ""
+        else:
+            if (cur == write_lo - 1 or cur == write_hi + 1) and _has_seed(cur):
+                anchor_f = cur
+            else:
+                candidates = [f for f in range(target_lo, target_hi + 1) if _has_seed(f)]
+                if candidates:
+                    anchor_f = min(candidates, key=lambda f: abs(f - cur))
+                elif has_io_range:
+                    self._show_error(
+                        "Playhead Outside Range",
+                        f"Playhead (frame {cur}) is outside active Range "
+                        f"{write_lo}–{write_hi}. Move inside the range or click Clear Range.",
+                    )
+                    return ""
+                else:
+                    self._show_error(
+                        "No Prompts",
+                        "Add at least one prompt point, box, or mask before tracking.",
+                    )
+                    return ""
 
-        segments = plan_segments(start_f, end_f, anchor_frame=anchor_f, max_segment_frames=300)
+        assert anchor_f is not None
+        plan_lo = min(target_lo, anchor_f)
+        plan_hi = max(target_hi, anchor_f)
+
+        # M4-02: Bound span-limited re-propagation by other locked keyframes & scene cuts
+        if mode in ("smart", "span", "forward", "backward"):
+            locked_keys = [
+                f
+                for f, flag in store.list_states().items()
+                if flag == "locked" and write_lo <= f <= write_hi
+            ]
+            if anchor_f < write_lo:
+                span_dir = "forward"
+            elif anchor_f > write_hi:
+                span_dir = "backward"
+            elif mode == "forward":
+                span_dir = "forward"
+            elif mode == "backward":
+                span_dir = "backward"
+            else:
+                span_dir = "both"
+            plan_lo, plan_hi = compute_correction_span(
+                anchor_f,
+                plan_lo,
+                plan_hi,
+                locked_frames=locked_keys,
+                scene_cuts=self._scene_cuts,
+                direction=span_dir,
+            )
+
+        eff_lo = max(write_lo, plan_lo)
+        eff_hi = min(write_hi, plan_hi)
+        if eff_hi < eff_lo:
+            return ""
+
+        segments = plan_segments(plan_lo, plan_hi, anchor_frame=anchor_f, max_segment_frames=300)
+        steps = [(seg, anchor_f, (eff_lo, eff_hi)) for seg in segments]
+        return self._launch_tracking_job(f"Track {mode}", steps, eff_hi - eff_lo + 1)
+
+    def _launch_tracking_job(
+        self,
+        job_name: str,
+        steps: list[tuple[SegmentPlan, int, tuple[int, int]]],
+        total_display_frames: int,
+    ) -> str:
+        """Execute planned ``(SegmentPlan, anchor_frame, write_bounds)`` steps on ``JobManager``."""
+        if self._active_session is None or self._mask_store is None or not steps:
+            return ""
+        session = self._active_session
+        store = self._mask_store
+
         self._track_run_seq += 1
         run_id = self._track_run_seq
         self._active_track_run_id = run_id
         self._cancelling_track = False
+        self._last_track_preview_t = 0.0
 
         self.tools_panel.set_tracking_active(True)
-        self.export_progress_bar.setRange(0, max(1, end_f - start_f + 1))
+        self.export_progress_bar.setRange(0, max(1, total_display_frames))
         self.export_progress_bar.setValue(0)
         self.export_progress_bar.setVisible(True)
         self.cancel_job_btn.setText("Cancel")
@@ -1210,9 +1726,10 @@ class MainWindow(QMainWindow):
                 self._ensure_tracker_loaded(session)
                 ctx.check_cancelled()
                 with ShmSenderChannel(session.session_id, "track_ho") as ho_chan:
-                    for seg in segments:
+                    for step_idx, (seg, anchor_f, write_bounds) in enumerate(steps):
                         ctx.check_cancelled()
-                        seg_dir = session.session_dir / f"track_seg_{seg.segment_index}"
+                        self._active_track_write_bounds = write_bounds
+                        seg_dir = session.session_dir / f"track_seg_{step_idx}_{seg.segment_index}"
                         self.supervisor.send_command(
                             "media",
                             "media.proxy_segment",
@@ -1232,14 +1749,7 @@ class MainWindow(QMainWindow):
                             if seg.handoff_from_frame is not None
                             else anchor_f
                         )
-                        ho_mask = (
-                            store.get_mask(seed_frame)
-                            if (
-                                seg.handoff_from_frame is not None
-                                or store.get_key_flag(seed_frame) == "locked"
-                            )
-                            else None
-                        )
+                        ho_mask = store.get_mask(seed_frame)
                         if ho_mask is not None and int(np.count_nonzero(ho_mask)) > 0:
                             in_desc = ho_chan.send_frame(
                                 ho_mask.tobytes(), w=store.width, h=store.height, fmt="gray8"
@@ -1250,8 +1760,20 @@ class MainWindow(QMainWindow):
                                 {"frame": seed_frame, "mask": in_desc.to_dict()},
                             ).result(timeout=30.0)
                             ho_chan.ack(in_desc.shm)
+                        elif seg.handoff_from_frame is not None:
+                            logger.warning(
+                                "Stopping multi-segment track: empty handoff mask at frame %d",
+                                seed_frame,
+                            )
+                            break
                         else:
                             pts, box = self._frame_prompts.get(seed_frame, ([], None))
+                            if not pts and box is None:
+                                logger.warning(
+                                    "Skipping segment: no prompt or mask at seed frame %d",
+                                    seed_frame,
+                                )
+                                break
                             payload: dict[str, Any] = {"frame": seed_frame}
                             if pts:
                                 payload["points"] = [
@@ -1302,9 +1824,11 @@ class MainWindow(QMainWindow):
                         if was_cancelled or ctx.cancelled:
                             was_cancelled = True
                             break
+                self._active_track_write_bounds = None
                 self._track_done_sig.emit(run_id, total_tracked, was_cancelled)
             except CancelledError:
                 self._loaded_tracker_seg = None
+                self._active_track_write_bounds = None
                 if self.supervisor.is_running("tracker"):
                     with contextlib.suppress(Exception):
                         self.supervisor.send_command("tracker", "track.close_segment", {}).result(
@@ -1314,16 +1838,18 @@ class MainWindow(QMainWindow):
                 raise
             except VmtError as exc:
                 self._loaded_tracker_seg = None
+                self._active_track_write_bounds = None
                 self._track_failed_sig.emit(run_id, "Tracking Failed", format_error_for_user(exc))
                 raise
             except Exception as exc:
                 self._loaded_tracker_seg = None
+                self._active_track_write_bounds = None
                 err = exception_to_vmt_error(exc)
                 self._track_failed_sig.emit(run_id, "Tracking Failed", format_error_for_user(err))
                 raise
 
         job_id = self.jobs.submit(
-            f"Track {mode}",
+            job_name,
             _run_track,
             uses_gpu=True,
             on_force_cancel=_force_cancel,
@@ -1343,16 +1869,20 @@ class MainWindow(QMainWindow):
     ) -> None:
         if run_id != self._active_track_run_id or self._cancelling_track:
             return
-        mask_u8: NDArray[np.uint8] = mask_obj  # type: ignore[assignment]
         if area_px <= 0:
             self._strip_states[frame_idx] = "lost"
         elif self._mask_store is not None and self._mask_store.get_key_flag(frame_idx) == "locked":
             self._strip_states[frame_idx] = "locked"
         else:
             self._strip_states[frame_idx] = "ai"
-        self.timeline_bar.strip.set_frame_states(self._strip_states)
-        if self.playback.current_frame == frame_idx:
-            self.viewer_panel.set_mask(mask_u8)
+
+        now = time.perf_counter()
+        if now - self._last_track_preview_t >= 0.11:
+            self._last_track_preview_t = now
+            self.timeline_bar.strip.set_frame_states(self._strip_states)
+            self.playback.set_current_frame(frame_idx, emit=False)
+            self.timeline_bar.set_current_frame(frame_idx)
+            self.media_bridge.request_frame(frame_idx)
 
     def _on_track_progress_ui(self, run_id: int, done: int, total: int, eta_text: str) -> None:
         if run_id != self._active_track_run_id or self._cancelling_track:
@@ -1366,9 +1896,13 @@ class MainWindow(QMainWindow):
         if run_id != self._active_track_run_id:
             return
         self._active_track_run_id = None
+        self._active_track_write_bounds = None
         self._cancelling_track = False
         self.tools_panel.set_tracking_active(False)
         self._reset_export_bar()
+        self.timeline_bar.strip.set_frame_states(self._strip_states)
+        if self.current_source_info is not None:
+            self.media_bridge.request_frame(self.playback.current_frame)
         self.jobs_label.setText("JOBS: Track cancelled" if cancelled else "JOBS: Tracking done")
 
     def _on_track_failed_ui(self, run_id: int, title: str, message: str) -> None:
@@ -1376,6 +1910,7 @@ class MainWindow(QMainWindow):
             return
         was_cancelling = self._cancelling_track
         self._active_track_run_id = None
+        self._active_track_write_bounds = None
         self._cancelling_track = False
         self.tools_panel.set_tracking_active(False)
         self._reset_export_bar()
@@ -1970,12 +2505,205 @@ class MainWindow(QMainWindow):
                     return
         super().dragEnterEvent(event)
 
+    def build_project(self) -> VmtProject:
+        """Build a ``VmtProject`` snapshot from the active clip, prompts, and locked keys."""
+        if self.current_source_info is None:
+            raise RuntimeError("No open clip for project save")
+        src_path = Path(str(self.current_source_info["path"]))
+        if self._cached_media_ref is None or self._cached_media_ref.path != str(src_path):
+            self._cached_media_ref = ProjectMediaRef.from_file(src_path)
+        media_ref = self._cached_media_ref
+
+        prompts: list[ProjectPrompt] = []
+        for fidx, (pts, box) in sorted(self._frame_prompts.items()):
+            prompts.append(ProjectPrompt(frame=fidx, points=tuple(pts), box=box))
+
+        locked_keys: list[ProjectLockedKey] = []
+        if self._mask_store is not None:
+            for fidx, flag in sorted(self._mask_store.list_states().items()):
+                if flag != "locked":
+                    continue
+                mask_u8 = self._mask_store.get_mask(fidx)
+                if mask_u8 is None:
+                    continue
+                locked_keys.append(
+                    ProjectLockedKey(
+                        frame=fidx,
+                        width=self._mask_store.width,
+                        height=self._mask_store.height,
+                        mask_rle_zlib_base64=encode_mask_b64(mask_u8),
+                    )
+                )
+
+        settings = ProjectSettings(
+            quality=self.config.quality_default,
+            preset=self.config.matte_preset_default,
+            matting_budget_mp=self.tools_panel.selected_matting_budget_mp(),
+            refine_edges=self.config.refine_edges,
+            in_frame=self.in_frame,
+            out_frame=self.out_frame,
+        )
+        return VmtProject(
+            version=1,
+            media=media_ref,
+            prompts=tuple(prompts),
+            locked_keys=tuple(locked_keys),
+            settings=settings,
+        )
+
+    def save_project_file(self, path: Path) -> Path:
+        """Atomically save the current session to ``path`` (M4-06, FR-S03)."""
+        proj = self.build_project()
+        save_project(path, proj)
+        self._project_path = path
+        self._project_dirty = False
+        self.jobs_label.setText(f"JOBS: Saved {path.name}")
+        return path
+
+    def _apply_project_data(self, proj: VmtProject) -> None:
+        self._frame_prompts.clear()
+        for p in proj.prompts:
+            self._frame_prompts[p.frame] = (list(p.points), p.box)
+
+        if self._mask_store is not None and proj.locked_keys:
+            batch_put: dict[int, tuple[NDArray[np.uint8], KeyFlag]] = {}
+            for lk in proj.locked_keys:
+                w = lk.width if lk.width > 0 else self._mask_store.width
+                h = lk.height if lk.height > 0 else self._mask_store.height
+                mask_u8 = decode_mask_b64(lk.mask_rle_zlib_base64, width=w, height=h)
+                if mask_u8.shape != (self._mask_store.height, self._mask_store.width):
+                    mask_u8 = np.ascontiguousarray(
+                        cv2.resize(
+                            mask_u8,
+                            (self._mask_store.width, self._mask_store.height),
+                            interpolation=cv2.INTER_NEAREST,
+                        ),
+                        dtype=np.uint8,
+                    )
+                batch_put[lk.frame] = (mask_u8, "locked")
+                self._strip_states[lk.frame] = "locked"
+            self._mask_store.put_masks_batch(batch_put, force=True)
+            self.timeline_bar.strip.set_frame_states(self._strip_states)
+
+        self.in_frame = proj.settings.in_frame
+        self.out_frame = proj.settings.out_frame
+        self.playback.set_range(self.in_frame, self.out_frame)
+        self.timeline_bar.set_range(self.in_frame, self.out_frame)
+        self.tools_panel.set_matting_budget_mp(proj.settings.matting_budget_mp)
+
+    def _finish_load_project(
+        self,
+        proj: VmtProject,
+        path: Path,
+        *,
+        relink_resolver: Callable[[VmtProject], Path | None] | None = None,
+    ) -> bool:
+        media_path = Path(proj.media.path)
+        if not media_path.is_file():
+            resolved: Path | None = None
+            if relink_resolver is not None:
+                resolved = relink_resolver(proj)
+            elif self._show_error_dialogs:
+                chosen, _ = QFileDialog.getOpenFileName(
+                    self,
+                    f"Relink Missing Media ({media_path.name})",
+                    "",
+                    "Video Files (*.mp4 *.mov *.mkv *.avi *.webm *.m4v);;All Files (*)",
+                )
+                if chosen:
+                    resolved = Path(chosen)
+            if resolved is None or not relink_project_media(proj, resolved):
+                self._show_error(
+                    "Missing Media",
+                    f"Source video '{media_path.name}' was not found or did not match.",
+                )
+                return False
+            media_path = resolved
+
+        self._pending_project = proj
+        self._project_path = path if path != autosave_path(self.workspace.data_root) else None
+        self.open_video(media_path)
+        return True
+
+    def load_project_file(
+        self,
+        path: Path,
+        *,
+        relink_resolver: Callable[[VmtProject], Path | None] | None = None,
+    ) -> bool:
+        """Load a ``.vmt.json`` project, relinking missing media if needed (M4-06, T-U05)."""
+        try:
+            proj = load_project(path)
+        except VmtError as exc:
+            self._show_error("Cannot Open Project", format_error_for_user(exc))
+            return False
+        return self._finish_load_project(proj, path, relink_resolver=relink_resolver)
+
+    def load_project_file_async(self, path: Path) -> None:
+        """Parse ``.vmt.json`` off the Qt main thread before opening media (M4-06)."""
+        self.jobs_label.setText(f"JOBS: Opening {path.name}...")
+
+        def _bg() -> None:
+            try:
+                proj = load_project(path)
+                self._project_loaded_sig.emit(proj, str(path))
+            except VmtError as exc:
+                self._project_load_failed_sig.emit(
+                    "Cannot Open Project", format_error_for_user(exc)
+                )
+            except Exception as exc:
+                self._project_load_failed_sig.emit(
+                    "Cannot Open Project", format_error_for_user(exception_to_vmt_error(exc))
+                )
+
+        threading.Thread(target=_bg, name="vmt-open-project", daemon=True).start()
+
+    def _on_project_loaded_ui(self, proj_obj: object, path_str: str) -> None:
+        proj: VmtProject = proj_obj  # type: ignore[assignment]
+        self._finish_load_project(proj, Path(path_str))
+
+    def _on_project_load_failed_ui(self, title: str, message: str) -> None:
+        self.jobs_label.setText("JOBS: idle")
+        self._show_error(title, message)
+
+    def write_autosave(self) -> Path | None:
+        """Write crash-safe autosave under ``data_root/autosave/`` (M4-06)."""
+        if self.current_source_info is None:
+            return None
+        p = autosave_path(self.workspace.data_root)
+        proj = self.build_project()
+        save_project(p, proj)
+        self._project_dirty = False
+        return p
+
+    def _on_autosave_timer(self) -> None:
+        if self._project_dirty and self.current_source_info is not None:
+            with contextlib.suppress(Exception):
+                self.write_autosave()
+
+    def has_recoverable_autosave(self) -> bool:
+        return find_autosave(self.workspace.data_root) is not None
+
+    def recover_autosave(
+        self,
+        *,
+        relink_resolver: Callable[[VmtProject], Path | None] | None = None,
+    ) -> bool:
+        p = find_autosave(self.workspace.data_root)
+        if p is None:
+            return False
+        return self.load_project_file(p, relink_resolver=relink_resolver)
+
     def dropEvent(self, event: QDropEvent) -> None:
         mime = event.mimeData()
         if mime is not None and mime.hasUrls():
             for url in mime.urls():
                 if url.isLocalFile():
-                    self.open_video(Path(url.toLocalFile()))
+                    p = Path(url.toLocalFile())
+                    if p.name.endswith(PROJECT_EXT):
+                        self.load_project_file_async(p)
+                    else:
+                        self.open_video(p)
                     event.acceptProposedAction()
                     return
         super().dropEvent(event)
@@ -1990,6 +2718,8 @@ class MainWindow(QMainWindow):
         if self._cleaned_up:
             return
         self._cleaned_up = True
+        self._autosave_timer.stop()
+        clear_autosave(self.workspace.data_root)
         self._tracker_loaded = False
         self._matting_loaded = False
         self._loaded_tracker_seg = None

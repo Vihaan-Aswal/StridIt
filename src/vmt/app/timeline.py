@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QPoint, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPaintEvent
 from PySide6.QtWidgets import (
     QFrame,
@@ -114,6 +114,7 @@ class TimelineWidget(QFrame):
     in_clicked = Signal()
     out_clicked = Signal()
     clear_range_clicked = Signal()
+    mask_context_menu_requested = Signal(object)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -160,6 +161,8 @@ class TimelineWidget(QFrame):
         center_layout.setSpacing(2)
 
         self.strip = MaskStateStrip(center_col)
+        self.strip.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.strip.customContextMenuRequested.connect(self._on_strip_context_menu)
         self.slider = QSlider(Qt.Orientation.Horizontal, center_col)
         self.slider.setMinimum(0)
         self.slider.setMaximum(0)
@@ -237,6 +240,9 @@ class TimelineWidget(QFrame):
         self._out_frame = out_frame
         self.strip.set_range(in_frame, out_frame)
         self._update_range_label()
+
+    def _on_strip_context_menu(self, pos: QPoint) -> None:
+        self.mask_context_menu_requested.emit(self.strip.mapToGlobal(pos))
 
     def _on_slider_changed(self, value: int) -> None:
         self._update_readout(value)
