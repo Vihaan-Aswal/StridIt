@@ -15,7 +15,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from vmt.core.errors import BadInputError
-from vmt.pipeline.ffmpeg_utils import ffmpeg_path_arg
+from vmt.pipeline.ffmpeg_utils import ffmpeg_path_arg, find_executable, windows_creationflags
 from vmt.pipeline.sourceinfo import SourceInfo, probe_source
 from vmt.pipeline.timing import FrameIndex, build_frame_index
 
@@ -42,13 +42,14 @@ def benchmark_decode_backend(path: str | Path, *, sample_frames: int = 24) -> di
     Returns a mapping of backend name (``"cpu"``, ``"cuda"``) to measured fps.
     CPU remains the default per D-09 unless a heavy codec benefits from hwaccel.
     """
+    exe = find_executable("ffmpeg")
     path_arg = ffmpeg_path_arg(path)
     results: dict[str, float] = {}
     for label, extra in (("cpu", []), ("cuda", ["-hwaccel", "cuda"])):
         t0 = time.perf_counter()
         res = subprocess.run(
             [
-                "ffmpeg",
+                exe,
                 "-hide_banner",
                 "-loglevel",
                 "error",
@@ -64,6 +65,7 @@ def benchmark_decode_backend(path: str | Path, *, sample_frames: int = 24) -> di
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
+            creationflags=windows_creationflags(),
         )
         dt = time.perf_counter() - t0
         results[label] = (sample_frames / dt) if (res.returncode == 0 and dt > 0.0) else 0.0

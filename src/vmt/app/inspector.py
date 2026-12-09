@@ -163,6 +163,13 @@ class InspectorPanel(QFrame):
                     )
                 elif code == "multiple_video_streams":
                     messages.append("Multiple video streams detected; using the first stream.")
+                elif code == "start_time_offset":
+                    start_time_s = float(info.get("start_time_s", 0.0))
+                    messages.append(
+                        f"Non-zero start time offset ({start_time_s:+.2f} s). "
+                        "Matte exports align to decoded frames starting at 0; "
+                        "some editors (e.g. Resolve) may pad container duration."
+                    )
         self._set_warnings(messages)
 
     def _set_warnings(self, messages: list[str]) -> None:

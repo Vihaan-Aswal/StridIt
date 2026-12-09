@@ -75,6 +75,7 @@ class SourceInfo:
     warnings: list[str] = field(default_factory=list)
     sample_aspect_ratio: str | None = None
     video_stream_count: int = 1
+    start_time_s: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to the canonical docs/04 §2.5 dictionary."""
@@ -101,6 +102,7 @@ class SourceInfo:
             "warnings": list(self.warnings),
             "sample_aspect_ratio": self.sample_aspect_ratio,
             "video_stream_count": self.video_stream_count,
+            "start_time_s": self.start_time_s,
         }
 
 
@@ -221,6 +223,7 @@ def _check_midstream_resolution_change(path_arg: str) -> None:
             "frame=width,height",
             "-of",
             "csv=p=0",
+            "-i",
             path_arg,
         ],
         timeout_s=60.0,
@@ -270,6 +273,7 @@ def probe_source(
             "-show_format",
             "-of",
             "json",
+            "-i",
             path_arg,
         ],
         timeout_s=30.0,
@@ -355,6 +359,15 @@ def probe_source(
                 )
             )
 
+    start_time_s = 0.0
+    for raw_st in (v_stream.get("start_time"), fmt.get("start_time")):
+        if raw_st is not None:
+            try:
+                start_time_s = float(raw_st)
+                break
+            except (TypeError, ValueError):
+                pass
+
     warnings: list[str] = []
     if vfr:
         warnings.append("vfr")
@@ -374,6 +387,8 @@ def probe_source(
         warnings.append("multiple_video_streams")
     if _is_anamorphic_sar(sar_str):
         warnings.append("anamorphic")
+    if abs(start_time_s) > 1e-3:
+        warnings.append("start_time_offset")
 
     logger.info(
         "Probed %s: %dx%d (display %dx%d, rot=%d), %s/%s, frames=%d, warnings=%s",
@@ -412,4 +427,5 @@ def probe_source(
         warnings=warnings,
         sample_aspect_ratio=sar_str,
         video_stream_count=len(video_streams),
+        start_time_s=start_time_s,
     )

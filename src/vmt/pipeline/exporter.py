@@ -11,6 +11,7 @@ import contextlib
 import errno
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -88,6 +89,22 @@ def _replace_with_retry(src: Path, dst: Path) -> None:
             time.sleep(0.1)
 
 
+_SAFE_COLOR_TAG_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+_SAFE_TIMECODE_RE = re.compile(r"^\d{2}:\d{2}:\d{2}[:;]\d{2}$")
+
+
+def _safe_timecode(timecode: str | None) -> str | None:
+    if not isinstance(timecode, str):
+        return None
+    cleaned = timecode.strip()
+    if not cleaned:
+        return None
+    if _SAFE_TIMECODE_RE.match(cleaned):
+        return cleaned
+    logger.warning("Ignoring malformed timecode metadata: %r", cleaned)
+    return None
+
+
 def _color_tag_args(color_tags: dict[str, str | None] | None) -> list[str]:
     if not color_tags:
         return []
@@ -100,8 +117,15 @@ def _color_tag_args(color_tags: dict[str, str | None] | None) -> list[str]:
     )
     for key, flag in mapping:
         val = color_tags.get(key)
-        if isinstance(val, str) and val.strip() and val.strip().lower() != "unknown":
-            args.extend([flag, val.strip()])
+        if isinstance(val, str):
+            cleaned = val.strip()
+            if (
+                cleaned
+                and cleaned.lower() != "unknown"
+                and not cleaned.startswith("-")
+                and _SAFE_COLOR_TAG_RE.match(cleaned)
+            ):
+                args.extend([flag, cleaned])
     return args
 
 
@@ -158,13 +182,15 @@ def build_ffmpeg_command(
             if sar_f:
                 vf = f"{sar_f},{vf}"
             cmd.extend(["-vf", vf, "-color_range", "pc", "-c:v", "prores_ks", "-profile:v", "3"])
-            if cfg.timecode:
-                cmd.extend(["-timecode", cfg.timecode])
+            safe_tc = _safe_timecode(cfg.timecode)
+            if safe_tc:
+                cmd.extend(["-timecode", safe_tc])
             cmd.append(ffmpeg_path_arg(partial_path))
         elif spec.preset_id == "png_sequence":
             if sar_f:
                 cmd.extend(["-vf", sar_f])
-            cmd.extend(["-pix_fmt", "gray", f"{ffmpeg_path_arg(partial_path)}/%05d.png"])
+            escaped_dir = ffmpeg_path_arg(partial_path).replace("%", "%%")
+            cmd.extend(["-pix_fmt", "gray", f"{escaped_dir}/%05d.png"])
         elif spec.preset_id == "prores4444_alpha":
             tail = f"{sar_f},format=yuva444p10le" if sar_f else "format=yuva444p10le"
             fc = f"[0:v]format=gray,split[a][b];[a]lut=y=255[w];[w][b]alphamerge,{tail}"
@@ -180,8 +206,9 @@ def build_ffmpeg_command(
                     "4444",
                 ]
             )
-            if cfg.timecode:
-                cmd.extend(["-timecode", cfg.timecode])
+            safe_tc = _safe_timecode(cfg.timecode)
+            if safe_tc:
+                cmd.extend(["-timecode", safe_tc])
             cmd.append(ffmpeg_path_arg(partial_path))
         elif spec.preset_id == "ffv1_gray":
             if sar_f:
@@ -241,8 +268,9 @@ def build_ffmpeg_command(
     if sar_f:
         cmd.extend(["-vf", sar_f])
     cmd.extend(["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le"])
-    if cfg.timecode:
-        cmd.extend(["-timecode", cfg.timecode])
+    safe_tc = _safe_timecode(cfg.timecode)
+    if safe_tc:
+        cmd.extend(["-timecode", safe_tc])
     cmd.append(ffmpeg_path_arg(partial_path))
     return cmd
 

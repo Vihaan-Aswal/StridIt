@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from vmt.core.errors import FfmpegError
+from vmt.core.errors import BadInputError, FfmpegError
 from vmt.core.identity import FFMPEG_DIR_ENV_VAR
 
 DEV_FFMPEG_BIN_DIR = Path(r"D:\Video Masking Project Downloads\tools\ffmpeg\bin")
@@ -27,14 +27,14 @@ def normalize_media_path(path: str | Path) -> Path:
 
 
 def ffmpeg_path_arg(path: str | Path) -> str:
-    """Return a path string safe for FFmpeg/FFprobe on Windows, including >260 chars."""
+    """Return a path string safe for FFmpeg/FFprobe on all platforms, including >260 chars."""
     raw = str(path)
-    if os.name != "nt":
-        return raw
-    if raw.startswith("\\\\?\\"):
+    if "\x00" in raw:
+        raise BadInputError("Media path contains invalid NUL byte.")
+    if os.name == "nt" and raw.startswith("\\\\?\\"):
         return raw
     abs_path = os.path.abspath(raw)
-    if len(abs_path) >= 248:
+    if os.name == "nt" and len(abs_path) >= 248:
         if abs_path.startswith("\\\\"):
             return "\\\\?\\UNC\\" + abs_path[2:]
         return "\\\\?\\" + abs_path

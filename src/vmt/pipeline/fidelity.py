@@ -64,6 +64,7 @@ def _probe_single_file(path: Path) -> FidelityTuple:
             "-show_format",
             "-of",
             "json",
+            "-i",
             ffmpeg_path_arg(path),
         ],
         timeout_s=60.0,

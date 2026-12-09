@@ -89,6 +89,7 @@ def build_frame_index(path: str | Path, *, source_info: SourceInfo | None = None
             "packet=pts,pts_time,dts_time,duration_time,flags",
             "-of",
             "json",
+            "-i",
             path_arg,
         ],
         timeout_s=60.0,

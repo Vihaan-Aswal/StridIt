@@ -75,10 +75,11 @@ from vmt.core.hardware import (
     MIN_NVIDIA_DRIVER_STR,
     MIN_RECOMMENDED_VRAM_MB,
     HardwareReport,
+    PowerSource,
     probe_hardware,
 )
 from vmt.core.identity import APP_NAME, APP_TITLE
-from vmt.core.jobs import JobContext, JobManager
+from vmt.core.jobs import JobContext, JobManager, ThermalSlowdownMonitor
 from vmt.core.protocol import Message
 from vmt.core.shm import FrameDescriptor, PixelFormat, ShmSenderChannel, read_shm_frame
 from vmt.core.supervisor import WorkerSupervisor
@@ -293,12 +294,14 @@ class MainWindow(QMainWindow):
         self.media_bridge = MediaBridge(self.supervisor, parent=self)
         self.playback = PlaybackController(parent=self)
 
+        self._thermal_monitor = ThermalSlowdownMonitor()
         self._build_menus()
         self._build_body()
         self._build_status_bar()
         self._wire_signals()
         self._wire_shortcuts()
         self.tools_panel.set_ai_enabled(self.hardware.ai_ready, self.ai_disabled_reason)
+        self.update_power_status(self.hardware.power_source)
         if self._show_error_dialogs:
             QTimer.singleShot(250, self._check_models_on_startup)
 
@@ -312,7 +315,15 @@ class MainWindow(QMainWindow):
                 done = int(msg.payload.get("done", 0))
                 total = int(msg.payload.get("total", 1))
                 eta_s = float(msg.payload.get("eta_s", 0.0))
-                self._matte_progress_sig.emit(run_id, done, total, f"ETA {eta_s:.1f}s")
+                stage_ms = msg.payload.get("stage_ms")
+                gpu_ms = float(stage_ms.get("gpu", 0.0)) if isinstance(stage_ms, dict) else 0.0
+                eta_text = f"ETA {eta_s:.1f}s"
+                if gpu_ms > 0.0:
+                    spf, slowdown = self._thermal_monitor.record_frame(gpu_ms / 1000.0)
+                    eta_text = f"{spf:.2f} s/f · {eta_text}"
+                    if slowdown:
+                        eta_text += " · ⚠ Thermal slowdown"
+                self._matte_progress_sig.emit(run_id, done, total, eta_text)
             elif msg.name == "matte.done":
                 self._matte_error_msg = None
                 self._matte_done_event.set()
@@ -444,6 +455,11 @@ class MainWindow(QMainWindow):
         self.fill_gaps_action.triggered.connect(self.fill_mask_gaps_in_range)
         self.mask_menu.addAction(self.fill_gaps_action)
 
+        self.mask_menu.addSeparator()
+        self.preview_matte_action = QAction("Preview Matte (&24f)", self)
+        self.preview_matte_action.triggered.connect(lambda: self.preview_matte_24f())
+        self.mask_menu.addAction(self.preview_matte_action)
+
         view_menu = mb.addMenu("&View")
         self.zoom_fit_action = QAction("Zoom &Fit", self)
         self.zoom_fit_action.triggered.connect(lambda: self.viewer_panel.fit_to_view())
@@ -531,12 +547,29 @@ class MainWindow(QMainWindow):
         self.cancel_job_btn = QPushButton("Cancel", self)
         self.cancel_job_btn.setVisible(False)
         self.cancel_job_btn.clicked.connect(self.cancel_active_job)
+        self.power_label = QLabel("", self)
+        self.power_label.setStyleSheet(
+            "background-color: #3a2e18; color: #f6d38b; "
+            "border: 1px solid #8a6a2b; border-radius: 3px; padding: 1px 6px;"
+        )
+        self.power_label.setVisible(False)
         self.disk_label = QLabel(f"Disk: {self.hardware.data_root_free_gb:.1f} GB free")
         sb.addWidget(self.jobs_label, stretch=1)
         sb.addWidget(self.export_progress_bar)
         sb.addWidget(self.cancel_job_btn)
+        sb.addPermanentWidget(self.power_label)
         sb.addPermanentWidget(self.disk_label)
         self.setStatusBar(sb)
+
+    def update_power_status(self, power_source: PowerSource | None = None) -> None:
+        """Show or hide the battery-power warning in the status bar (M5-10, R-12)."""
+        source = power_source if power_source is not None else self.hardware.power_source
+        if source == "battery":
+            self.power_label.setText("⚠ On battery — connect AC for full GPU speed")
+            self.power_label.setVisible(True)
+        else:
+            self.power_label.setText("")
+            self.power_label.setVisible(False)
 
     def _wire_signals(self) -> None:
         self.media_bridge.clip_opened.connect(self._on_clip_opened)
@@ -570,6 +603,7 @@ class MainWindow(QMainWindow):
         self.tools_panel.track_forward_clicked.connect(lambda: self.start_tracking("forward"))
         self.tools_panel.cancel_track_clicked.connect(self.cancel_active_job)
         self.tools_panel.refine_matte_clicked.connect(lambda: self.start_matting())
+        self.tools_panel.preview_matte_clicked.connect(lambda: self.preview_matte_24f())
         self.tools_panel.cancel_matte_clicked.connect(self.cancel_active_job)
         self.tools_panel.matting_quality_changed.connect(self._on_matting_quality_changed)
 
@@ -2183,6 +2217,29 @@ class MainWindow(QMainWindow):
 
         return total_refined, was_cancelled
 
+    def preview_matte_24f(
+        self,
+        *,
+        count: int = 24,
+        budget_mp: float | None = None,
+    ) -> str:
+        """Run a 1-click Final Quality preview over ``count`` frames from playhead (FR-F05)."""
+        if not self.hardware.ai_ready:
+            self._show_error("AI Unavailable", self.ai_disabled_reason or "GPU unavailable.")
+            return ""
+        if (
+            self.current_source_info is None
+            or self._active_session is None
+            or self._mask_store is None
+        ):
+            return ""
+        total_frames = int(self.current_source_info.get("frame_count", 0))
+        if total_frames <= 0:
+            return ""
+        start_f = max(0, min(self.playback.current_frame, total_frames - 1))
+        end_f = min(total_frames - 1, start_f + max(1, count) - 1)
+        return self.start_matting(start_frame=start_f, end_frame=end_f, budget_mp=budget_mp)
+
     def start_matting(
         self,
         start_frame: int | None = None,
@@ -2242,6 +2299,7 @@ class MainWindow(QMainWindow):
         run_id = self._matte_run_seq
         self._active_matte_run_id = run_id
         self._cancelling_matte = False
+        self._thermal_monitor.reset()
 
         self.tools_panel.set_matting_active(True)
         self.export_progress_bar.setRange(0, max(1, end_f - start_f + 1))

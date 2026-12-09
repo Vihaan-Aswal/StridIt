@@ -11,9 +11,11 @@ from __future__ import annotations
 import ctypes
 import logging
 import queue
+import statistics
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -298,3 +300,61 @@ class JobManager:
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
         self.shutdown()
+
+
+class ThermalSlowdownMonitor:
+    """Detect sustained GPU per-frame slowdown during long jobs (M5-10, R-12)."""
+
+    def __init__(
+        self,
+        *,
+        warmup_frames: int = 2,
+        baseline_window: int = 6,
+        rolling_window: int = 5,
+        slowdown_ratio: float = 1.35,
+        min_baseline_s: float = 0.05,
+    ) -> None:
+        self._warmup_frames = max(0, warmup_frames)
+        self._baseline_window = max(1, baseline_window)
+        self._rolling_window = max(1, rolling_window)
+        self._slowdown_ratio = slowdown_ratio
+        self._min_baseline_s = min_baseline_s
+        self._count: int = 0
+        self._baseline_samples: list[float] = []
+        self._baseline_s: float | None = None
+        self._recent: deque[float] = deque(maxlen=self._rolling_window)
+        self.slowdown_detected: bool = False
+
+    def reset(self) -> None:
+        self._count = 0
+        self._baseline_samples.clear()
+        self._baseline_s = None
+        self._recent.clear()
+        self.slowdown_detected = False
+
+    @property
+    def baseline_s(self) -> float | None:
+        return self._baseline_s
+
+    def record_frame(self, sec_per_frame: float) -> tuple[float, bool]:
+        """Record one frame duration (s) and return ``(rolling_s_per_frame, slowdown_detected)``."""
+        spf = max(0.0, float(sec_per_frame))
+        self._count += 1
+        self._recent.append(spf)
+        rolling = float(statistics.median(self._recent))
+
+        if self._count > self._warmup_frames and self._baseline_s is None:
+            self._baseline_samples.append(spf)
+            if len(self._baseline_samples) >= self._baseline_window:
+                self._baseline_s = float(statistics.median(self._baseline_samples))
+
+        if (
+            self._baseline_s is not None
+            and self._baseline_s >= self._min_baseline_s
+            and len(self._recent) >= self._rolling_window
+        ):
+            self.slowdown_detected = rolling >= (self._baseline_s * self._slowdown_ratio)
+        else:
+            self.slowdown_detected = False
+
+        return rolling, self.slowdown_detected

@@ -127,7 +127,15 @@ class MediaWorker(WorkerBase):
         self._decoder = decoder
         self._proxy = proxy
         self._shm = shm
-        return info.to_dict()
+        payload = info.to_dict()
+        if abs(frame_index.start_offset_s) > 1e-3:
+            if abs(float(payload.get("start_time_s", 0.0))) <= 1e-3:
+                payload["start_time_s"] = frame_index.start_offset_s
+            warnings_list = list(payload.get("warnings", []))
+            if "start_time_offset" not in warnings_list:
+                warnings_list.append("start_time_offset")
+            payload["warnings"] = warnings_list
+        return payload
 
     def _handle_frame(self, msg: Message) -> dict[str, Any]:
         _decoder, proxy, shm = self._require_open()
