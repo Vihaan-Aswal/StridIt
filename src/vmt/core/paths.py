@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import sys
 from pathlib import Path
 
 from vmt.core.identity import (
@@ -10,18 +12,51 @@ from vmt.core.identity import (
     DATA_DIR_ENV_VAR,
     DATA_DIR_NAME,
     LOG_FILENAME,
+    PORTABLE_CONFIG_FILENAME,
 )
+
+
+def resolve_portable_data_root(exe_dir: Path | None = None) -> Path | None:
+    """Return the data root from ``portable.json`` beside the frozen executable, if present."""
+    if exe_dir is not None:
+        base_dir = exe_dir.resolve()
+    elif bool(getattr(sys, "frozen", False)):
+        base_dir = Path(sys.executable).resolve().parent
+    else:
+        return None
+
+    marker = base_dir / PORTABLE_CONFIG_FILENAME
+    if not marker.is_file():
+        return None
+    try:
+        raw = json.loads(marker.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    val = raw.get("data_root")
+    if not isinstance(val, str) or not val.strip():
+        return None
+    target = Path(val.strip()).expanduser()
+    if not target.is_absolute():
+        target = base_dir / target
+    return target.resolve()
 
 
 def get_data_root() -> Path:
     """Return the runtime data root directory.
 
-    Honors ``DATA_DIR_ENV_VAR`` when set; otherwise defaults to
-    ``%LOCALAPPDATA%\\<DATA_DIR_NAME>``.
+    Priority:
+      1. ``DATA_DIR_ENV_VAR`` when set and non-empty.
+      2. ``portable.json`` beside the frozen executable (standalone portable mode).
+      3. ``%LOCALAPPDATA%\\<DATA_DIR_NAME>``.
     """
     override = os.environ.get(DATA_DIR_ENV_VAR, "").strip()
     if override:
         return Path(override).expanduser().resolve()
+    portable = resolve_portable_data_root()
+    if portable is not None:
+        return portable
     local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
     if local_app_data:
         return (Path(local_app_data) / DATA_DIR_NAME).resolve()

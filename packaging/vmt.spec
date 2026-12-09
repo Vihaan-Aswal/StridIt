@@ -76,11 +76,22 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=[
+        "tkinter",
+        "_tkinter",
+        "matplotlib",
+        "pytest",
+        "IPython",
+        "notebook",
+        "jupyter",
+    ],
     noarchive=False,
     optimize=0,
 )
 pyz = PYZ(a.pure)
+
+ICON_FILE = os.environ.get("VMT_ICON_FILE", "").strip()
+VERSION_FILE = os.environ.get("VMT_VERSION_FILE", "").strip()
 
 exe = EXE(
     pyz,
@@ -88,6 +99,8 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name=EXE_STEM,
+    icon=ICON_FILE if ICON_FILE and Path(ICON_FILE).is_file() else None,
+    version=VERSION_FILE if VERSION_FILE and Path(VERSION_FILE).is_file() else None,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

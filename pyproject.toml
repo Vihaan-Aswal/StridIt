@@ -17,6 +17,9 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    "gpu: real-GPU integration tests (run serially)",
+]
 
 [tool.ruff]
 line-length = 100

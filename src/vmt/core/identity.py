@@ -22,6 +22,7 @@ FFMPEG_DIR_ENV_VAR: Final[str] = "VMT_FFMPEG_DIR"
 UI_EXECUTABLE_NAME: Final[str] = "VMT.exe"
 WORKER_EXECUTABLE_NAME: Final[str] = "vmt-worker.exe"
 THIRD_PARTY_LICENSES_FILENAME: Final[str] = "THIRD_PARTY_LICENSES.txt"
+PORTABLE_CONFIG_FILENAME: Final[str] = "portable.json"
 
 LOG_FILENAME: Final[str] = "vmt.log"
 CONFIG_FILENAME: Final[str] = "config.json"

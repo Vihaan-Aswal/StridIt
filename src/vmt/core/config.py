@@ -54,6 +54,7 @@ class AppConfig:
     log_max_mb: int = 5
     log_files: int = 3
     models_dir: str | None = None
+    autosave_interval_s: int = 60
 
     def resolved_models_dir(self) -> Path:
         """Return the resolved models directory path."""
@@ -151,6 +152,9 @@ def validate_config_dict(raw: dict[str, Any]) -> AppConfig:
         log_max_mb=_require_int(raw, "log_max_mb", defaults.log_max_mb, min_val=1, max_val=50),
         log_files=_require_int(raw, "log_files", defaults.log_files, min_val=1, max_val=10),
         models_dir=models_dir,
+        autosave_interval_s=_require_int(
+            raw, "autosave_interval_s", defaults.autosave_interval_s, min_val=10, max_val=600
+        ),
     )
 
 

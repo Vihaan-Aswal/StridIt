@@ -54,12 +54,15 @@ from vmt.app.about_dialog import AboutDialog
 from vmt.app.export_dialog import ExportDialog, ExportRequest
 from vmt.app.inspector import InspectorPanel
 from vmt.app.media_bridge import MediaBridge
+from vmt.app.model_manager_dialog import ModelManagerDialog
 from vmt.app.playback import PlaybackController
+from vmt.app.settings_dialog import SettingsDialog
 from vmt.app.shortcuts_dialog import ShortcutsDialog
 from vmt.app.timeline import TimelineWidget
 from vmt.app.tools_panel import ToolsPanel
 from vmt.app.viewer import ToolMode, ViewerWidget
 from vmt.core.config import AppConfig, load_config, save_config
+from vmt.core.diagnostics import collect_diagnostics_text
 from vmt.core.errors import (
     CancelledError,
     MessageKey,
@@ -283,7 +286,7 @@ class MainWindow(QMainWindow):
         self._project_dirty: bool = False
         self._pending_project: VmtProject | None = None
         self._autosave_timer = QTimer(self)
-        self._autosave_timer.setInterval(60_000)
+        self._autosave_timer.setInterval(self.config.autosave_interval_s * 1000)
         self._autosave_timer.timeout.connect(self._on_autosave_timer)
         self._autosave_timer.start()
 
@@ -296,6 +299,8 @@ class MainWindow(QMainWindow):
         self._wire_signals()
         self._wire_shortcuts()
         self.tools_panel.set_ai_enabled(self.hardware.ai_ready, self.ai_disabled_reason)
+        if self._show_error_dialogs:
+            QTimer.singleShot(250, self._check_models_on_startup)
 
     def _on_supervisor_event(self, role: str, msg: Message) -> None:
         self.media_bridge.handle_supervisor_event(role, msg)
@@ -398,6 +403,12 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.export_action)
 
         file_menu.addSeparator()
+        self.settings_action = QAction("&Settings...", self)
+        self.settings_action.setShortcut(QKeySequence("Ctrl+,"))
+        self.settings_action.triggered.connect(self.show_settings_dialog)
+        file_menu.addAction(self.settings_action)
+
+        file_menu.addSeparator()
         exit_action = QAction("E&xit", self)
         exit_action.triggered.connect(self.close)
         file_menu.addAction(exit_action)
@@ -461,6 +472,14 @@ class MainWindow(QMainWindow):
         self.shortcuts_action = QAction("&Keyboard Shortcuts...", self)
         self.shortcuts_action.triggered.connect(self.show_shortcuts_dialog)
         help_menu.addAction(self.shortcuts_action)
+
+        self.model_manager_action = QAction("&Model Weights...", self)
+        self.model_manager_action.triggered.connect(self.show_model_manager_dialog)
+        help_menu.addAction(self.model_manager_action)
+
+        self.copy_diagnostics_action = QAction("&Copy Diagnostics", self)
+        self.copy_diagnostics_action.triggered.connect(self.copy_diagnostics_to_clipboard)
+        help_menu.addAction(self.copy_diagnostics_action)
 
         help_menu.addSeparator()
         self.about_action = QAction(f"&About {APP_NAME} && Licenses...", self)
@@ -688,6 +707,64 @@ class MainWindow(QMainWindow):
         """Open the About and third-party licenses dialog (M6A-03, FR-Y03)."""
         dlg = AboutDialog(self)
         dlg.exec()
+
+    def show_settings_dialog(self) -> None:
+        """Open the Settings dialog and persist any changes (M6A-01)."""
+
+        def _clean_now() -> str:
+            report = self.workspace.sweep_orphans()
+            return (
+                f"Removed {len(report.removed_sessions)} orphan session(s), "
+                f"{len(report.removed_partials)} partial file(s)."
+            )
+
+        dlg = SettingsDialog(
+            config=self.config,
+            hardware=self.hardware,
+            data_root=self.workspace.data_root,
+            on_clean_sessions=_clean_now,
+            parent=self,
+        )
+        if dlg.exec() == SettingsDialog.DialogCode.Accepted:
+            new_cfg = dlg.result_config()
+            save_config(new_cfg)
+            self.config = new_cfg
+            self._autosave_timer.setInterval(self.config.autosave_interval_s * 1000)
+            self.statusBar().showMessage("Settings saved.", 4000)
+
+    def show_model_manager_dialog(self, *, verify_on_open: bool = True) -> None:
+        """Open the offline Model Weights dialog (M6A-02, FR-Y01)."""
+        from dataclasses import replace
+
+        def _on_dir_changed(new_dir: str) -> None:
+            updated = replace(self.config, models_dir=new_dir)
+            save_config(updated)
+            self.config = updated
+
+        dlg = ModelManagerDialog(
+            config=self.config,
+            on_models_dir_changed=_on_dir_changed,
+            verify_on_open=verify_on_open,
+            parent=self,
+        )
+        dlg.exec()
+
+    def _check_models_on_startup(self) -> None:
+        """Offer the Model Weights dialog on startup if any weight file is missing."""
+        from vmt.core.models import inspect_all_models
+
+        statuses = inspect_all_models(verify_hash=False)
+        if any(s.state != "verified" for s in statuses):
+            self.show_model_manager_dialog(verify_on_open=False)
+
+    def copy_diagnostics_to_clipboard(self) -> str:
+        """Copy sanitized diagnostics text to the system clipboard (M6A-04, T-U08)."""
+        text = collect_diagnostics_text(config=self.config, hardware=self.hardware)
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(text)
+        self.statusBar().showMessage("Diagnostics copied to clipboard.", 4000)
+        return text
 
     def open_video(self, path: Path) -> None:
         """Open ``path`` in an ephemeral session via the non-blocking ``media`` worker."""

@@ -12,6 +12,7 @@ import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from vmt.core.config import load_config
 from vmt.core.errors import BadInputError, ModelMissingError
@@ -131,3 +132,79 @@ def verify_model_weights(
 
     logger.info("Verified %s weights: %s (SHA-256 OK)", model_name, path.name)
     return path
+
+
+@dataclass(frozen=True)
+class ModelStatus:
+    """Offline verification status for a single model weight file (M6A-02, FR-Y01)."""
+
+    name: str
+    filename: str
+    expected_sha256: str
+    resolved_path: Path | None
+    state: Literal["verified", "missing", "corrupt"]
+    size_bytes: int
+    detail: str
+
+
+def inspect_model_status(
+    model_name: str,
+    *,
+    verify_hash: bool = True,
+    override_path: str | Path | None = None,
+) -> ModelStatus:
+    """Inspect local model weight status strictly offline without raising."""
+    spec = MODEL_SPECS.get(model_name)
+    if spec is None:
+        raise BadInputError(f"Unknown model {model_name!r}; expected one of {sorted(MODEL_SPECS)}")
+
+    path = resolve_model_path(model_name, override_path=override_path)
+    if path is None or not path.is_file():
+        return ModelStatus(
+            name=spec.name,
+            filename=spec.filename,
+            expected_sha256=spec.sha256,
+            resolved_path=None,
+            state="missing",
+            size_bytes=0,
+            detail=f"Expected {spec.filename} in models directory.",
+        )
+
+    size_bytes = path.stat().st_size
+    if not verify_hash:
+        return ModelStatus(
+            name=spec.name,
+            filename=spec.filename,
+            expected_sha256=spec.sha256,
+            resolved_path=path,
+            state="verified",
+            size_bytes=size_bytes,
+            detail="Found (hash check skipped).",
+        )
+
+    actual_sha = compute_file_sha256(path)
+    if actual_sha != spec.sha256:
+        return ModelStatus(
+            name=spec.name,
+            filename=spec.filename,
+            expected_sha256=spec.sha256,
+            resolved_path=path,
+            state="corrupt",
+            size_bytes=size_bytes,
+            detail=f"SHA-256 mismatch (got {actual_sha[:12]}..., expected {spec.sha256[:12]}...).",
+        )
+
+    return ModelStatus(
+        name=spec.name,
+        filename=spec.filename,
+        expected_sha256=spec.sha256,
+        resolved_path=path,
+        state="verified",
+        size_bytes=size_bytes,
+        detail="SHA-256 verified.",
+    )
+
+
+def inspect_all_models(*, verify_hash: bool = True) -> list[ModelStatus]:
+    """Return offline status for all registered models."""
+    return [inspect_model_status(name, verify_hash=verify_hash) for name in MODEL_SPECS]

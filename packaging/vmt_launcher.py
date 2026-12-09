@@ -17,7 +17,22 @@ import time
 from pathlib import Path
 from typing import Any
 
-from vmt.core.identity import APP_NAME, APP_VERSION
+from vmt.core.identity import APP_NAME, APP_VERSION, DATA_DIR_ENV_VAR
+from vmt.core.paths import resolve_portable_data_root
+
+
+def _apply_portable_env() -> None:
+    """Propagate ``portable.json`` data root and temp dir before any worker spawns."""
+    if os.environ.get(DATA_DIR_ENV_VAR, "").strip():
+        return
+    portable = resolve_portable_data_root()
+    if portable is None:
+        return
+    os.environ[DATA_DIR_ENV_VAR] = str(portable)
+    tmp_dir = portable / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    os.environ["TEMP"] = str(tmp_dir)
+    os.environ["TMP"] = str(tmp_dir)
 
 
 def _write_json(path: Path | None, data: dict[str, Any]) -> None:
@@ -426,12 +441,19 @@ def _run_smoke_gpu(
 def main(argv: list[str] | None = None) -> int:
     multiprocessing.freeze_support()
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    _apply_portable_env()
     args = list(sys.argv[1:] if argv is None else argv)
 
     if len(args) >= 2 and args[0] == "--worker-role":
-        from vmt.workers.__main__ import main as worker_main
+        try:
+            from vmt.workers.__main__ import main as worker_main
 
-        return worker_main([args[1]])
+            return worker_main([args[1]])
+        except Exception:
+            import traceback
+
+            traceback.print_exc(file=sys.stderr)
+            return 1
 
     if args and args[0] == "--version":
         sys.stdout.write(f"{APP_NAME} {APP_VERSION}\n")
