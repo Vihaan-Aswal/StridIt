@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
+from vmt.core.protocol import Message, make_command, read_message, write_message
 from vmt.core.supervisor import GPU_ROLES
 from vmt.pipeline.memory_gate import MemoryGateState, should_admit_to_memory
 
@@ -166,3 +170,149 @@ def test_evict_rejected_noncond_frame_removes_both_stores_but_keeps_cond() -> No
     # A conditioning frame is never evicted.
     assert out["out_cond0_after_cond_evict"] == "cond"
     assert out["out_noncond_has0_after_cond_evict"] is True
+
+
+_GPU_CANCEL_SNIPPET = """
+import sys
+import time
+
+from vmt.workers.gpu import GpuWorker
+
+gw = GpuWorker()
+
+
+def fake_sync(cmd):
+    sys.stderr.write("FAKE_LOOP_STARTED\\n")
+    sys.stderr.flush()
+    deadline = time.time() + 30.0
+    while time.time() < deadline:
+        if gw._matting._cancel_event.is_set():
+            break
+        time.sleep(0.01)
+    gw.emit_event(
+        "matte.done",
+        {
+            "out_shm": cmd.out_shm,
+            "count": cmd.count,
+            "cancelled": bool(gw._matting._cancel_event.is_set()),
+            "med_ms": 0.0,
+            "p95_ms": 0.0,
+            "peak_vram_bytes": 0,
+            "nvml_used_bytes": 0,
+        },
+    )
+
+
+gw._matting._run_chunk_shm_sync = fake_sync
+raise SystemExit(gw.run())
+"""
+
+
+def test_gpu_worker_run_reads_matte_cancel_while_chunk_blocked() -> None:
+    """Real GpuWorker.run(): matte.cancel fast-path replies mid-chunk.
+
+    Parent speaks base framing over the child's real stdin/stdout pipes.
+    Sequence: handshake -> matte.run_chunk_shm (fake sync loop) -> matte.cancel
+    ack while chunk still blocked -> matte.done cancelled=True -> run_chunk_shm
+    result -> heartbeat (same pid) -> EOF stdin -> child exits 0.
+    """
+    src_dir = Path(__file__).resolve().parents[2] / "src"
+    env = dict(os.environ)
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = str(src_dir) + (os.pathsep + existing if existing else "")
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _GPU_CANCEL_SNIPPET],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    inbox: queue.Queue[Message] = queue.Queue()
+    stderr_lines: list[str] = []
+    loop_started = threading.Event()
+
+    def _reader() -> None:
+        while True:
+            try:
+                msg = read_message(proc.stdout)  # type: ignore[arg-type]
+            except Exception:
+                return
+            if msg is None:
+                return
+            inbox.put(msg)
+
+    def _stderr_reader() -> None:
+        assert proc.stderr is not None
+        for raw in proc.stderr:
+            line = raw.decode("utf-8", errors="replace")
+            stderr_lines.append(line)
+            if "FAKE_LOOP_STARTED" in line:
+                loop_started.set()
+
+    threading.Thread(target=_reader, daemon=True).start()
+    threading.Thread(target=_stderr_reader, daemon=True).start()
+
+    def _send(name: str, payload: dict[str, Any]) -> Message:
+        cmd = make_command(name, payload)
+        write_message(proc.stdin, cmd)  # type: ignore[arg-type]
+        return cmd
+
+    def _wait_for(kind: str, name: str, timeout_s: float = 15.0) -> Message:
+        deadline = time.monotonic() + timeout_s
+        seen: list[str] = []
+        while True:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, (
+                f"timed out waiting {kind}/{name}; seen={seen} stderr_tail={stderr_lines[-5:]}"
+            )
+            msg = inbox.get(timeout=remaining)
+            seen.append(f"{msg.kind}/{msg.name}")
+            if msg.kind == kind and msg.name == name:
+                return msg
+
+    try:
+        hs = _send("sys.handshake", {})
+        reply = _wait_for("res", "sys.handshake")
+        assert reply.reply_to == hs.id
+        worker_pid = reply.payload.get("pid")
+        assert isinstance(worker_pid, int) and worker_pid > 0
+
+        run_cmd = _send(
+            "matte.run_chunk_shm",
+            {
+                "in_shm": "in",
+                "seed_shm": "seed",
+                "out_shm": "out",
+                "w": 8,
+                "h": 8,
+                "count": 4,
+                "warmup": 0,
+            },
+        )
+        assert loop_started.wait(timeout=15.0), (
+            f"fake loop never started; stderr={stderr_lines[-5:]}"
+        )
+
+        _send("matte.cancel", {})
+        cancel_reply = _wait_for("res", "matte.cancel")
+        assert cancel_reply.payload.get("cancelled") is True
+
+        done = _wait_for("evt", "matte.done")
+        assert done.payload.get("cancelled") is True
+
+        run_reply = _wait_for("res", "matte.run_chunk_shm")
+        assert run_reply.reply_to == run_cmd.id
+        assert run_reply.payload.get("started") is True
+
+        _send("sys.heartbeat", {})
+        pong = _wait_for("res", "sys.heartbeat")
+        assert pong.payload.get("ok") is True and pong.payload.get("pid") == worker_pid
+
+        proc.stdin.close()
+        rc = proc.wait(timeout=15.0)
+        assert rc == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10.0)
