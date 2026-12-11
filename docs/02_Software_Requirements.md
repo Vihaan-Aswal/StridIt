@@ -107,7 +107,7 @@ Details in `03`.
 | NFR-P2 | Tracker speed, native size, FP32 | ≥ 5 fps | Measured 5.6 to 5.9 fps (E-M01, E-M04) | T-P02 |
 | NFR-P3 | Scrubbing latency, 720p proxy, p95 | ≤ 33 ms | UNVERIFIED; Qt path avoids the web-view bridge (E-R05, E-J01, R-03) | T-P03 |
 | NFR-P4 | Final quality end-to-end, 1080p | ≤ 0.65 s/frame | Measured estimate 0.59 s/frame (E-M04) | T-P04 |
-| NFR-P5 | Final quality end-to-end, 4K | Report only until first measurement | Not measured (R-01) | T-P05 |
+| NFR-P5 | Final quality end-to-end, 4K | ≤ 0.65 s/frame (≥ 1.5 fps) at 0.42 MP crop | Calibrated via `CR-06` (`E-M32` 0.296 s/f matting on `C10`, `E-M37` 0.346 s/f on `C10` & 0.519 s/f on `C2`) | T-P05 |
 | NFR-P6 | UI thread blocked at most | 100 ms during any job | UNVERIFIED, judgment (E-J03) | T-U01 |
 | NFR-P7 | Cancel takes effect | ≤ 1 s (tracker), ≤ 2 s (matting) | UNVERIFIED, judgment (E-J03) | T-U02 |
 
@@ -142,8 +142,8 @@ Details in `03`.
 | ID | Requirement | Target | Basis | Test |
 |---|---|---|---|---|
 | NFR-Q1 | Lost-track frames (mask area zero) on the baseline clips | 0 on the clips designated "must track" | Research test method (E-R06) | T-Q01 |
-| NFR-Q2 | Flicker flags (mask area jumps over 20% between neighbouring frames) | threshold set after the first baseline run (M7) | Research test method (E-R06); threshold PENDING | T-Q02 |
-| NFR-Q3 | Matte regression against stored baselines | IoU ≥ 0.98 on 3 frames per clip (initial) | Judgment; calibrate at M7 | T-Q03 |
+| NFR-Q2 | Flicker flags (mask area jumps over 20% between neighbouring frames) | ≤ 2% of frames on single-subject must-track clips (`C1`, `C2`, `C9`); report-only on overlap/cut/dropout clips | Calibrated via `CR-07` (`E-M37`: `C1` 0/0, `C2` 3/0, `C9` 0/0) | T-Q02 |
+| NFR-Q3 | Matte regression against stored baselines | IoU ≥ 0.98 on 3 frames per clip | Confirmed via `CR-07` (`E-M37` measured `0.9989–1.0000` across all clips) | T-Q03 |
 
 ### 4.6 Compatibility, install and compliance
 
@@ -151,7 +151,7 @@ Details in `03`.
 |---|---|---|---|---|
 | NFR-C1 | Supported platform | Windows 10/11 x64; NVIDIA GPU with ≥ 4 GB VRAM; driver supporting CUDA 12.6. Tested only on the reference PC | E-M09, E-R02 | T-I05 |
 | NFR-C2 | Editor compatibility | Default matte works as an external matte in DaVinci Resolve | PENDING (P-04); E-R11 | T-C01 |
-| NFR-I1 | Clean install and uninstall | nothing left in the install folder or `%LOCALAPPDATA%\VMT` (models only if the user chose to keep them) | Research (E-R02, E-R15) | T-I01 |
+| NFR-I1 | Clean install and uninstall | nothing left in the portable/install folder, `%LOCALAPPDATA%\VMT`, or `HKCU\Software\VMT` (models only if the user chose to keep them) | `CR-08`, `P-11` (`E-M36`, `E-M40`) | T-I01 |
 | NFR-L1 | Licence compliance | all licence texts shipped; non-commercial notice shown | E-R04 | T-I04 |
 | NFR-S1 | Privacy | no telemetry, no outbound traffic except model download | Owner requirement | T-I03 |
 

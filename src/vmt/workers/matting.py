@@ -8,6 +8,7 @@ Runs MatAnyone 2 strictly offline in FP32 on crop chunks under the 3.2 GB
 from __future__ import annotations
 
 import inspect
+import json
 import math
 import os
 import queue
@@ -25,7 +26,6 @@ from numpy.typing import NDArray
 from vmt.core.errors import (
     BadInputError,
     ErrorCode,
-    ModelMissingError,
     VmtError,
     exception_to_vmt_error,
 )
@@ -90,6 +90,80 @@ class Matter(Protocol):
     def unload(self) -> None: ...
 
 
+_DEFAULT_MATANYONE2_CFG: dict[str, Any] = {
+    "cfg": {
+        "amp": False,
+        "chunk_size": -1,
+        "flip_aug": False,
+        "long_term": {
+            "buffer_tokens": 2000,
+            "count_usage": True,
+            "max_mem_frames": 10,
+            "max_num_tokens": 10000,
+            "min_mem_frames": 5,
+            "num_prototypes": 128,
+        },
+        "max_internal_size": -1,
+        "max_mem_frames": 5,
+        "mem_every": 5,
+        "model": {
+            "pretrained_resnet": False,
+            "aux_loss": {
+                "query": {"enabled": True, "weight": 0.01},
+                "sensory": {"enabled": True, "weight": 0.01},
+            },
+            "embed_dim": 256,
+            "key_dim": 64,
+            "mask_decoder": {"up_dims": [256, 128, 128, 64, 16]},
+            "mask_encoder": {"final_dim": 256, "type": "resnet18"},
+            "object_summarizer": {
+                "add_pe": True,
+                "embed_dim": "${model.object_transformer.embed_dim}",
+                "num_summaries": "${model.object_transformer.num_queries}",
+            },
+            "object_transformer": {
+                "embed_dim": "${model.embed_dim}",
+                "ff_dim": 2048,
+                "num_blocks": 3,
+                "num_heads": 8,
+                "num_queries": 16,
+                "pixel_self_attention": {"add_pe_to_qkv": [True, True, False]},
+                "query_self_attention": {"add_pe_to_qkv": [True, True, False]},
+                "read_from_memory": {"add_pe_to_qkv": [True, True, False]},
+                "read_from_past": {"add_pe_to_qkv": [True, True, False]},
+                "read_from_pixel": {
+                    "add_pe_to_qkv": [True, True, False],
+                    "input_add_pe": False,
+                    "input_norm": False,
+                },
+                "read_from_query": {
+                    "add_pe_to_qkv": [True, True, False],
+                    "output_norm": False,
+                },
+            },
+            "pixel_dim": 256,
+            "pixel_encoder": {"ms_dims": [1024, 512, 256, 64, 3], "type": "resnet50"},
+            "pixel_mean": [0.485, 0.456, 0.406],
+            "pixel_pe_scale": 32,
+            "pixel_pe_temperature": 128,
+            "pixel_std": [0.229, 0.224, 0.225],
+            "sensory_dim": 256,
+            "value_dim": 256,
+        },
+        "output_dir": None,
+        "save_all": True,
+        "save_aux": False,
+        "save_scores": False,
+        "stagger_updates": 5,
+        "top_k": 30,
+        "use_all_masks": False,
+        "use_long_term": False,
+        "visualize": False,
+    },
+    "single_object": True,
+}
+
+
 class MatAnyone2Matter:
     """Offline FP32 MatAnyone 2 backend enforcing D-04, D-06, P-07, and NFR-M1."""
 
@@ -117,20 +191,29 @@ class MatAnyone2Matter:
         self.unload()
         ckpt_path = verify_model_weights("matanyone2", override_path=self._ckpt_override)
         snapshot_dir = ckpt_path.parent
-        if not (snapshot_dir / CONFIG_FILENAME).is_file():
-            raise ModelMissingError(
-                f"Model 'matanyone2' {CONFIG_FILENAME} missing beside '{ckpt_path.name}'."
-            )
+        cfg_file = snapshot_dir / CONFIG_FILENAME
+        if cfg_file.is_file():
+            raw_cfg: dict[str, Any] = json.loads(cfg_file.read_text(encoding="utf-8"))
+        else:
+            raw_cfg = _DEFAULT_MATANYONE2_CFG
 
-        # Strictly offline: never contact Hugging Face at runtime.
+        # Strictly offline: never contact Hugging Face or PyTorch Hub (TORCH_HOME) at runtime.
         os.environ["HF_HUB_OFFLINE"] = "1"
         self._guard.enforce_fp32()
         self._guard.pre_load_check(self.vram_estimate_bytes(0, 0))
 
         from matanyone2 import MatAnyone2  # type: ignore[import-untyped]
+        from omegaconf import OmegaConf
+        from safetensors.torch import load_file
+
+        cfg = OmegaConf.create(raw_cfg.get("cfg", _DEFAULT_MATANYONE2_CFG["cfg"]))
+        cfg.model.pretrained_resnet = False
+        single_object = bool(raw_cfg.get("single_object", True))
 
         with self._guard.guard_cuda_oom():
-            model = MatAnyone2.from_pretrained(str(snapshot_dir), local_files_only=True)
+            model = MatAnyone2(cfg, single_object=single_object)
+            state_dict = load_file(str(ckpt_path), device="cpu")
+            model.load_state_dict(state_dict, strict=False)
             model = model.to("cuda").eval()
         self._model = model
 

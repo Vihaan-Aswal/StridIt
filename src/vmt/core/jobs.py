@@ -123,6 +123,10 @@ class JobContext:
         self._on_progress = on_progress
 
     @property
+    def cancel_event(self) -> threading.Event:
+        return self._cancel_event
+
+    @property
     def cancelled(self) -> bool:
         return self._cancel_event.is_set()
 

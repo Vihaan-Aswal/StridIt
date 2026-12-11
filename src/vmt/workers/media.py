@@ -217,6 +217,10 @@ class MediaWorker(WorkerBase):
 
         out_dir = Path(_require_str(msg.payload.get("dir"), "dir"))
         out_dir.mkdir(parents=True, exist_ok=True)
+        raw_file_offset = msg.payload.get("file_offset", 0)
+        file_offset = _require_int(raw_file_offset, "file_offset")
+        if file_offset < 0:
+            raise BadInputError(f"file_offset must be >= 0, got {file_offset}")
 
         crop_w = x1 - x0
         crop_h = y1 - y0
@@ -231,7 +235,7 @@ class MediaWorker(WorkerBase):
             else:
                 crop_rgb = np.ascontiguousarray(crop, dtype=np.uint8)
             jpeg_bytes = _encode_jpeg_q95(crop_rgb)
-            (out_dir / f"{offset:05d}.jpg").write_bytes(jpeg_bytes)
+            (out_dir / f"{file_offset + offset:05d}.jpg").write_bytes(jpeg_bytes)
 
         return {"dir": str(out_dir), "count": count}
 

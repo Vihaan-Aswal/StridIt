@@ -15,13 +15,16 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from typing import Any
 
 from vmt.core.errors import (
     BadInputError,
+    CancelledError,
     InternalError,
     MessageKey,
     VmtError,
@@ -120,6 +123,7 @@ class WorkerSupervisor:
         *,
         handshake_timeout: float = 5.0,
         is_restart: bool = False,
+        cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Spawn ``python -m vmt.workers <role>`` and complete the handshake."""
         with self._lock:
@@ -185,9 +189,25 @@ class WorkerSupervisor:
             handle.reader_thread.start()
             handle.stderr_thread.start()
 
-        # Complete handshake
-        reply = self.send_command(role, "sys.handshake", {}).result(timeout=handshake_timeout)
-        return dict(reply.payload)
+        # Complete handshake (cancellable when cancel_event is provided)
+        fut = self.send_command(role, "sys.handshake", {})
+        if cancel_event is None:
+            reply = fut.result(timeout=handshake_timeout)
+            return dict(reply.payload)
+        deadline = time.monotonic() + handshake_timeout
+        while True:
+            if cancel_event.is_set():
+                self.stop_worker(role, timeout=0.3)
+                raise CancelledError(f"Cancelled starting worker {role!r}")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                self.stop_worker(role, timeout=0.3)
+                raise FutureTimeoutError(f"Timed out waiting for {role!r} handshake")
+            try:
+                reply = fut.result(timeout=min(0.05, remaining))
+                return dict(reply.payload)
+            except FutureTimeoutError:
+                continue
 
     def send_command(
         self,
@@ -239,6 +259,15 @@ class WorkerSupervisor:
 
         handle.reader_thread.join(timeout=1.0)
         handle.stderr_thread.join(timeout=1.0)
+
+        # Ensure no caller remains blocked on pending futures after stop_worker()
+        stop_err = CancelledError(f"Worker {role!r} stopped")
+        with self._lock:
+            remaining = list(handle.pending.values())
+            handle.pending.clear()
+        for fut in remaining:
+            if not fut.done():
+                fut.set_exception(stop_err)
 
     def shutdown_all(self) -> None:
         """Stop all running workers cleanly so zero orphan processes remain."""
@@ -292,7 +321,15 @@ class WorkerSupervisor:
             if not stopping.is_set():
                 logger.warning("IPC reader error for worker %s: %s", role, exc)
         finally:
-            if not stopping.is_set():
+            if stopping.is_set():
+                stop_err = CancelledError(f"Worker {role!r} stopped")
+                with self._lock:
+                    remaining = list(pending.values())
+                    pending.clear()
+                for fut in remaining:
+                    if not fut.done():
+                        fut.set_exception(stop_err)
+            else:
                 # Unexpected exit -> fail pending futures and emit crash event (NFR-R1)
                 rc = proc.poll()
                 if rc is None:

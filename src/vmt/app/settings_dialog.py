@@ -61,8 +61,8 @@ class SettingsDialog(QDialog):
         root = QVBoxLayout(self)
         root.setSpacing(10)
 
-        # 1. Storage & Paths
-        storage_box = QGroupBox("Storage & Paths", self)
+        # 1. Storage Paths
+        storage_box = QGroupBox("Storage Paths", self)
         storage_form = QFormLayout(storage_box)
 
         self.data_root_label = QLabel(

@@ -12,9 +12,11 @@ import contextlib
 import dataclasses
 import logging
 import shutil
+import sys
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Literal
@@ -29,6 +31,7 @@ from PySide6.QtGui import (
     QColor,
     QDragEnterEvent,
     QDropEvent,
+    QIcon,
     QImage,
     QKeySequence,
     QPalette,
@@ -129,6 +132,28 @@ from vmt.pipeline.segments import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def load_app_icon() -> QIcon | None:
+    """Locate bundled ``vmt.ico`` for the Qt window/dialog icon (M6B-01)."""
+    candidates: list[Path] = []
+    meipass: object = getattr(sys, "_MEIPASS", None)
+    if isinstance(meipass, str) and meipass:
+        candidates.append(Path(meipass) / "vmt.ico")
+    exe_dir = Path(sys.executable).resolve().parent
+    candidates.extend(
+        [
+            exe_dir / "_internal" / "vmt.ico",
+            exe_dir / "vmt.ico",
+            Path(r"D:\Video Masking Project Downloads\build\vmt.ico"),
+        ]
+    )
+    for cand in candidates:
+        if cand.is_file():
+            icon = QIcon(str(cand))
+            if not icon.isNull():
+                return icon
+    return None
 
 
 def apply_dark_palette(app: QApplication) -> None:
@@ -273,6 +298,7 @@ class MainWindow(QMainWindow):
         self._matte_error_msg: str | None = None
         self._matting_load_lock = threading.Lock()
         self._matting_loaded = False
+        self._matting_loaded_budget_mp: float | None = None
         self._matte_run_seq: int = 0
         self._active_matte_run_id: int | None = None
         self._cancelling_matte: bool = False
@@ -332,6 +358,7 @@ class MainWindow(QMainWindow):
                 self._matte_done_event.set()
             elif msg.name == "worker.crashed":
                 self._matting_loaded = False
+                self._matting_loaded_budget_mp = None
                 self._matte_error_msg = "Matting worker stopped unexpectedly."
                 self._matte_done_event.set()
             return
@@ -462,6 +489,7 @@ class MainWindow(QMainWindow):
 
         view_menu = mb.addMenu("&View")
         self.zoom_fit_action = QAction("Zoom &Fit", self)
+        self.zoom_fit_action.setShortcut(QKeySequence("Ctrl+0"))
         self.zoom_fit_action.triggered.connect(lambda: self.viewer_panel.fit_to_view())
         view_menu.addAction(self.zoom_fit_action)
 
@@ -470,7 +498,7 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.zoom_100_action)
 
         self.zoom_in_action = QAction("Zoom &In", self)
-        self.zoom_in_action.setShortcut(QKeySequence("Ctrl+="))
+        self.zoom_in_action.setShortcuts([QKeySequence("Ctrl+="), QKeySequence("Ctrl++")])
         self.zoom_in_action.triggered.connect(lambda: self.viewer_panel.zoom_by(1.25))
         view_menu.addAction(self.zoom_in_action)
 
@@ -1513,7 +1541,7 @@ class MainWindow(QMainWindow):
                 self._matting_loaded = False
             self._tracker_loaded = False
             self._loaded_tracker_seg = None
-            self._status_msg_sig.emit("JOBS: Loading tracker model...")
+            self._status_msg_sig.emit("JOBS: Loading EdgeTAM model (first run)...")
             if not self.supervisor.is_running("tracker"):
                 self.supervisor.start_worker("tracker", handshake_timeout=30.0)
             self.supervisor.send_command(
@@ -1523,9 +1551,39 @@ class MainWindow(QMainWindow):
             ).result(timeout=90.0)
             self._tracker_loaded = True
 
-    def _ensure_matting_loaded(self, budget_mp: float) -> None:
+    def _force_stop_matting_worker(self) -> None:
+        """Stop or kill the matting worker promptly so cancel never hangs (T-U02)."""
+        if not self.supervisor.is_running("matting"):
+            self._matting_loaded = False
+            self._matting_loaded_budget_mp = None
+            self._matte_done_event.set()
+            return
+        if self._matting_loaded:
+            with contextlib.suppress(Exception):
+                self.supervisor.send_command("matting", "matte.cancel", {}).result(timeout=0.6)
+            if self._matte_done_event.wait(timeout=0.5):
+                return
+        with contextlib.suppress(Exception):
+            self.supervisor.stop_worker("matting", timeout=0.4)
+        self._matting_loaded = False
+        self._matting_loaded_budget_mp = None
+        self._matte_done_event.set()
+
+    def _ensure_matting_loaded(
+        self,
+        budget_mp: float,
+        *,
+        ctx: JobContext | None = None,
+    ) -> None:
         with self._matting_load_lock:
-            if self._matting_loaded and self.supervisor.is_running("matting"):
+            if ctx is not None:
+                ctx.check_cancelled()
+            if (
+                self._matting_loaded
+                and self.supervisor.is_running("matting")
+                and self._matting_loaded_budget_mp is not None
+                and abs(self._matting_loaded_budget_mp - float(budget_mp)) < 1e-6
+            ):
                 return
             # D-07: stop tracker GPU worker before starting matting
             if self.supervisor.is_running("tracker"):
@@ -1533,16 +1591,46 @@ class MainWindow(QMainWindow):
                 self.supervisor.stop_worker("tracker", timeout=2.0)
                 self._tracker_loaded = False
                 self._loaded_tracker_seg = None
+            if ctx is not None:
+                ctx.check_cancelled()
             self._matting_loaded = False
+            self._matting_loaded_budget_mp = None
             self._status_msg_sig.emit("JOBS: Loading matting model...")
             if not self.supervisor.is_running("matting"):
-                self.supervisor.start_worker("matting", handshake_timeout=30.0)
-            self.supervisor.send_command(
+                self.supervisor.start_worker(
+                    "matting",
+                    handshake_timeout=30.0,
+                    cancel_event=ctx.cancel_event if ctx is not None else None,
+                )
+            if ctx is not None:
+                ctx.check_cancelled()
+            fut = self.supervisor.send_command(
                 "matting",
                 "matte.load",
                 {"vram_cap_gb": self.config.vram_cap_gb, "budget_mp": budget_mp},
-            ).result(timeout=120.0)
+            )
+            deadline = time.monotonic() + 120.0
+            while True:
+                if ctx is not None and ctx.cancelled:
+                    with contextlib.suppress(Exception):
+                        self.supervisor.stop_worker("matting", timeout=0.3)
+                    self._matting_loaded = False
+                    self._matting_loaded_budget_mp = None
+                    raise CancelledError("Matting cancelled during model load")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    with contextlib.suppress(Exception):
+                        self.supervisor.stop_worker("matting", timeout=0.3)
+                    self._matting_loaded = False
+                    self._matting_loaded_budget_mp = None
+                    raise FutureTimeoutError("Timed out loading matting model")
+                try:
+                    fut.result(timeout=min(0.05, remaining))
+                    break
+                except FutureTimeoutError:
+                    continue
             self._matting_loaded = True
+            self._matting_loaded_budget_mp = float(budget_mp)
 
     def _on_matting_quality_changed(self, budget_mp: float) -> None:
         self.config = dataclasses.replace(self.config, matting_budget_mp=float(budget_mp))
@@ -2069,7 +2157,7 @@ class MainWindow(QMainWindow):
         if not non_empty:
             return 0, False
 
-        self._ensure_matting_loaded(budget_mp)
+        self._ensure_matting_loaded(budget_mp, ctx=ctx)
         total_refined = 0
         was_cancelled = False
         tail_full_alphas: dict[int, NDArray[np.uint8]] = {}
@@ -2108,18 +2196,35 @@ class MainWindow(QMainWindow):
                     )
                 cv2.imwrite(str(first_mask_png), seed_crop)
 
-                self.supervisor.send_command(
-                    "media",
-                    "media.crop_chunk",
-                    {
-                        "start": plan.start_frame,
-                        "count": plan.count,
-                        "box": plan.crop_box.to_list(),
-                        "out_w": plan.matte_w,
-                        "out_h": plan.matte_h,
-                        "dir": str(in_dir),
-                    },
-                ).result(timeout=180.0)
+                crop_batch_size = 4
+                for sub_offset in range(0, plan.count, crop_batch_size):
+                    ctx.check_cancelled()
+                    batch_n = min(crop_batch_size, plan.count - sub_offset)
+                    crop_fut = self.supervisor.send_command(
+                        "media",
+                        "media.crop_chunk",
+                        {
+                            "start": plan.start_frame + sub_offset,
+                            "count": batch_n,
+                            "box": plan.crop_box.to_list(),
+                            "out_w": plan.matte_w,
+                            "out_h": plan.matte_h,
+                            "dir": str(in_dir),
+                            "file_offset": sub_offset,
+                        },
+                    )
+                    crop_deadline = time.monotonic() + 180.0
+                    while True:
+                        if ctx.cancelled:
+                            raise CancelledError("Matting cancelled during crop preparation")
+                        rem = crop_deadline - time.monotonic()
+                        if rem <= 0.0:
+                            raise FutureTimeoutError("Timed out preparing matting crop chunk")
+                        try:
+                            crop_fut.result(timeout=min(0.05, rem))
+                            break
+                        except FutureTimeoutError:
+                            continue
                 ctx.check_cancelled()
 
                 self._matte_done_event.clear()
@@ -2138,14 +2243,7 @@ class MainWindow(QMainWindow):
 
                 while not self._matte_done_event.wait(timeout=0.05):
                     if ctx.cancelled:
-                        with contextlib.suppress(Exception):
-                            self.supervisor.send_command("matting", "matte.cancel", {}).result(
-                                timeout=1.5
-                            )
-                        if not self._matte_done_event.wait(timeout=1.0):
-                            with contextlib.suppress(Exception):
-                                self.supervisor.stop_worker("matting", timeout=0.5)
-                            self._matting_loaded = False
+                        self._force_stop_matting_worker()
                         was_cancelled = True
                         break
 
@@ -2310,18 +2408,9 @@ class MainWindow(QMainWindow):
         self.cancel_job_btn.setVisible(True)
         self.jobs_label.setText("JOBS: Matting (0%)")
 
-        def _force_cancel() -> None:
-            if self.supervisor.is_running("matting"):
-                with contextlib.suppress(Exception):
-                    self.supervisor.send_command("matting", "matte.cancel", {}).result(timeout=1.5)
-                if not self._matte_done_event.wait(timeout=0.5):
-                    with contextlib.suppress(Exception):
-                        self.supervisor.stop_worker("matting", timeout=0.5)
-                    self._matting_loaded = False
-                    self._matte_done_event.set()
-
         def _run_matte(ctx: JobContext) -> None:
             total_refined = 0
+            emitted = False
             try:
                 total_refined, was_cancelled = self._run_matting_range_blocking(
                     ctx,
@@ -2334,23 +2423,30 @@ class MainWindow(QMainWindow):
                     resolved_budget,
                     run_id=run_id,
                 )
+                emitted = True
                 self._matte_done_sig.emit(run_id, total_refined, was_cancelled)
             except CancelledError:
+                emitted = True
                 self._matte_done_sig.emit(run_id, total_refined, True)
                 raise
             except VmtError as exc:
+                emitted = True
                 self._matte_failed_sig.emit(run_id, "Matting Failed", format_error_for_user(exc))
                 raise
             except Exception as exc:
                 err = exception_to_vmt_error(exc)
+                emitted = True
                 self._matte_failed_sig.emit(run_id, "Matting Failed", format_error_for_user(err))
                 raise
+            finally:
+                if not emitted:
+                    self._matte_done_sig.emit(run_id, total_refined, True)
 
         job_id = self.jobs.submit(
             "Refine Matte",
             _run_matte,
             uses_gpu=True,
-            on_force_cancel=_force_cancel,
+            on_force_cancel=self._force_stop_matting_worker,
         )
         self._active_job_id = job_id
         return job_id
@@ -2455,20 +2551,25 @@ class MainWindow(QMainWindow):
         self.export_progress_bar.setRange(0, max(1, request.frame_count))
         self.export_progress_bar.setValue(0)
         self.export_progress_bar.setVisible(True)
+        self.cancel_job_btn.setText("Cancel")
+        self.cancel_job_btn.setEnabled(True)
         self.cancel_job_btn.setVisible(True)
         self.jobs_label.setText(f"JOBS: Exporting {request.dest.name} (0%)")
 
         def _force_cancel() -> None:
-            with contextlib.suppress(Exception):
-                if self.supervisor.is_running("matting"):
-                    self.supervisor.send_command("matting", "matte.cancel", {}).result(timeout=1.5)
-            with contextlib.suppress(Exception):
-                if self.supervisor.is_running("export"):
-                    self.supervisor.send_command("export", "export.abort", {}).result(timeout=1.5)
+            if self.supervisor.is_running("matting"):
+                self._force_stop_matting_worker()
+            if self.supervisor.is_running("export"):
+                try:
+                    self.supervisor.send_command("export", "export.abort", {}).result(timeout=0.8)
+                except Exception:
+                    with contextlib.suppress(Exception):
+                        self.supervisor.stop_worker("export", timeout=0.4)
 
         def _run_export(ctx: JobContext) -> None:
             partial_path: Path | None = None
             t0 = time.perf_counter()
+            emitted = False
             try:
                 # Auto-refine tracked frames when Final Quality is selected and alpha is absent
                 if (
@@ -2550,6 +2651,7 @@ class MainWindow(QMainWindow):
                 )
                 if partial_path is not None:
                     session.clear_partial(partial_path)
+                emitted = True
                 self._export_done_sig.emit(str(fin.payload["path"]))
             except CancelledError:
                 with contextlib.suppress(Exception):
@@ -2559,6 +2661,7 @@ class MainWindow(QMainWindow):
                         )
                 if partial_path is not None:
                     session.clear_partial(partial_path)
+                emitted = True
                 self._export_cancelled_sig.emit()
                 raise
             except VmtError as exc:
@@ -2569,6 +2672,7 @@ class MainWindow(QMainWindow):
                         )
                 if partial_path is not None:
                     session.clear_partial(partial_path)
+                emitted = True
                 self._export_failed_sig.emit("Export Failed", format_error_for_user(exc))
                 raise
             except Exception as exc:
@@ -2580,8 +2684,12 @@ class MainWindow(QMainWindow):
                 if partial_path is not None:
                     session.clear_partial(partial_path)
                 err = exception_to_vmt_error(exc)
+                emitted = True
                 self._export_failed_sig.emit("Export Failed", format_error_for_user(err))
                 raise
+            finally:
+                if not emitted:
+                    self._export_cancelled_sig.emit()
 
         job_id = self.jobs.submit(
             f"Export {request.dest.name}",
@@ -2605,7 +2713,7 @@ class MainWindow(QMainWindow):
             self.tools_panel.set_matting_cancelling()
         self.jobs_label.setText("JOBS: Cancelling...")
         threading.Thread(
-            target=lambda: self.jobs.cancel(job_id, kill_timeout_sec=1.0),
+            target=lambda: self.jobs.cancel(job_id, kill_timeout_sec=0.6),
             name="vmt-cancel",
             daemon=True,
         ).start()

@@ -107,6 +107,32 @@ def _sample_seed_anchors(
     return anchors
 
 
+@contextlib.contextmanager
+def _offline_timm_backbone() -> Any:
+    """Force ``pretrained=False`` in EdgeTAM's ``TimmBackbone`` so timm never hits HF Hub."""
+    import sam2.modeling.backbones.timm as sam2_timm  # type: ignore[import-not-found]
+    import timm
+    import timm.models as timm_models
+
+    orig_sam2 = sam2_timm.create_model
+    orig_timm = timm.create_model
+    orig_models = timm_models.create_model
+
+    def _no_pretrained(*args: Any, **kwargs: Any) -> Any:
+        kwargs["pretrained"] = False
+        return orig_sam2(*args, **kwargs)
+
+    sam2_timm.create_model = _no_pretrained
+    timm.create_model = _no_pretrained
+    timm_models.create_model = _no_pretrained
+    try:
+        yield
+    finally:
+        sam2_timm.create_model = orig_sam2
+        timm.create_model = orig_timm
+        timm_models.create_model = orig_models
+
+
 def _percentile(values: list[float], pct: float) -> float:
     if not values:
         return 0.0
@@ -168,7 +194,7 @@ class TrackerWorker(WorkerBase):
         _ensure_sam2_connected_components_fallback()
         from sam2.build_sam import build_sam2_video_predictor  # type: ignore[import-not-found]
 
-        with guard.guard_cuda_oom():
+        with guard.guard_cuda_oom(), _offline_timm_backbone():
             try:
                 predictor = build_sam2_video_predictor(
                     "configs/edgetam.yaml",

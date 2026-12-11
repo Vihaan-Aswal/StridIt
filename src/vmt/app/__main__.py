@@ -7,7 +7,7 @@ import sys
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
-from vmt.app.main_window import MainWindow, apply_dark_palette
+from vmt.app.main_window import MainWindow, apply_dark_palette, load_app_icon
 from vmt.core.config import load_config
 from vmt.core.identity import APP_NAME
 from vmt.core.logging_setup import configure_logging, shutdown_logging
@@ -19,6 +19,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     app = QApplication(sys.argv if argv is None else argv)
     app.setApplicationName(APP_NAME)
+    icon = load_app_icon()
+    if icon is not None:
+        app.setWindowIcon(icon)
     apply_dark_palette(app)
 
     cfg = load_config()

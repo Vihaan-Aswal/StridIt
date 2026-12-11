@@ -36,9 +36,15 @@ LICENSES_FILE = Path(
 
 datas: list[tuple[str, str]] = [
     (str(REPO_ROOT / "third_party" / "licenses"), "third_party/licenses"),
+    (str(SRC_DIR / "vmt" / "core" / "models.json"), "vmt/core"),
 ]
 if LICENSES_FILE.is_file():
     datas.append((str(LICENSES_FILE), "."))
+
+ICON_FILE = os.environ.get("VMT_ICON_FILE", "").strip()
+VERSION_FILE = os.environ.get("VMT_VERSION_FILE", "").strip()
+if ICON_FILE and Path(ICON_FILE).is_file():
+    datas.append((ICON_FILE, "."))
 
 datas += collect_data_files("sam2")
 datas += collect_data_files("matanyone2")
@@ -89,9 +95,6 @@ a = Analysis(
     optimize=0,
 )
 pyz = PYZ(a.pure)
-
-ICON_FILE = os.environ.get("VMT_ICON_FILE", "").strip()
-VERSION_FILE = os.environ.get("VMT_VERSION_FILE", "").strip()
 
 exe = EXE(
     pyz,

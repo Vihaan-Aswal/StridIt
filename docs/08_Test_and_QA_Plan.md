@@ -82,7 +82,7 @@ Additional public-domain Xiph clips for A/B runs: `Johnny`, `KristenAndSara`, `v
 | T-P02 | NFR-P2, FR-T02 | Track 300 frames of C9 at proxy 720p | Median ≥ 5 fps | M3 |
 | T-P03 | NFR-P3, FR-M02 | Drag the slider across 1000 frames of C9 and C10 | p95 ≤ 33 ms | M1 |
 | T-P04 | NFR-P4, FR-F01 | Final quality on 300 frames of C9 | ≤ 0.65 s/frame end-to-end | M5 |
-| T-P05 | NFR-P5 | Final quality on 300 frames of C10 | Record only; value becomes the NFR-P5 target via CR (P-09) | M5 |
+| T-P05 | NFR-P5 | Final quality on 4K clips (`C10`, `C2`) at 0.42 MP crop | ≤ 0.65 s/frame (`CR-06`, `P-09`) | M5, M7 |
 | T-P06 | FR-F05 | Final preview of 24 frames from the current frame of C9, models not yet loaded | Completes within 40 s (initial, judgment) and shows a matte for every frame | M5 |
 
 ### 5.3 Resources
@@ -106,15 +106,15 @@ Additional public-domain Xiph clips for A/B runs: `Johnny`, `KristenAndSara`, `v
 | T-D05 | FR-E04 | Choose an export larger than free space minus 1 GB (small virtual disk) | Export blocked with the message in `07` | M2 |
 | T-D06 | FR-Y05, NFR-D3 | Generate 20 MB of log lines | At most 3 files of 5 MB | M0 |
 | T-D07 | FR-E07 | Export twice to the same destination; export when a same-name file exists | Default name `<source>_matte_<preset>`; the second export asks before touching anything; nothing is overwritten silently | M2 |
-| T-D08 | P-12, NFR-F3 | Kill the app at about 50% of a Final export; relaunch | No leftovers beyond the policy chosen in P-12; if resume is offered, the finished output has the same frame count and size as an uninterrupted run and IoU ≥ 0.98 against it | M5 |
+| T-D08 | P-12, NFR-F3 | Kill the export/app at about 50% of a Final export; relaunch / sweep | `.partial` deleted, no file at final path, and clean re-export matches frame count/size with IoU ≥ 0.98 (`CR-05`) | M5, M7 |
 
 ### 5.5 Quality
 
 | ID | Req | Procedure | Pass | M |
 |---|---|---|---|---|
 | T-Q01 | NFR-Q1, FR-T04 | Draft tracking on the "must track" clips with stored prompts | 0 lost-track frames | M3 |
-| T-Q02 | NFR-Q2 | Flicker flags on all clips, Draft and Final | Report only at first; threshold set at M7 | M7 |
-| T-Q03 | NFR-Q3 | Compare matte on 3 stored frames per clip with the accepted baseline | IoU ≥ 0.98 (initial) | M7 |
+| T-Q02 | NFR-Q2 | Flicker flags on all clips, Draft and Final | ≤ 2% of frames on single-subject must-track clips (`C1`, `C2`, `C9`); report-only on overlap/cut/dropout clips (`CR-07`) | M7 |
+| T-Q03 | NFR-Q3 | Compare matte on 3 stored frames per clip with the accepted baseline | IoU ≥ 0.98 (`CR-07`) | M7 |
 | T-Q04 | P-05, FR-F02 | Final on a clip needing ≥ 2 chunks; compare alpha difference at chunk boundaries with neighbouring frames | No visible pop; boundary difference not above 1.5x the median neighbouring-frame difference (initial threshold) | M5 |
 | T-Q05 | FR-F04 | On C1 and C9 compare plain upscale vs edge filter, standard vs High detail, at 100% and 200% | Owner sign-off; results recorded as E-Mnn | M5 |
 | T-Q06 | FR-C01, FR-C04 | Add clicks on frame f; re-propagate | Masks outside the affected span byte-identical; locked frames unchanged | M4 |
@@ -130,7 +130,7 @@ Additional public-domain Xiph clips for A/B runs: `Johnny`, `KristenAndSara`, `v
 
 | ID | Req | Procedure | Pass | M |
 |---|---|---|---|---|
-| T-I01 | FR-Y07, NFR-I1 | Install, run, uninstall; list the install folder, `%LOCALAPPDATA%\VMT`, and the registry keys before and after | Nothing left (models only if kept by choice) | M6 |
+| T-I01 | FR-Y07, NFR-I1 | Portable `onedir` (`P-11`, `CR-08`) or installer: extract/install, run, remove; list folder, `%LOCALAPPDATA%\VMT`, and `HKCU\Software\VMT` | Nothing left (models only if kept by choice) | M6, M7 |
 | T-I02 | FR-Y01 | First-run download; cut the network halfway and resume; corrupt a file | Resume works; SHA-256 mismatch triggers re-download | M6 |
 | T-I03 | FR-Y01, FR-Y06, NFR-S1 | Disable the network; use all features; monitor connections during use | Everything works offline; no outbound connection except during the model download | M6 |
 | T-I04 | FR-Y03, NFR-L1 | Check shipped licence files and the About list against `11` | Every component listed with its licence text | M6 |

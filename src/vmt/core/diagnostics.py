@@ -6,6 +6,7 @@ directly from the PySide6 UI process.
 
 from __future__ import annotations
 
+import importlib
 import importlib.metadata
 import platform
 import re
@@ -19,17 +20,55 @@ from vmt.core.identity import APP_NAME, APP_VERSION
 from vmt.core.paths import get_data_root, get_log_file_path
 from vmt.pipeline.ffmpeg_utils import run_tool
 
-_USER_DIR_RE = re.compile(r"(?i)[A-Z]:[\\/]Users[\\/][^\\/\s\"']+")
+_USER_DIR_RE = re.compile(r"(?i)[A-Z]:[\\/](?:Users[\\/][^\\/\s\"'<>|]+|User-[^\\/\s\"'<>|]+)")
+_TRACEBACK_FILE_RE = re.compile(r'File\s+"[^"]+"')
 _MEDIA_PATH_RE = re.compile(
     r"(?i)(?:[A-Z]:[\\/]|\\\\)[^\r\n\"'<>|]*?\.(?:mp4|mov|mkv|avi|mxf|webm|m4v|vmt\.json)"
 )
+_WIN_DRIVE_PATH_RE = re.compile(r"(?i)[A-Z]:[\\/][^\r\n\"'<>|]+")
+_TORCH_VER_RE = re.compile(r"""__version__\s*=\s*['"]([^'"]+)['"]""")
+
+
+def _torch_version_without_import() -> str | None:
+    """Read PyTorch version from ``torch/version.py`` without importing ``torch`` in UI."""
+    search_roots: list[Path] = []
+    meipass: object = getattr(sys, "_MEIPASS", None)
+    if isinstance(meipass, str) and meipass:
+        search_roots.append(Path(meipass))
+    for entry in sys.path:
+        if entry:
+            search_roots.append(Path(entry))
+    for root in search_roots:
+        ver_file = root / "torch" / "version.py"
+        if ver_file.is_file():
+            try:
+                match = _TORCH_VER_RE.search(ver_file.read_text(encoding="utf-8", errors="replace"))
+                if match:
+                    return match.group(1)
+            except OSError:
+                pass
+    return None
 
 
 def _pkg_version(name: str) -> str:
     try:
         return importlib.metadata.version(name)
     except importlib.metadata.PackageNotFoundError:
-        return "not installed"
+        pass
+    if name == "torch":
+        found = _torch_version_without_import()
+        if found:
+            return found
+        return "bundled (worker-only)" if bool(getattr(sys, "frozen", False)) else "not installed"
+    if name in {"PySide6", "av"}:
+        try:
+            mod = importlib.import_module(name)
+            ver = getattr(mod, "__version__", None)
+            if isinstance(ver, str) and ver.strip():
+                return ver.strip()
+        except Exception:
+            pass
+    return "not installed"
 
 
 def _ffmpeg_version_line() -> str:
@@ -43,11 +82,15 @@ def _ffmpeg_version_line() -> str:
 
 
 def sanitize_log_text(text: str, *, include_media_paths: bool = False) -> str:
-    """Redact user profile names and (by default) media file paths from log text."""
+    """Redact user profile names and (by default) all local/media/traceback paths from log text."""
     out = text
     if not include_media_paths:
+        out = _TRACEBACK_FILE_RE.sub('File "<REDACTED_PATH>"', out)
         out = _MEDIA_PATH_RE.sub("<MEDIA_PATH>", out)
-    return _USER_DIR_RE.sub("<USER_DIR>", out)
+    out = _USER_DIR_RE.sub("<USER_DIR>", out)
+    if not include_media_paths:
+        out = _WIN_DRIVE_PATH_RE.sub("<PATH>", out)
+    return out
 
 
 def _read_log_tail(log_path: Path, max_lines: int) -> str:

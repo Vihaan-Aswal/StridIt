@@ -47,7 +47,7 @@ def _run_smoke_launch(report_path: Path | None) -> int:
     from PySide6.QtCore import Qt, QTimer
     from PySide6.QtWidgets import QApplication
 
-    from vmt.app.main_window import MainWindow, apply_dark_palette
+    from vmt.app.main_window import MainWindow, apply_dark_palette, load_app_icon
     from vmt.core.config import load_config
     from vmt.core.logging_setup import configure_logging, shutdown_logging
 
@@ -56,6 +56,9 @@ def _run_smoke_launch(report_path: Path | None) -> int:
     )
     app = QApplication([sys.executable])
     app.setApplicationName(APP_NAME)
+    icon = load_app_icon()
+    if icon is not None:
+        app.setWindowIcon(icon)
     apply_dark_palette(app)
 
     cfg = load_config()
