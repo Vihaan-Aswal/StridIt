@@ -1,0 +1,242 @@
+"""Project save/load/relink and crash-safe autosave controller (v0.2-A)."""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import threading
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import cv2
+import numpy as np
+from numpy.typing import NDArray
+from PySide6.QtWidgets import (
+    QFileDialog,
+)
+
+from vmt.core.errors import (
+    VmtError,
+    exception_to_vmt_error,
+    format_error_for_user,
+)
+from vmt.pipeline.mask_store import KeyFlag
+from vmt.pipeline.project import (
+    ProjectLockedKey,
+    ProjectMediaRef,
+    ProjectPrompt,
+    ProjectSettings,
+    VmtProject,
+    autosave_path,
+    decode_mask_b64,
+    encode_mask_b64,
+    find_autosave,
+    load_project,
+    relink_project_media,
+    save_project,
+)
+
+logger = logging.getLogger(__name__)
+
+
+if TYPE_CHECKING:
+    from vmt.app.main_window import MainWindow
+
+
+class ProjectController:
+    """Project save/load/relink and crash-safe autosave controller (v0.2-A)."""
+
+    def __init__(self, win: MainWindow) -> None:
+        self._win = win
+
+    def build_project(self) -> VmtProject:
+        """Build a ``VmtProject`` snapshot from the active clip, prompts, and locked keys."""
+        if self._win.current_source_info is None:
+            raise RuntimeError("No open clip for project save")
+        src_path = Path(str(self._win.current_source_info["path"]))
+        if self._win._cached_media_ref is None or self._win._cached_media_ref.path != str(src_path):
+            self._win._cached_media_ref = ProjectMediaRef.from_file(src_path)
+        media_ref = self._win._cached_media_ref
+
+        prompts: list[ProjectPrompt] = []
+        for fidx, (pts, box) in sorted(self._win._frame_prompts.items()):
+            prompts.append(ProjectPrompt(frame=fidx, points=tuple(pts), box=box))
+
+        locked_keys: list[ProjectLockedKey] = []
+        if self._win._mask_store is not None:
+            for fidx, flag in sorted(self._win._mask_store.list_states().items()):
+                if flag != "locked":
+                    continue
+                mask_u8 = self._win._mask_store.get_mask(fidx)
+                if mask_u8 is None:
+                    continue
+                locked_keys.append(
+                    ProjectLockedKey(
+                        frame=fidx,
+                        width=self._win._mask_store.width,
+                        height=self._win._mask_store.height,
+                        mask_rle_zlib_base64=encode_mask_b64(mask_u8),
+                    )
+                )
+
+        settings = ProjectSettings(
+            quality=self._win.config.quality_default,
+            preset=self._win.config.matte_preset_default,
+            matting_budget_mp=self._win.tools_panel.selected_matting_budget_mp(),
+            refine_edges=self._win.config.refine_edges,
+            in_frame=self._win.in_frame,
+            out_frame=self._win.out_frame,
+        )
+        return VmtProject(
+            version=1,
+            media=media_ref,
+            prompts=tuple(prompts),
+            locked_keys=tuple(locked_keys),
+            settings=settings,
+        )
+
+    def save_project_file(self, path: Path) -> Path:
+        """Atomically save the current session to ``path`` (M4-06, FR-S03)."""
+        proj = self._win.build_project()
+        save_project(path, proj)
+        self._win._project_path = path
+        self._win._project_dirty = False
+        self._win.jobs_label.setText(f"JOBS: Saved {path.name}")
+        return path
+
+    def _apply_project_data(self, proj: VmtProject) -> None:
+        self._win._frame_prompts.clear()
+        for p in proj.prompts:
+            self._win._frame_prompts[p.frame] = (list(p.points), p.box)
+
+        if self._win._mask_store is not None and proj.locked_keys:
+            batch_put: dict[int, tuple[NDArray[np.uint8], KeyFlag]] = {}
+            for lk in proj.locked_keys:
+                w = lk.width if lk.width > 0 else self._win._mask_store.width
+                h = lk.height if lk.height > 0 else self._win._mask_store.height
+                mask_u8 = decode_mask_b64(lk.mask_rle_zlib_base64, width=w, height=h)
+                if mask_u8.shape != (self._win._mask_store.height, self._win._mask_store.width):
+                    mask_u8 = np.ascontiguousarray(
+                        cv2.resize(
+                            mask_u8,
+                            (self._win._mask_store.width, self._win._mask_store.height),
+                            interpolation=cv2.INTER_NEAREST,
+                        ),
+                        dtype=np.uint8,
+                    )
+                batch_put[lk.frame] = (mask_u8, "locked")
+                self._win._strip_states[lk.frame] = "locked"
+            self._win._mask_store.put_masks_batch(batch_put, force=True)
+            self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
+
+        self._win.in_frame = proj.settings.in_frame
+        self._win.out_frame = proj.settings.out_frame
+        self._win.playback.set_range(self._win.in_frame, self._win.out_frame)
+        self._win.timeline_bar.set_range(self._win.in_frame, self._win.out_frame)
+        self._win.tools_panel.set_matting_budget_mp(proj.settings.matting_budget_mp)
+
+    def _finish_load_project(
+        self,
+        proj: VmtProject,
+        path: Path,
+        *,
+        relink_resolver: Callable[[VmtProject], Path | None] | None = None,
+    ) -> bool:
+        media_path = Path(proj.media.path)
+        if not media_path.is_file():
+            resolved: Path | None = None
+            if relink_resolver is not None:
+                resolved = relink_resolver(proj)
+            elif self._win._show_error_dialogs:
+                chosen, _ = QFileDialog.getOpenFileName(
+                    self._win,
+                    f"Relink Missing Media ({media_path.name})",
+                    "",
+                    "Video Files (*.mp4 *.mov *.mkv *.avi *.webm *.m4v);;All Files (*)",
+                )
+                if chosen:
+                    resolved = Path(chosen)
+            if resolved is None or not relink_project_media(proj, resolved):
+                self._win._show_error(
+                    "Missing Media",
+                    f"Source video '{media_path.name}' was not found or did not match.",
+                )
+                return False
+            media_path = resolved
+
+        self._win._pending_project = proj
+        self._win._project_path = (
+            path if path != autosave_path(self._win.workspace.data_root) else None
+        )
+        self._win.open_video(media_path)
+        return True
+
+    def load_project_file(
+        self,
+        path: Path,
+        *,
+        relink_resolver: Callable[[VmtProject], Path | None] | None = None,
+    ) -> bool:
+        """Load a ``.vmt.json`` project, relinking missing media if needed (M4-06, T-U05)."""
+        try:
+            proj = load_project(path)
+        except VmtError as exc:
+            self._win._show_error("Cannot Open Project", format_error_for_user(exc))
+            return False
+        return self._win._finish_load_project(proj, path, relink_resolver=relink_resolver)
+
+    def load_project_file_async(self, path: Path) -> None:
+        """Parse ``.vmt.json`` off the Qt main thread before opening media (M4-06)."""
+        self._win.jobs_label.setText(f"JOBS: Opening {path.name}...")
+
+        def _bg() -> None:
+            try:
+                proj = load_project(path)
+                self._win._project_loaded_sig.emit(proj, str(path))
+            except VmtError as exc:
+                self._win._project_load_failed_sig.emit(
+                    "Cannot Open Project", format_error_for_user(exc)
+                )
+            except Exception as exc:
+                self._win._project_load_failed_sig.emit(
+                    "Cannot Open Project", format_error_for_user(exception_to_vmt_error(exc))
+                )
+
+        threading.Thread(target=_bg, name="vmt-open-project", daemon=True).start()
+
+    def _on_project_loaded_ui(self, proj_obj: object, path_str: str) -> None:
+        proj: VmtProject = proj_obj  # type: ignore[assignment]
+        self._win._finish_load_project(proj, Path(path_str))
+
+    def _on_project_load_failed_ui(self, title: str, message: str) -> None:
+        self._win.jobs_label.setText("JOBS: idle")
+        self._win._show_error(title, message)
+
+    def write_autosave(self) -> Path | None:
+        """Write crash-safe autosave under ``data_root/autosave/`` (M4-06)."""
+        if self._win.current_source_info is None:
+            return None
+        p = autosave_path(self._win.workspace.data_root)
+        proj = self._win.build_project()
+        save_project(p, proj)
+        self._win._project_dirty = False
+        return p
+
+    def _on_autosave_timer(self) -> None:
+        if self._win._project_dirty and self._win.current_source_info is not None:
+            with contextlib.suppress(Exception):
+                self._win.write_autosave()
+
+    def has_recoverable_autosave(self) -> bool:
+        return find_autosave(self._win.workspace.data_root) is not None
+
+    def recover_autosave(
+        self,
+        *,
+        relink_resolver: Callable[[VmtProject], Path | None] | None = None,
+    ) -> bool:
+        p = find_autosave(self._win.workspace.data_root)
+        if p is None:
+            return False
+        return self._win.load_project_file(p, relink_resolver=relink_resolver)

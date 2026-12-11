@@ -18,6 +18,7 @@ States what the app may include and distribute, and how it is packaged. **This i
 | PySide6 (Qt for Python) | `LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only` | n/a | Verify the LGPL conditions (dynamic linking, licence text) at M6 | VERIFIED (PB-02 wheel metadata) |
 | Other runtime deps (`hydra-core`, `omegaconf`, `einops`, `huggingface_hub`, `safetensors`, `scipy`, `ImageIO`, `requests`, `PyYAML`, `tqdm`, `timm`) | `hydra-core`, `einops`, `tqdm`: MIT; `huggingface_hub`, `safetensors`, `requests`, `timm`: Apache-2.0; `omegaconf`, `scipy`: BSD-3-Clause; `ImageIO`: BSD-2-Clause | n/a | Include permissive licence texts/notices at M6 | VERIFIED (PB-02/PB-09 wheel metadata) |
 | PyInstaller | `GPLv2-or-later` with a special exception allowing use to build and distribute non-free (including commercial) programs | n/a | Build tool only (not imported at runtime); verify bootloader terms at M6 | VERIFIED (PB-07 wheel metadata, `6.22.3`) |
+| pytest-xdist | MIT | n/a | Dev/test runner only (never bundled) | VERIFIED (v0.2-A wheel metadata, `3.9.0`) |
 
 ## 3. Distribution rules
 

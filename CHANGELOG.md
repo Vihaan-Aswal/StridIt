@@ -6,6 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `v0.2-A` (branch `v0.2`, uncommitted for review): Added `docs/V02_Upgrade_Plan.md`; extracted `EditController`, `TrackController`, `MatteController`, `ExportController`, `ProjectController`, `shell_builder.py`, and `UiJobStateMachine` under `src/vmt/app/controllers/` (`main_window.py` `2,992` -> `992` lines); added typed IPC payload schemas (`src/vmt/core/ipc_schemas.py`); installed `pytest-xdist==3.9.0`, added `tests/helpers.py`, mocked `torch` in unit `VramGuard` test, and marked GPU integration tests (`@pytest.mark.gpu` + `xdist_group("gpu")`) for a `12.5 s` fast unit loop; ran `MatAnyone-E` eager FP32 benchmark spike (`spikes/bench_matanyone_e.py`, `E-M44`: `1.51–1.53×` faster & `-1.15 GB` NVML VRAM at `0.94 MP`).
 - `PB-01`: Initial repository scaffolding (`src/vmt/`, `tests/`, `spikes/`, `third_party/licenses/`), `.gitignore`, `pyproject.toml`, `CONTRIBUTING.md`, `TASKS.md`, and `CHANGELOG.md`.
 - `PB-05`: Isolated working name and application identifiers in `src/vmt/core/identity.py` (`P-17`) with unit tests in `tests/unit/test_identity.py`.
 - `PB-06`: Documented minimum Windows NVIDIA driver versions for CUDA 12.6 (`>= 560.76` GA, `>= 560.94` Update 1/2) from NVIDIA release notes in `docs/12_Evidence_and_Decisions.md` (`E-R17`, `P-15`).

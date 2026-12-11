@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from PySide6.QtWidgets import QApplication
 
+from tests.helpers import wait_until
 from vmt.app.main_window import MainWindow
 from vmt.core.config import AppConfig
 from vmt.core.errors import CancelledError
@@ -220,14 +221,7 @@ def _setup_window_with_masks(
 
 def _pump_until(pred: Any, *, timeout_s: float = 2.0) -> bool:
     app = _app()
-    deadline = time.perf_counter() + timeout_s
-    while time.perf_counter() < deadline:
-        app.processEvents()
-        if pred():
-            return True
-        time.sleep(0.01)
-    app.processEvents()
-    return bool(pred())
+    return wait_until(pred, timeout=timeout_s, interval=0.01, process_events=app.processEvents)
 
 
 def test_supervisor_stop_worker_unblocks_pending_future() -> None:

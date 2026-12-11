@@ -29,6 +29,8 @@ from vmt.pipeline.matting import (
     prepare_first_mask_crop,
 )
 
+pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
+
 CLIPS_DIR = Path(r"D:\Video Masking Project Downloads\footage\clips")
 C1_CLIP = CLIPS_DIR / "C1_hair.mp4"
 C1_PROMPT_SRC = (1051.0, 543.0)  # catalog.json frame-0 prompt on 1920x1080

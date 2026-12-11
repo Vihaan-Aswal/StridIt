@@ -22,6 +22,8 @@ from vmt.core.supervisor import GpuWorkerConflictError, WorkerSupervisor
 from vmt.pipeline.mask_store import MaskStore
 from vmt.pipeline.segments import plan_segments
 
+pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
+
 logger = logging.getLogger(__name__)
 
 CLIPS_DIR = Path(r"D:\Video Masking Project Downloads\footage\clips")

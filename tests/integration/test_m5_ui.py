@@ -1,5 +1,8 @@
 """Fast offscreen UI integration tests for M5 Final Quality Matting wiring.
 
+import pytest
+
+
 Covers ToolsPanel Refine Matte + quality selector (M3-09 gate), ViewerWidget
 true 0-255 soft-alpha compositing, D-07 tracker-to-matting hand-off, MaskStore
 soft-alpha + MaskStateStrip 'refined' state, cooperative cancel, and Final vs
@@ -17,6 +20,7 @@ from typing import Any
 
 import cv2
 import numpy as np
+import pytest
 from PySide6.QtCore import QEventLoop
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
@@ -27,6 +31,8 @@ from vmt.app.viewer import _compose_overlay_image
 from vmt.core.hardware import GpuInfo, HardwareReport
 from vmt.core.protocol import Message, make_event, make_result
 from vmt.core.workspace import WorkspaceManager
+
+pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
 
 
 def _ensure_offscreen_app() -> QApplication:

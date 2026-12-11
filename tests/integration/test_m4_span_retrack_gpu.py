@@ -15,6 +15,8 @@ from vmt.app.main_window import MainWindow
 from vmt.core.models import DEV_EDGETAM_DEFAULT
 from vmt.core.workspace import WorkspaceManager
 
+pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
+
 C9_CLIP = Path(r"D:\Video Masking Project Downloads\footage\clips\C9_person_1080p.mp4")
 
 

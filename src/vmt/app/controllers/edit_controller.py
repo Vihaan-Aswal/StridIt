@@ -1,0 +1,587 @@
+"""Prompt capture, brush/eraser commits, undo/redo, and range mask edits (v0.2-A)."""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING
+
+import cv2
+import numpy as np
+from numpy.typing import NDArray
+from PySide6.QtWidgets import (
+    QMessageBox,
+)
+
+from vmt.app.viewer import ToolMode
+from vmt.pipeline.mask_edit import (
+    BatchMaskEdit,
+    DirtyRoi,
+    MaskPatchEdit,
+    PromptEdit,
+    apply_patch,
+    make_mask_patch_edit,
+)
+from vmt.pipeline.mask_store import KeyFlag
+from vmt.pipeline.segments import (
+    SegmentPlan,
+    find_mask_gaps,
+    plan_segments,
+)
+
+logger = logging.getLogger(__name__)
+
+
+if TYPE_CHECKING:
+    from vmt.app.main_window import MainWindow
+
+
+class EditController:
+    """Prompt capture, brush/eraser commits, undo/redo, and range mask edits (v0.2-A)."""
+
+    def __init__(self, win: MainWindow) -> None:
+        self._win = win
+
+    def _on_tool_selected(self, mode_str: str) -> None:
+        mode: ToolMode = mode_str  # type: ignore[assignment]
+        self._win.viewer_panel.set_tool_mode(mode)
+        self._win.tools_panel.set_tool_mode(mode)
+
+    def _on_point_prompted(self, px: float, py: float, label: int) -> None:
+        if not self._win.hardware.ai_ready:
+            self._win._show_error(
+                "AI Unavailable", self._win.ai_disabled_reason or "GPU unavailable."
+            )
+            return
+        if self._win.current_source_info is None or self._win._mask_store is None:
+            return
+        idx = self._win.playback.current_frame
+        pts, box = self._win._frame_prompts.get(idx, ([], None))
+        if not pts and box is None and idx not in self._win._frame_seed_masks:
+            existing = self._win._mask_store.get_mask(idx)
+            if existing is not None and int(np.count_nonzero(existing)) > 0:
+                self._win._frame_seed_masks[idx] = existing.copy()
+        new_pts = [*pts, (px, py, label)]
+        self._win._undo_stack.push(
+            PromptEdit(
+                frame_idx=idx,
+                before_points=tuple(pts),
+                before_box=box,
+                after_points=tuple(new_pts),
+                after_box=box,
+            )
+        )
+        self._win._frame_prompts[idx] = (new_pts, box)
+        self._win.viewer_panel.set_prompts(new_pts, box, frame_index=idx)
+        self._win._run_prompt_async(idx)
+
+    def _on_prompt_stroke_finished(self, sampled_obj: object, label: int) -> None:
+        if not self._win.hardware.ai_ready:
+            self._win._show_error(
+                "AI Unavailable", self._win.ai_disabled_reason or "GPU unavailable."
+            )
+            return
+        if self._win.current_source_info is None or self._win._mask_store is None:
+            return
+        sampled: list[tuple[float, float]] = sampled_obj  # type: ignore[assignment]
+        if not sampled:
+            return
+        idx = self._win.playback.current_frame
+        pts, box = self._win._frame_prompts.get(idx, ([], None))
+        if not pts and box is None and idx not in self._win._frame_seed_masks:
+            existing = self._win._mask_store.get_mask(idx)
+            if existing is not None and int(np.count_nonzero(existing)) > 0:
+                self._win._frame_seed_masks[idx] = existing.copy()
+        new_pts = [*pts, *[(x, y, label) for x, y in sampled]]
+        self._win._undo_stack.push(
+            PromptEdit(
+                frame_idx=idx,
+                before_points=tuple(pts),
+                before_box=box,
+                after_points=tuple(new_pts),
+                after_box=box,
+            )
+        )
+        self._win._frame_prompts[idx] = (new_pts, box)
+        self._win.viewer_panel.set_prompts(new_pts, box, frame_index=idx)
+        self._win._run_prompt_async(idx)
+
+    def _on_box_prompted(self, x0: float, y0: float, x1: float, y1: float) -> None:
+        if not self._win.hardware.ai_ready:
+            self._win._show_error(
+                "AI Unavailable", self._win.ai_disabled_reason or "GPU unavailable."
+            )
+            return
+        if self._win.current_source_info is None or self._win._mask_store is None:
+            return
+        idx = self._win.playback.current_frame
+        pts, box = self._win._frame_prompts.get(idx, ([], None))
+        new_box = (x0, y0, x1, y1)
+        self._win._undo_stack.push(
+            PromptEdit(
+                frame_idx=idx,
+                before_points=tuple(pts),
+                before_box=box,
+                after_points=tuple(pts),
+                after_box=new_box,
+            )
+        )
+        self._win._frame_prompts[idx] = (pts, new_box)
+        self._win.viewer_panel.set_prompts(pts, new_box, frame_index=idx)
+        self._win._run_prompt_async(idx)
+
+    def _on_brush_stroke_started(self) -> None:
+        if self._win._mask_store is None:
+            return
+        idx = self._win.playback.current_frame
+        alpha = self._win._mask_store.get_alpha(idx)
+        if alpha is not None:
+            self._win._pre_stroke_mask = alpha.copy()
+            self._win._pre_stroke_target = "alpha"
+            self._win._pre_stroke_had_alpha = True
+        else:
+            existing = self._win._mask_store.get_mask(idx)
+            self._win._pre_stroke_mask = (
+                existing.copy()
+                if existing is not None
+                else np.zeros(
+                    (self._win._mask_store.height, self._win._mask_store.width), dtype=np.uint8
+                )
+            )
+            self._win._pre_stroke_target = "mask"
+            self._win._pre_stroke_had_alpha = False
+        self._win._pre_stroke_key_flag = self._win._mask_store.get_key_flag(idx)
+        self._win._pre_stroke_strip_state = self._win._strip_states.get(idx)
+        self._win.viewer_panel.set_mask(self._win._pre_stroke_mask.copy())
+
+    def _on_brush_stroke_finished(self, edited_obj: object, roi_obj: object) -> None:
+        if self._win._mask_store is None or self._win._pre_stroke_mask is None:
+            return
+        idx = self._win.playback.current_frame
+        edited_u8: NDArray[np.uint8] = edited_obj  # type: ignore[assignment]
+        roi: DirtyRoi = roi_obj  # type: ignore[assignment]
+        before_u8 = self._win._pre_stroke_mask
+        if edited_u8.shape != before_u8.shape:
+            edited_u8 = np.ascontiguousarray(
+                cv2.resize(
+                    edited_u8,
+                    (before_u8.shape[1], before_u8.shape[0]),
+                    interpolation=cv2.INTER_LINEAR,
+                ),
+                dtype=np.uint8,
+            )
+        patch = make_mask_patch_edit(
+            idx,
+            self._win._pre_stroke_target,
+            before_u8,
+            edited_u8,
+            roi,
+            prev_key_flag=self._win._pre_stroke_key_flag,
+            prev_strip_state=self._win._pre_stroke_strip_state,
+            had_alpha_before=self._win._pre_stroke_had_alpha,
+        )
+        self._win._undo_stack.push(patch)
+        self._win._pre_stroke_mask = None
+
+        if self._win._pre_stroke_target == "alpha":
+            self._win._mask_store.put_alpha(idx, edited_u8)
+            bin_u8 = np.ascontiguousarray((edited_u8 > 127).astype(np.uint8) * np.uint8(255))
+            self._win._mask_store.put_mask(idx, bin_u8, key_flag="locked", force=True)
+        else:
+            self._win._mask_store.put_mask(idx, edited_u8, key_flag="locked", force=True)
+            self._win._mask_store.delete_alpha(idx)
+
+        self._win._strip_states[idx] = "locked"
+        self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
+
+    def _apply_prompt_state(
+        self,
+        idx: int,
+        pts: list[tuple[float, float, int]],
+        box: tuple[float, float, float, float] | None,
+    ) -> None:
+        if pts or box is not None:
+            self._win._frame_prompts[idx] = (pts, box)
+            self._win._prompt_reset_frames.add(idx)
+            self._win.viewer_panel.set_prompts(pts, box, frame_index=idx)
+            if self._win.hardware.ai_ready:
+                self._win._run_prompt_async(idx)
+        else:
+            self._win._frame_prompts.pop(idx, None)
+            self._win._prompt_reset_frames.add(idx)
+            self._win.viewer_panel.set_prompts([], None, frame_index=idx)
+            seed = self._win._frame_seed_masks.pop(idx, None)
+            if seed is not None and self._win._mask_store is not None:
+                self._win._mask_store.put_mask(idx, seed, key_flag="ai", force=True)
+                self._win._strip_states[idx] = "ai"
+                self._win.viewer_panel.set_mask(seed)
+            else:
+                self._win.viewer_panel.set_mask(None)
+                if self._win._mask_store is not None:
+                    self._win._mask_store.delete_mask(idx)
+                self._win._strip_states.pop(idx, None)
+            self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
+
+    def _apply_patch_record(
+        self,
+        rec: MaskPatchEdit,
+        *,
+        reverse: bool,
+    ) -> tuple[bool, NDArray[np.uint8] | None]:
+        """Apply a single patch edit; returns ``(applied, viewer_mask_or_None)``."""
+        if self._win._mask_store is None:
+            return False, None
+        idx = rec.frame_idx
+        target_flag_raw = rec.prev_key_flag if reverse else rec.new_key_flag
+        target_state = rec.prev_strip_state if reverse else rec.new_strip_state
+
+        if target_flag_raw is None:
+            self._win._mask_store.delete_mask(idx)
+            self._win._strip_states.pop(idx, None)
+            return True, None
+
+        patch_bytes = rec.before_zlib if reverse else rec.after_zlib
+        kflag: KeyFlag = "locked" if target_flag_raw == "locked" else "ai"
+        if rec.target == "alpha":
+            cur = self._win._mask_store.get_alpha(idx)
+            base = (
+                cur
+                if cur is not None
+                else np.zeros(
+                    (self._win._mask_store.height, self._win._mask_store.width), dtype=np.uint8
+                )
+            )
+            restored = apply_patch(base, rec.roi, patch_bytes)
+            self._win._mask_store.put_alpha(idx, restored)
+            bin_u8 = np.ascontiguousarray((restored > 127).astype(np.uint8) * np.uint8(255))
+            self._win._mask_store.put_mask(idx, bin_u8, key_flag=kflag, force=True)
+        else:
+            cur = self._win._mask_store.get_mask(idx)
+            base = (
+                cur
+                if cur is not None
+                else np.zeros(
+                    (self._win._mask_store.height, self._win._mask_store.width), dtype=np.uint8
+                )
+            )
+            restored = apply_patch(base, rec.roi, patch_bytes)
+            self._win._mask_store.put_mask(idx, restored, key_flag=kflag, force=True)
+            self._win._mask_store.delete_alpha(idx)
+
+        if target_state is None:
+            self._win._strip_states.pop(idx, None)
+        else:
+            self._win._strip_states[idx] = target_state
+        return True, restored
+
+    def _apply_batch_edit(self, rec: BatchMaskEdit, *, reverse: bool) -> None:
+        if self._win._mask_store is None:
+            return
+        items = tuple(reversed(rec.edits)) if reverse else rec.edits
+        cur_f = self._win.playback.current_frame
+        cur_touched = False
+        cur_viewer_mask: NDArray[np.uint8] | None = None
+        to_delete: list[int] = []
+        to_put: dict[int, tuple[NDArray[np.uint8], KeyFlag]] = {}
+        h, w = self._win._mask_store.height, self._win._mask_store.width
+
+        for item in items:
+            idx = item.frame_idx
+            target_flag_raw = item.prev_key_flag if reverse else item.new_key_flag
+            target_state = item.prev_strip_state if reverse else item.new_strip_state
+            if target_flag_raw is None:
+                to_delete.append(idx)
+                self._win._strip_states.pop(idx, None)
+                if idx == cur_f:
+                    cur_touched = True
+                    cur_viewer_mask = None
+                continue
+            if item.target == "alpha":
+                ok, res = self._win._apply_patch_record(item, reverse=reverse)
+                if ok and idx == cur_f:
+                    cur_touched = True
+                    cur_viewer_mask = res
+                continue
+            patch_bytes = item.before_zlib if reverse else item.after_zlib
+            base = np.zeros((h, w), dtype=np.uint8)
+            restored = apply_patch(base, item.roi, patch_bytes)
+            kflag: KeyFlag = "locked" if target_flag_raw == "locked" else "ai"
+            to_put[idx] = (restored, kflag)
+            if target_state is None:
+                self._win._strip_states.pop(idx, None)
+            else:
+                self._win._strip_states[idx] = target_state
+            if idx == cur_f:
+                cur_touched = True
+                cur_viewer_mask = restored
+
+        if to_delete:
+            self._win._mask_store.delete_frames_batch(to_delete)
+        if to_put:
+            self._win._mask_store.put_masks_batch(to_put, force=True, delete_alpha=True)
+        self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
+        if cur_touched:
+            self._win.viewer_panel.set_mask(cur_viewer_mask)
+
+    def undo_edit(self) -> bool:
+        """Revert the most recent mask brush/eraser, range, or prompt edit (M4-04, T-U03)."""
+        rec = self._win._undo_stack.undo()
+        if rec is None:
+            return False
+        if isinstance(rec, PromptEdit):
+            if self._win.playback.current_frame != rec.frame_idx:
+                self._win.playback.set_current_frame(rec.frame_idx, emit=True)
+            self._win._apply_prompt_state(rec.frame_idx, list(rec.before_points), rec.before_box)
+            self._win._project_dirty = True
+            return True
+
+        if isinstance(rec, BatchMaskEdit):
+            self._win._apply_batch_edit(rec, reverse=True)
+            self._win._project_dirty = True
+            return True
+
+        ok, restored = self._win._apply_patch_record(rec, reverse=True)
+        if not ok:
+            return False
+        self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
+        if self._win.playback.current_frame == rec.frame_idx:
+            self._win.viewer_panel.set_mask(restored)
+        self._win._project_dirty = True
+        return True
+
+    def redo_edit(self) -> bool:
+        """Re-apply the most recently undone mask, range, or prompt edit (M4-04, T-U03)."""
+        rec = self._win._undo_stack.redo()
+        if rec is None:
+            return False
+        if isinstance(rec, PromptEdit):
+            if self._win.playback.current_frame != rec.frame_idx:
+                self._win.playback.set_current_frame(rec.frame_idx, emit=True)
+            self._win._apply_prompt_state(rec.frame_idx, list(rec.after_points), rec.after_box)
+            self._win._project_dirty = True
+            return True
+
+        if isinstance(rec, BatchMaskEdit):
+            self._win._apply_batch_edit(rec, reverse=False)
+            self._win._project_dirty = True
+            return True
+
+        ok, restored = self._win._apply_patch_record(rec, reverse=False)
+        if not ok:
+            return False
+        self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
+        if self._win.playback.current_frame == rec.frame_idx:
+            self._win.viewer_panel.set_mask(restored)
+        self._win._project_dirty = True
+        return True
+
+    def _active_range_bounds(self) -> tuple[int, int]:
+        total = (
+            int(self._win.current_source_info.get("frame_count", 0))
+            if self._win.current_source_info
+            else 0
+        )
+        if total <= 0:
+            return 0, -1
+        lo = 0 if self._win.in_frame is None else max(0, min(self._win.in_frame, total - 1))
+        hi = (
+            total - 1
+            if self._win.out_frame is None
+            else max(0, min(self._win.out_frame, total - 1))
+        )
+        return (lo, hi) if lo <= hi else (hi, lo)
+
+    def clear_frame_mask(self, frame_idx: int | None = None) -> bool:
+        """Delete binary mask, soft alpha, key flag, and prompts on ``frame_idx`` (M4-05)."""
+        if self._win._mask_store is None:
+            return False
+        idx = self._win.playback.current_frame if frame_idx is None else frame_idx
+        h, w = self._win._mask_store.height, self._win._mask_store.width
+        before = self._win._mask_store.get_mask(idx)
+        prev_flag = self._win._mask_store.get_key_flag(idx)
+        prev_strip = self._win._strip_states.get(idx)
+        before_u8 = before if before is not None else np.zeros((h, w), dtype=np.uint8)
+        after_u8 = np.zeros((h, w), dtype=np.uint8)
+        patch = make_mask_patch_edit(
+            idx,
+            "mask",
+            before_u8,
+            after_u8,
+            (0, 0, w, h),
+            prev_key_flag=prev_flag,
+            prev_strip_state=prev_strip,
+            new_key_flag=None,
+            new_strip_state=None,
+        )
+        self._win._undo_stack.push(patch)
+        self._win._mask_store.delete_mask(idx)
+        self._win._frame_prompts.pop(idx, None)
+        self._win._frame_seed_masks.pop(idx, None)
+        self._win._strip_states.pop(idx, None)
+        self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
+        if self._win.playback.current_frame == idx:
+            self._win.viewer_panel.set_prompts([], None, frame_index=idx)
+            self._win.viewer_panel.set_mask(None)
+        self._win._project_dirty = True
+        return True
+
+    def copy_mask_from_neighbor(self, delta: int = -1) -> bool:
+        """Copy mask from ``current_frame + delta`` to current frame, undoable (M4-05)."""
+        if self._win._mask_store is None or self._win.current_source_info is None:
+            return False
+        total = int(self._win.current_source_info.get("frame_count", 0))
+        cur = self._win.playback.current_frame
+        src_idx = cur + delta
+        if src_idx < 0 or src_idx >= total:
+            return False
+        src_mask = self._win._mask_store.get_mask(src_idx)
+        if src_mask is None:
+            return False
+        h, w = self._win._mask_store.height, self._win._mask_store.width
+        before = self._win._mask_store.get_mask(cur)
+        before_u8 = before if before is not None else np.zeros((h, w), dtype=np.uint8)
+        after_u8 = src_mask.copy()
+        patch = make_mask_patch_edit(
+            cur,
+            "mask",
+            before_u8,
+            after_u8,
+            (0, 0, w, h),
+            prev_key_flag=self._win._mask_store.get_key_flag(cur),
+            prev_strip_state=self._win._strip_states.get(cur),
+        )
+        self._win._undo_stack.push(patch)
+        self._win._mask_store.put_mask(cur, after_u8, key_flag="locked", force=True)
+        self._win._mask_store.delete_alpha(cur)
+        self._win._strip_states[cur] = "locked"
+        self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
+        self._win.viewer_panel.set_mask(after_u8)
+        self._win._project_dirty = True
+        return True
+
+    def clear_masks_in_range(self, *, confirm_full: bool = False) -> int:
+        """Delete masks, alpha, and key flags in the active In/Out range in one batch (M4-05)."""
+        if self._win._mask_store is None:
+            return 0
+        if (
+            self._win.in_frame is None
+            and self._win.out_frame is None
+            and confirm_full
+            and self._win._show_error_dialogs
+        ):
+            ans = QMessageBox.question(
+                self._win,
+                "Clear All Masks?",
+                "No In/Out range is set. Clear all masks across the entire clip?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return 0
+        lo, hi = self._win._active_range_bounds()
+        if hi < lo:
+            return 0
+        h, w = self._win._mask_store.height, self._win._mask_store.width
+        after_u8 = np.zeros((h, w), dtype=np.uint8)
+        existing_map = self._win._mask_store.get_masks_in_range(lo, hi)
+        edits: list[MaskPatchEdit] = []
+        to_delete: list[int] = []
+        for idx in range(lo, hi + 1):
+            before = existing_map.get(idx)
+            prev_flag = self._win._mask_store.get_key_flag(idx)
+            has_a = self._win._mask_store.has_alpha(idx)
+            if before is None and prev_flag is None and not has_a:
+                continue
+            before_u8 = before if before is not None else np.zeros((h, w), dtype=np.uint8)
+            edits.append(
+                make_mask_patch_edit(
+                    idx,
+                    "mask",
+                    before_u8,
+                    after_u8,
+                    (0, 0, w, h),
+                    prev_key_flag=prev_flag,
+                    prev_strip_state=self._win._strip_states.get(idx),
+                    new_key_flag=None,
+                    new_strip_state=None,
+                )
+            )
+            to_delete.append(idx)
+            self._win._frame_prompts.pop(idx, None)
+            self._win._frame_seed_masks.pop(idx, None)
+            self._win._strip_states.pop(idx, None)
+        if not edits:
+            return 0
+        self._win._mask_store.delete_frames_batch(to_delete)
+        self._win._undo_stack.push(BatchMaskEdit(tuple(edits)))
+        self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
+        cur = self._win.playback.current_frame
+        if lo <= cur <= hi:
+            self._win.viewer_panel.set_prompts([], None, frame_index=cur)
+            self._win.viewer_panel.set_mask(None)
+        self._win._project_dirty = True
+        return len(edits)
+
+    def fill_mask_gaps_in_range(self) -> int:
+        """AI-track empty contiguous mask gaps inside the active In/Out range (M4-05)."""
+        if self._win._mask_store is None or self._win.current_source_info is None:
+            return 0
+        if not self._win.hardware.ai_ready:
+            self._win._show_error(
+                "AI Unavailable",
+                self._win.ai_disabled_reason or "GPU unavailable for AI gap tracking.",
+            )
+            return 0
+        lo, hi = self._win._active_range_bounds()
+        if hi < lo:
+            return 0
+        total_frames = int(self._win.current_source_info["frame_count"])
+        scan_lo = max(0, lo - 1)
+        scan_hi = min(total_frames - 1, hi + 1)
+        existing_map = self._win._mask_store.get_masks_in_range(scan_lo, scan_hi)
+        non_empty = [f for f, m in existing_map.items() if int(np.count_nonzero(m)) > 0]
+        gaps = find_mask_gaps(lo, hi, non_empty, total_frames=total_frames)
+        if not gaps:
+            self._win.jobs_label.setText("JOBS: No fillable mask gaps in range")
+            return 0
+
+        steps: list[tuple[SegmentPlan, int, tuple[int, int]]] = []
+        total_gap_frames = 0
+        for gap in gaps:
+            total_gap_frames += gap.count
+            p_lo = min(gap.seed_frame, gap.gap_start)
+            p_hi = max(gap.seed_frame, gap.gap_end)
+            segs = plan_segments(p_lo, p_hi, anchor_frame=gap.seed_frame, max_segment_frames=300)
+            for seg in segs:
+                steps.append((seg, gap.seed_frame, (gap.gap_start, gap.gap_end)))
+
+        self._win._launch_tracking_job("Fill Mask Gaps", steps, total_gap_frames)
+        return total_gap_frames
+
+    def undo_prompt(self) -> None:
+        if self._win.undo_edit():
+            return
+        idx = self._win.playback.current_frame
+        pts, box = self._win._frame_prompts.get(idx, ([], None))
+        if pts:
+            new_pts = pts[:-1]
+            if new_pts or box is not None:
+                self._win._frame_prompts[idx] = (new_pts, box)
+                self._win._prompt_reset_frames.add(idx)
+                self._win.viewer_panel.set_prompts(new_pts, box, frame_index=idx)
+                self._win._run_prompt_async(idx)
+            else:
+                self._win.clear_frame_prompts()
+        elif box is not None:
+            self._win.clear_frame_prompts()
+
+    def clear_frame_prompts(self) -> None:
+        idx = self._win.playback.current_frame
+        self._win._frame_prompts.pop(idx, None)
+        self._win._frame_seed_masks.pop(idx, None)
+        self._win._prompt_reset_frames.add(idx)
+        self._win.viewer_panel.set_prompts([], None, frame_index=idx)
+        self._win.viewer_panel.set_mask(None)
+        if self._win._mask_store is not None:
+            self._win._mask_store.delete_mask(idx)
+        self._win._strip_states.pop(idx, None)
+        self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)

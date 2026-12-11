@@ -24,6 +24,8 @@ from vmt.core.models import DEV_EDGETAM_DEFAULT
 from vmt.core.supervisor import WorkerSupervisor
 from vmt.core.workspace import WorkspaceManager
 
+pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
+
 
 def _ensure_offscreen_app() -> QApplication:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
