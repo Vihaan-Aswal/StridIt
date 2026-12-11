@@ -19,6 +19,7 @@ testpaths = ["tests"]
 addopts = "-q"
 markers = [
     "gpu: real-GPU integration tests (run serially)",
+    "xdist_group: pytest-xdist worker grouping for serialized GPU tests",
 ]
 
 [tool.ruff]

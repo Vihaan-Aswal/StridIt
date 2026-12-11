@@ -76,3 +76,26 @@ def compute_binary_iou(
     if union == 0:
         return 1.0
     return float(inter) / float(union)
+
+
+def detect_area_jump_frames(
+    areas: dict[int, int],
+    *,
+    threshold: float = 0.20,
+) -> list[int]:
+    """Return sorted frame indices where mask area jumps by more than ``threshold`` (T-Q02)."""
+    ordered = sorted(areas.keys())
+    flagged: list[int] = []
+    for i in range(1, len(ordered)):
+        prev_f = ordered[i - 1]
+        curr_f = ordered[i]
+        if curr_f != prev_f + 1:
+            continue
+        a_prev = max(0, int(areas[prev_f]))
+        a_curr = max(0, int(areas[curr_f]))
+        denom = max(a_prev, a_curr)
+        if denom == 0:
+            continue
+        if abs(a_curr - a_prev) / float(denom) > threshold:
+            flagged.append(curr_f)
+    return flagged

@@ -52,29 +52,31 @@ def plan_segments(
     seg_idx = 0
 
     # 1. Forward segments from anchor_frame -> end_frame
-    cur_start = anchor_frame
-    handoff: int | None = None
-    while True:
-        cur_end = min(end_frame, cur_start + max_segment_frames - 1)
-        plans.append(
-            SegmentPlan(
-                segment_index=seg_idx,
-                start_frame=cur_start,
-                end_frame=cur_end,
-                direction="forward",
-                handoff_from_frame=handoff,
+    # Skip emitting a redundant 1-frame forward segment when we only need to track backward.
+    if anchor_frame < end_frame or anchor_frame == start_frame:
+        cur_start = anchor_frame
+        handoff: int | None = None
+        while True:
+            cur_end = min(end_frame, cur_start + max_segment_frames - 1)
+            plans.append(
+                SegmentPlan(
+                    segment_index=seg_idx,
+                    start_frame=cur_start,
+                    end_frame=cur_end,
+                    direction="forward",
+                    handoff_from_frame=handoff,
+                )
             )
-        )
-        seg_idx += 1
-        if cur_end >= end_frame:
-            break
-        handoff = cur_end
-        cur_start = cur_end  # 1-frame overlap
+            seg_idx += 1
+            if cur_end >= end_frame:
+                break
+            handoff = cur_end
+            cur_start = cur_end  # 1-frame overlap
 
     # 2. Backward segments from anchor_frame -> start_frame (if anchor > start)
     if anchor_frame > start_frame:
         cur_end = anchor_frame
-        b_handoff: int | None = anchor_frame
+        b_handoff: int | None = anchor_frame if plans else None
         while True:
             cur_start = max(start_frame, cur_end - max_segment_frames + 1)
             plans.append(

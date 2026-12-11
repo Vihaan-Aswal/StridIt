@@ -40,6 +40,13 @@ COMPONENTS: tuple[ThirdPartyComponent, ...] = (
         notes="Code and checkpoints under Apache-2.0.",
     ),
     ThirdPartyComponent(
+        name="MatAnyone-E",
+        package_name=None,
+        license_name="S-Lab License 1.0 (Non-commercial use only)",
+        license_file="MatAnyone2_S-Lab-1.0.txt",
+        notes="Default matting engine (CR-09); MMLab@NTU non-commercial S-Lab License 1.0.",
+    ),
+    ThirdPartyComponent(
         name="MatAnyone 2",
         package_name=None,
         license_name="S-Lab License 1.0 (Non-commercial use only)",

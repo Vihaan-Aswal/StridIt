@@ -122,7 +122,17 @@ class SessionHandle:
                     else:
                         child.unlink(missing_ok=True)
         else:
-            shutil.rmtree(self.session_dir, ignore_errors=True)
+            for attempt in range(5):
+                try:
+                    shutil.rmtree(self.session_dir)
+                    break
+                except FileNotFoundError:
+                    break
+                except OSError:
+                    if attempt == 4:
+                        shutil.rmtree(self.session_dir, ignore_errors=True)
+                    else:
+                        time.sleep(0.05)
 
     def __enter__(self) -> SessionHandle:
         return self

@@ -18,6 +18,8 @@ from vmt.core.supervisor import (
     WorkerSupervisor,
 )
 
+pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
+
 
 def test_m0_05_echo_worker_handshake_ping_unknown_and_clean_exit() -> None:
     with WorkerSupervisor() as sup:

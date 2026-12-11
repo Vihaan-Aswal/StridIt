@@ -28,6 +28,7 @@ SHORTCUT_ENTRIES: tuple[tuple[str, str, str], ...] = (
     ("Tools", "[ / ]", "Decrease / Increase brush size"),
     ("Tools", "Shift+[ / Shift+]", "Decrease / Increase brush hardness"),
     ("Tracking", "T / Shift+T", "Track (smart bidirectional) / Track Backward"),
+    ("Tracking", "Ctrl+Right / Ctrl+Left", "Jump to next / previous flagged flicker frame"),
     ("Tracking", "Esc", "Cancel active job"),
     ("Edit", "Ctrl+Z", "Undo mask or prompt edit"),
     ("Edit", "Ctrl+Y / Ctrl+Shift+Z", "Redo mask or prompt edit"),

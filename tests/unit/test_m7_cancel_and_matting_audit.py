@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from PySide6.QtWidgets import QApplication
 
+from tests.helpers import wait_until
 from vmt.app.main_window import MainWindow
 from vmt.core.config import AppConfig
 from vmt.core.errors import CancelledError
@@ -153,6 +154,40 @@ class _FakeSupervisor:
             threading.Thread(target=_do_crop, daemon=True).start()
             return fut
 
+        if role == "media" and name == "media.crop_chunk_shm":
+            count = int(data["count"])
+
+            def _do_crop_shm() -> None:
+                if self.crop_delay_s > 0:
+                    time.sleep(self.crop_delay_s)
+                fut.set_result(
+                    make_result(name, "1", {"shm_name": data["shm_name"], "count": count})
+                )
+
+            threading.Thread(target=_do_crop_shm, daemon=True).start()
+            return fut
+
+        if role == "matting" and name == "matte.run_chunk_shm":
+            self._chunk_cancel.clear()
+            count = int(data["count"])
+            fut.set_result(make_result(name, "1", {"started": True, "count": count}))
+
+            def _do_chunk_shm() -> None:
+                for _i in range(count):
+                    if self._chunk_cancel.wait(timeout=self.chunk_delay_s):
+                        break
+                if self._on_event is not None:
+                    self._on_event(
+                        "matting",
+                        make_event(
+                            "matte.done",
+                            {"count": count, "cancelled": self._chunk_cancel.is_set()},
+                        ),
+                    )
+
+            threading.Thread(target=_do_chunk_shm, daemon=True).start()
+            return fut
+
         if role == "matting" and name == "matte.run_chunk":
             self._chunk_cancel.clear()
             out_dir = Path(str(data["out_dir"]))
@@ -220,14 +255,7 @@ def _setup_window_with_masks(
 
 def _pump_until(pred: Any, *, timeout_s: float = 2.0) -> bool:
     app = _app()
-    deadline = time.perf_counter() + timeout_s
-    while time.perf_counter() < deadline:
-        app.processEvents()
-        if pred():
-            return True
-        time.sleep(0.01)
-    app.processEvents()
-    return bool(pred())
+    return wait_until(pred, timeout=timeout_s, interval=0.01, process_events=app.processEvents)
 
 
 def test_supervisor_stop_worker_unblocks_pending_future() -> None:

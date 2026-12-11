@@ -26,7 +26,12 @@ from vmt.core.identity import THIRD_PARTY_LICENSES_FILENAME, UI_EXECUTABLE_NAME
 
 EXE_STEM = Path(UI_EXECUTABLE_NAME).stem
 DOWNLOADS_ROOT = Path(r"D:\Video Masking Project Downloads")
-FFMPEG_BIN = DOWNLOADS_ROOT / "tools" / "ffmpeg" / "bin"
+_FFMPEG_ESSENTIALS_BIN = DOWNLOADS_ROOT / "tools" / "ffmpeg_essentials" / "bin"
+FFMPEG_BIN = (
+    _FFMPEG_ESSENTIALS_BIN
+    if (_FFMPEG_ESSENTIALS_BIN / "ffmpeg.exe").is_file()
+    else (DOWNLOADS_ROOT / "tools" / "ffmpeg" / "bin")
+)
 LICENSES_FILE = Path(
     os.environ.get(
         "VMT_LICENSES_FILE",
@@ -47,6 +52,7 @@ if ICON_FILE and Path(ICON_FILE).is_file():
     datas.append((ICON_FILE, "."))
 
 datas += collect_data_files("sam2")
+datas += collect_data_files("matanyone_e")
 datas += collect_data_files("matanyone2")
 datas += collect_data_files("hydra")
 datas += collect_data_files("omegaconf")
@@ -62,11 +68,11 @@ hiddenimports: list[str] = [
     "timm.models.repvit",
     "pynvml",
     "av",
-    "scipy.ndimage",
 ]
 hiddenimports += collect_submodules("vmt")
 hiddenimports += collect_submodules("torchvision")
 hiddenimports += collect_submodules("sam2")
+hiddenimports += collect_submodules("matanyone_e")
 hiddenimports += collect_submodules("matanyone2")
 
 a = Analysis(
@@ -74,6 +80,7 @@ a = Analysis(
     pathex=[
         str(SRC_DIR),
         str(DOWNLOADS_ROOT / "src" / "EdgeTAM"),
+        str(DOWNLOADS_ROOT / "src" / "MatAnyone-E"),
         str(DOWNLOADS_ROOT / "src" / "MatAnyone2"),
     ],
     binaries=binaries,
@@ -90,10 +97,39 @@ a = Analysis(
         "IPython",
         "notebook",
         "jupyter",
+        "scipy",
+        "hf_xet",
     ],
     noarchive=False,
     optimize=0,
 )
+
+# Safe v0.2-C bundle trim (never touches torch\lib\*.dll)
+_DROP_BINARY_NAMES = {
+    "opengl32sw.dll",
+    "qt6quick.dll",
+    "qt6qml.dll",
+    "qt6qmlmeta.dll",
+    "qt6qmlmodels.dll",
+    "qt6qmlworkerscript.dll",
+    "qt6pdf.dll",
+}
+
+
+def _keep_bundle_entry(dest_name: str) -> bool:
+    norm = dest_name.replace("\\", "/").lower()
+    base = norm.rsplit("/", 1)[-1]
+    if base.startswith("opencv_videoio_ffmpeg") and base.endswith(".dll"):
+        return False
+    if base in _DROP_BINARY_NAMES:
+        return False
+    if "pyside6/translations/" in norm:
+        return False
+    return True
+
+
+a.binaries = [b for b in a.binaries if _keep_bundle_entry(b[0])]
+a.datas = [d for d in a.datas if _keep_bundle_entry(d[0])]
 pyz = PYZ(a.pure)
 
 exe = EXE(

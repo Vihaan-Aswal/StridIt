@@ -183,6 +183,7 @@ class ToolsPanel(QFrame):
         self.matte_quality_combo = QComboBox(content)
         self.matte_quality_combo.addItem("Standard (0.42 MP)", 0.42)
         self.matte_quality_combo.addItem("High Detail (0.94 MP)", 0.94)
+        self.matte_quality_combo.addItem("Ultra / Native (2.07 MP)", 2.07)
         self.matte_quality_combo.currentIndexChanged.connect(
             lambda: self.matting_quality_changed.emit(self.selected_matting_budget_mp())
         )
@@ -249,8 +250,25 @@ class ToolsPanel(QFrame):
         return float(self.matte_quality_combo.currentData())
 
     def set_matting_budget_mp(self, budget_mp: float) -> None:
-        idx = 1 if budget_mp >= 0.8 else 0
+        if budget_mp > 1.0 and self.matte_quality_combo.count() >= 3:
+            idx = 2
+        elif budget_mp >= 0.8:
+            idx = 1
+        else:
+            idx = 0
         self.matte_quality_combo.setCurrentIndex(idx)
+
+    def set_matting_engine(self, engine: str) -> None:
+        """Cap Ultra (2.07 MP) when fallback MatAnyone 2 engine is selected (CR-09)."""
+        allow_ultra = engine == "matanyone_e"
+        if not allow_ultra and self.matte_quality_combo.currentIndex() == 2:
+            self.matte_quality_combo.setCurrentIndex(1)
+        model = self.matte_quality_combo.model()
+        item_fn = getattr(model, "item", None)
+        if callable(item_fn):
+            item = item_fn(2)
+            if item is not None:
+                item.setEnabled(allow_ultra)
 
     def set_tool_mode(self, mode: ToolMode) -> None:
         mapping = {

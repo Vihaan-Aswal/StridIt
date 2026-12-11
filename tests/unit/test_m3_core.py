@@ -104,6 +104,16 @@ def test_plan_segments_forward_backward_and_overlap() -> None:
 def test_vram_guard_refuses_when_free_vram_below_need_plus_margin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import sys
+    import types
+
+    fake_cuda = types.SimpleNamespace(
+        is_available=lambda: True,
+        set_per_process_memory_fraction=lambda _f, _d: None,
+    )
+    fake_torch = types.SimpleNamespace(cuda=fake_cuda)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
     guard = VramGuard(cap_gb=3.2)
     low_snap = VramSnapshot(
         total_bytes=4 * 1024**3,

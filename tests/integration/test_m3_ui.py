@@ -24,6 +24,8 @@ from vmt.core.shm import ShmSenderChannel
 from vmt.core.workspace import WorkspaceManager
 from vmt.pipeline.fidelity import probe_export_fidelity
 
+pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
+
 
 def _ensure_offscreen_app() -> QApplication:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

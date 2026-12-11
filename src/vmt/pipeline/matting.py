@@ -20,9 +20,11 @@ from vmt.core.errors import BadInputError
 
 DEFAULT_MATTING_BUDGET_MP = 0.42
 HIGH_DETAIL_MATTING_BUDGET_MP = 0.94
-MAX_MATTING_PIXELS = 1_000_000  # D-06: whole-frame matting is forbidden
+ULTRA_MATTING_BUDGET_MP = 2.07
+MAX_MATTING_PIXELS = 1_000_000  # D-06: MatAnyone 2 cap (<= 0.94 MP)
+MAX_MATTING_PIXELS_ULTRA = 2_100_000  # CR-09: MatAnyone-E Ultra / Native cap (<= 2.07 MP)
 DEFAULT_CROP_MARGIN = 0.12
-DEFAULT_WASTE_SPLIT_THRESHOLD = 2.0
+DEFAULT_WASTE_SPLIT_THRESHOLD = 1.65
 DEFAULT_SINGLE_CHUNK_WASTE_LIMIT = 1.5
 DEFAULT_CHUNK_LENGTH = 48
 DEFAULT_CHUNK_OVERLAP = 4
@@ -133,6 +135,8 @@ def compute_matting_size(
     crop_w: int,
     crop_h: int,
     budget_mp: float = DEFAULT_MATTING_BUDGET_MP,
+    *,
+    max_pixels: int | None = None,
 ) -> tuple[int, int, float]:
     """Compute even matting input dimensions within ``budget_mp`` without upscaling.
 
@@ -144,7 +148,12 @@ def compute_matting_size(
     if budget_mp <= 0:
         raise BadInputError(f"budget_mp must be > 0, got {budget_mp}")
 
-    budget_px = min(float(MAX_MATTING_PIXELS), float(budget_mp) * 1_000_000.0)
+    cap_px = (
+        max_pixels
+        if max_pixels is not None
+        else (MAX_MATTING_PIXELS_ULTRA if budget_mp > 1.0 else MAX_MATTING_PIXELS)
+    )
+    budget_px = min(float(cap_px), float(budget_mp) * 1_000_000.0)
     crop_area = float(crop_w * crop_h)
     scale = min(1.0, math.sqrt(budget_px / crop_area))
 
@@ -467,6 +476,26 @@ def plan_matting_chunks(
             )
         )
     return indexed
+
+
+def select_dirty_matting_chunks(
+    chunks: list[MattingChunkPlan],
+    dirty_frames: set[int],
+) -> list[MattingChunkPlan]:
+    """Return only non-empty chunks whose frame span intersects ``dirty_frames`` (v0.2-B).
+
+    Includes any immediately following chunk whose ``overlap_prev`` region touches
+    a dirty frame so chunk boundary crossfades remain consistent.
+    """
+    if not dirty_frames:
+        return []
+    selected: list[MattingChunkPlan] = []
+    for plan in chunks:
+        if plan.empty or plan.crop_box is None:
+            continue
+        if any(plan.start_frame <= f <= plan.end_frame for f in dirty_frames):
+            selected.append(plan)
+    return selected
 
 
 def prepare_first_mask_crop(

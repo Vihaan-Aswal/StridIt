@@ -21,6 +21,7 @@ from vmt.core.errors import BadInputError
 from vmt.core.identity import shm_block_name
 
 MAX_UNACKED_BLOCKS = 4
+MAX_SHM_CHUNK_BYTES = 512 * 1024 * 1024  # 512 MiB cap for contiguous SHM chunk buffers
 
 PixelFormat = Literal["rgb24", "gray8", "rgba32"]
 BYTES_PER_PIXEL: dict[str, int] = {
@@ -204,6 +205,59 @@ class ShmSenderChannel:
                 shm.unlink()
 
     def __enter__(self) -> ShmSenderChannel:
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
+
+
+class ShmChunkBuffer:
+    """Context-managed contiguous SharedMemory block for zero-disk chunk streaming (v0.2-B).
+
+    Owner (``create=True``) allocates and unlinks on close; attachers (``create=False``)
+    only close their handle so the block remains live for the owner's lifetime.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        size_bytes: int = 0,
+        *,
+        create: bool = True,
+    ) -> None:
+        if create and size_bytes <= 0:
+            raise BadInputError(f"ShmChunkBuffer size_bytes must be > 0, got {size_bytes}")
+        if create and size_bytes > MAX_SHM_CHUNK_BYTES:
+            raise BadInputError(
+                f"ShmChunkBuffer size {size_bytes} exceeds cap ({MAX_SHM_CHUNK_BYTES})"
+            )
+        self._create = create
+        self._closed = False
+        self._shm = shared_memory.SharedMemory(
+            name=name,
+            create=create,
+            size=size_bytes if create else 0,
+        )
+        self.name = self._shm.name
+        self.nbytes = size_bytes if create else int(self._shm.size)
+
+    @property
+    def buf(self) -> memoryview:
+        if self._closed or self._shm.buf is None:
+            raise BadInputError(f"ShmChunkBuffer {self.name!r} is closed")
+        return self._shm.buf
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        with contextlib.suppress(OSError):
+            self._shm.close()
+        if self._create:
+            with contextlib.suppress(FileNotFoundError, OSError):
+                self._shm.unlink()
+
+    def __enter__(self) -> ShmChunkBuffer:
         return self
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:

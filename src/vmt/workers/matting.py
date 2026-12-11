@@ -30,6 +30,7 @@ from vmt.core.errors import (
     exception_to_vmt_error,
 )
 from vmt.core.identity import CONFIG_FILENAME
+from vmt.core.ipc_schemas import MatteLoadCmd, MatteRunChunkCmd, MatteRunChunkShmCmd
 from vmt.core.models import verify_model_weights
 from vmt.core.protocol import (
     Message,
@@ -38,13 +39,23 @@ from vmt.core.protocol import (
     make_result,
     read_message,
 )
-from vmt.pipeline.matting import DEFAULT_MATTING_BUDGET_MP, MAX_MATTING_PIXELS
+from vmt.core.shm import ShmChunkBuffer
+from vmt.pipeline.matting import (
+    DEFAULT_MATTING_BUDGET_MP,
+    MAX_MATTING_PIXELS,
+    MAX_MATTING_PIXELS_ULTRA,
+)
 from vmt.workers.base import WorkerBase
 from vmt.workers.vram_guard import (
     MATTING_042_ESTIMATE_BYTES,
     MATTING_094_ESTIMATE_BYTES,
+    MATTING_E_042_ESTIMATE_BYTES,
+    MATTING_E_094_ESTIMATE_BYTES,
+    MATTING_E_207_ESTIMATE_BYTES,
     VramGuard,
 )
+
+NVML_SAMPLE_EVERY = 16
 
 
 def _req_int(payload: dict[str, Any], key: str) -> int:
@@ -255,9 +266,10 @@ class MatAnyone2Matter:
         if sample is None:
             raise BadInputError(f"Failed to read first frame '{frame_paths[0].name}'")
         h, w = int(sample.shape[0]), int(sample.shape[1])
-        if w * h > MAX_MATTING_PIXELS:
+        if w * h > self._max_pixels_limit():
             raise BadInputError(
-                f"Matting crop {w}x{h} ({w * h} px) exceeds D-06 limit ({MAX_MATTING_PIXELS} px)"
+                f"Matting crop {w}x{h} ({w * h} px) exceeds D-06 limit "
+                f"({self._max_pixels_limit()} px)"
             )
 
         if mask_arr.shape != (h, w):
@@ -268,10 +280,110 @@ class MatAnyone2Matter:
         out_path = Path(out_dir)
         out_path.mkdir(parents=True, exist_ok=True)
 
-        import torch
+        def _read_disk_rgb(idx: int) -> NDArray[np.uint8]:
+            bgr = cv2.imread(str(frame_paths[idx]))
+            if bgr is None:
+                raise BadInputError(f"Failed to read frame '{frame_paths[idx].name}'")
+            return np.ascontiguousarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), dtype=np.uint8)
+
+        def _write_disk_alpha(idx: int, alpha_u8: NDArray[np.uint8]) -> None:
+            if not cv2.imwrite(str(out_path / f"{idx:05d}.png"), alpha_u8):
+                raise BadInputError(f"Failed to write alpha frame {idx:05d}.png")
+
+        self._run_inference_loop(
+            h=h,
+            w=w,
+            count=count,
+            mask_arr=np.ascontiguousarray(mask_arr, dtype=np.uint8),
+            read_rgb=_read_disk_rgb,
+            write_alpha=_write_disk_alpha,
+            warmup=warmup,
+            cancel_event=cancel_event,
+            on_frame=on_frame,
+        )
+
+    def run_chunk_shm(
+        self,
+        in_shm: str,
+        seed_shm: str,
+        out_shm: str,
+        w: int,
+        h: int,
+        count: int,
+        *,
+        warmup: int = 2,
+        cancel_event: threading.Event | None = None,
+        on_frame: Callable[[int, int, float], None] | None = None,
+    ) -> None:
+        """Zero-disk FP32 matting directly from/to caller-owned SHM buffers (v0.2-B)."""
+        if self._model is None:
+            raise BadInputError("Matting model is not loaded; call matte.load first")
+        if count < 1:
+            raise BadInputError(f"count must be >= 1, got {count}")
+        if w * h > self._max_pixels_limit():
+            raise BadInputError(
+                f"Matting crop {w}x{h} ({w * h} px) exceeds D-06 limit "
+                f"({self._max_pixels_limit()} px)"
+            )
+
+        with (
+            ShmChunkBuffer(in_shm, create=False) as in_buf,
+            ShmChunkBuffer(seed_shm, create=False) as seed_buf,
+            ShmChunkBuffer(out_shm, create=False) as out_buf,
+        ):
+            in_view: NDArray[np.uint8] = np.ndarray(
+                (count, h, w, 3), dtype=np.uint8, buffer=in_buf.buf
+            )
+            seed_view: NDArray[np.uint8] = np.ndarray((h, w), dtype=np.uint8, buffer=seed_buf.buf)
+            out_view: NDArray[np.uint8] = np.ndarray(
+                (count, h, w), dtype=np.uint8, buffer=out_buf.buf
+            )
+            mask_arr = np.ascontiguousarray(seed_view, dtype=np.uint8)
+
+            def _read_shm_rgb(idx: int) -> NDArray[np.uint8]:
+                frame: NDArray[np.uint8] = in_view[idx]
+                return frame
+
+            def _write_shm_alpha(idx: int, alpha_u8: NDArray[np.uint8]) -> None:
+                out_view[idx] = alpha_u8
+
+            self._run_inference_loop(
+                h=h,
+                w=w,
+                count=count,
+                mask_arr=mask_arr,
+                read_rgb=_read_shm_rgb,
+                write_alpha=_write_shm_alpha,
+                warmup=warmup,
+                cancel_event=cancel_event,
+                on_frame=on_frame,
+            )
+
+    def _max_pixels_limit(self) -> int:
+        return MAX_MATTING_PIXELS
+
+    def _create_inference_core(self) -> Any:
         from matanyone2 import InferenceCore
 
-        if torch.cuda.is_available():
+        return InferenceCore(self._model, cfg=self._model.cfg, device="cuda")
+
+    def _run_inference_loop(
+        self,
+        *,
+        h: int,
+        w: int,
+        count: int,
+        mask_arr: NDArray[np.uint8],
+        read_rgb: Callable[[int], NDArray[np.uint8]],
+        write_alpha: Callable[[int, NDArray[np.uint8]], None],
+        warmup: int = 2,
+        cancel_event: threading.Event | None = None,
+        on_frame: Callable[[int, int, float], None] | None = None,
+    ) -> None:
+        import torch
+
+        cuda_ok = torch.cuda.is_available()
+        if cuda_ok:
             torch.cuda.reset_peak_memory_stats()
 
         proc: Any = None
@@ -282,19 +394,23 @@ class MatAnyone2Matter:
                 torch.inference_mode(),
                 torch.amp.autocast(device_type="cuda", enabled=False),
             ):
-                proc = InferenceCore(self._model, cfg=self._model.cfg, device="cuda")
-                mask_t = torch.from_numpy(mask_arr.astype(np.float32)).to("cuda")
+                proc = self._create_inference_core()
+                mask_t = torch.from_numpy(mask_arr.astype(np.float32)).to("cuda", non_blocking=True)
+                host_in_u8 = torch.empty((h, w, 3), dtype=torch.uint8, pin_memory=cuda_ok)
+                host_out_u8 = torch.empty((h, w), dtype=torch.uint8, pin_memory=cuda_ok)
+                host_in_np = host_in_u8.numpy()
+                host_out_np = host_out_u8.numpy()
 
                 for idx in range(count):
                     if cancel_event is not None and cancel_event.is_set():
                         break
-                    bgr = cv2.imread(str(frame_paths[idx]))
-                    if bgr is None:
-                        raise BadInputError(f"Failed to read frame '{frame_paths[idx].name}'")
-                    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-                    frame_t = torch.from_numpy(
-                        np.ascontiguousarray(rgb.transpose(2, 0, 1), dtype=np.float32) / 255.0
-                    ).to("cuda")
+                    host_in_np[:] = read_rgb(idx)
+                    frame_t = (
+                        host_in_u8.to("cuda", non_blocking=True)
+                        .permute(2, 0, 1)
+                        .to(dtype=torch.float32)
+                        .mul_(1.0 / 255.0)
+                    )
 
                     t_f0 = time.perf_counter()
                     if idx == 0:
@@ -311,26 +427,22 @@ class MatAnyone2Matter:
                         break
 
                     alpha_t = proc.output_prob_to_mask(out)
-                    if torch.cuda.is_available():
-                        torch.cuda.synchronize()
+                    alpha_u8_gpu = alpha_t.mul(255.0).round_().clamp_(0, 255).to(torch.uint8)
+                    host_out_u8.copy_(alpha_u8_gpu, non_blocking=False)
                     dt_ms = (time.perf_counter() - t_f0) * 1000.0
 
-                    alpha_np: NDArray[np.float32] = (
-                        alpha_t.detach().cpu().numpy().astype(np.float32)
-                    )
-                    alpha_u8: NDArray[np.uint8] = (
-                        np.rint(alpha_np * 255.0).clip(0, 255).astype(np.uint8)
-                    )
-                    if not cv2.imwrite(str(out_path / f"{idx:05d}.png"), alpha_u8):
-                        raise BadInputError(f"Failed to write alpha frame {idx:05d}.png")
+                    write_alpha(idx, host_out_np)
 
-                    nvml_now = self._guard.query_snapshot().used_bytes
-                    if nvml_now > peak_nvml:
-                        peak_nvml = nvml_now
+                    if idx == 0 or (idx + 1) % NVML_SAMPLE_EVERY == 0 or idx == count - 1:
+                        nvml_now = self._guard.query_snapshot().used_bytes
+                        if nvml_now > peak_nvml:
+                            peak_nvml = nvml_now
 
                     if on_frame is not None:
                         on_frame(idx + 1, count, dt_ms)
         finally:
+            if cuda_ok:
+                torch.cuda.synchronize()
             self.last_peak_nvml_bytes = max(peak_nvml, self._guard.query_snapshot().used_bytes)
             del proc
             self._guard.release_cache()
@@ -340,13 +452,64 @@ class MatAnyone2Matter:
         self._guard.release_cache()
 
 
+class MatAnyoneEMatter(MatAnyone2Matter):
+    """Offline FP32 MatAnyone-E backend (default per CR-09, E-M44, up to 2.07 MP)."""
+
+    name = "matanyone_e"
+
+    def vram_estimate_bytes(self, w: int, h: int) -> int:
+        px = w * h if (w > 0 and h > 0) else 0
+        if px > 1_100_000 or self.budget_mp > 1.0:
+            return MATTING_E_207_ESTIMATE_BYTES
+        if px > 550_000 or self.budget_mp >= 0.8:
+            return MATTING_E_094_ESTIMATE_BYTES
+        return MATTING_E_042_ESTIMATE_BYTES
+
+    def load(self) -> None:
+        self.unload()
+        ckpt_path = verify_model_weights("matanyone_e", override_path=self._ckpt_override)
+
+        os.environ["HF_HUB_OFFLINE"] = "1"
+        self._guard.enforce_fp32()
+        self._guard.pre_load_check(self.vram_estimate_bytes(0, 0))
+
+        import matanyone_e  # type: ignore[import-untyped]
+        import torch
+        from hydra import compose, initialize_config_dir
+        from hydra.core.global_hydra import GlobalHydra
+        from matanyone_e.model.matanyone_e import MatAnyoneE  # type: ignore[import-untyped]
+        from omegaconf import open_dict
+
+        cfg_dir = str(Path(matanyone_e.__file__).resolve().parent / "config")
+        GlobalHydra.instance().clear()
+        with initialize_config_dir(version_base="1.3.2", config_dir=cfg_dir, job_name="vmt_me"):
+            cfg = compose(config_name="eval_matanyone_config")
+            with open_dict(cfg):
+                cfg["weights"] = str(ckpt_path)
+                cfg.model.pretrained_resnet = False
+
+        with self._guard.guard_cuda_oom():
+            model = MatAnyoneE(cfg, single_object=True).to("cuda").float().eval()
+            weights = torch.load(str(ckpt_path), map_location="cuda")
+            model.load_state_dict(weights, strict=True)
+        self._model = model
+
+    def _max_pixels_limit(self) -> int:
+        return MAX_MATTING_PIXELS_ULTRA
+
+    def _create_inference_core(self) -> Any:
+        from matanyone_e.inference.inference_core import InferenceCore  # type: ignore[import-untyped]
+
+        return InferenceCore(self._model, cfg=self._model.cfg)
+
+
 MatterFactory = Callable[[float, Path | None, VramGuard], Matter]
 
 
 def _default_matter_factory(
     budget_mp: float, ckpt_override: Path | None, guard: VramGuard
 ) -> Matter:
-    return MatAnyone2Matter(budget_mp=budget_mp, ckpt_override=ckpt_override, guard=guard)
+    return MatAnyoneEMatter(budget_mp=budget_mp, ckpt_override=ckpt_override, guard=guard)
 
 
 class MattingWorker(WorkerBase):
@@ -372,6 +535,7 @@ class MattingWorker(WorkerBase):
 
         self.register("matte.load", self._handle_load)
         self.register("matte.run_chunk", self._handle_run_chunk)
+        self.register("matte.run_chunk_shm", self._handle_run_chunk_shm)
         self.register("matte.cancel", self._handle_cancel)
         self.register("matte.unload", self._handle_unload)
         self.register("matte.test_oom", self._handle_test_oom)
@@ -455,6 +619,28 @@ class MattingWorker(WorkerBase):
                     self._run_chunk_sync(in_dir, first_mask_png, out_dir, count, warmup)
                     continue
 
+                if msg.name == "matte.run_chunk_shm":
+                    try:
+                        shm_cmd = self._validate_run_chunk_shm(msg)
+                    except VmtError as exc:
+                        self.send(make_error_from_exception(msg.name, msg.id, exc))
+                        continue
+                    except Exception as exc:
+                        self._logger.exception("Unhandled error in %s", msg.name)
+                        self.send(
+                            make_error_from_exception(msg.name, msg.id, exception_to_vmt_error(exc))
+                        )
+                        continue
+                    self.send(
+                        make_result(
+                            msg.name,
+                            msg.id,
+                            {"started": True, "out_shm": shm_cmd.out_shm, "count": shm_cmd.count},
+                        )
+                    )
+                    self._run_chunk_shm_sync(shm_cmd)
+                    continue
+
                 try:
                     result_payload = handler(msg)
                 except VmtError as exc:
@@ -480,16 +666,26 @@ class MattingWorker(WorkerBase):
 
     def _handle_load(self, msg: Message) -> dict[str, Any]:
         self._unload_all()
-
-        raw_cap = msg.payload.get("vram_cap_gb")
-        cap_gb = float(raw_cap) if isinstance(raw_cap, (int, float)) else None
-        raw_budget = msg.payload.get("budget_mp", DEFAULT_MATTING_BUDGET_MP)
-        budget_mp = float(raw_budget) if isinstance(raw_budget, (int, float)) else 0.42
-        raw_ckpt = msg.payload.get("ckpt")
-        ckpt_override = Path(raw_ckpt) if isinstance(raw_ckpt, str) and raw_ckpt.strip() else None
+        cmd = MatteLoadCmd.from_dict(msg.payload)
+        cap_gb = cmd.vram_cap_gb if "vram_cap_gb" in msg.payload else None
+        ckpt_override = Path(cmd.ckpt) if cmd.ckpt is not None and cmd.ckpt.strip() else None
 
         guard = VramGuard(cap_gb=cap_gb)
-        matter = self._matter_factory(budget_mp, ckpt_override, guard)
+        if self._matter_factory is _default_matter_factory:
+            if cmd.engine == "matanyone2":
+                matter: Matter = MatAnyone2Matter(
+                    budget_mp=min(cmd.budget_mp, 0.94),
+                    ckpt_override=ckpt_override,
+                    guard=guard,
+                )
+            else:
+                matter = MatAnyoneEMatter(
+                    budget_mp=cmd.budget_mp,
+                    ckpt_override=ckpt_override,
+                    guard=guard,
+                )
+        else:
+            matter = self._matter_factory(cmd.budget_mp, ckpt_override, guard)
         matter.load()
 
         self._guard = guard
@@ -508,20 +704,99 @@ class MattingWorker(WorkerBase):
         ):
             raise BadInputError("Matting chunk is already running")
 
-        in_dir = _req_str(msg.payload, "in_dir")
-        first_mask_png = _req_str(msg.payload, "first_mask_png")
-        out_dir = _req_str(msg.payload, "out_dir")
-        count = _req_int(msg.payload, "count")
-        raw_warmup = msg.payload.get("warmup", 2)
-        warmup = (
-            int(raw_warmup)
-            if isinstance(raw_warmup, int) and not isinstance(raw_warmup, bool)
-            else 2
-        )
+        cmd = MatteRunChunkCmd.from_dict(msg.payload)
+        return cmd.in_dir, cmd.first_mask_png, cmd.out_dir, cmd.count, cmd.warmup
 
-        if count < 1:
-            raise BadInputError(f"count must be >= 1, got {count}")
-        return in_dir, first_mask_png, out_dir, count, warmup
+    def _validate_run_chunk_shm(self, msg: Message) -> MatteRunChunkShmCmd:
+        if self._matter is None or self._guard is None:
+            raise BadInputError("Matting model is not loaded; call matte.load first")
+        if self._chunk_running.is_set() or (
+            self._chunk_thread is not None and self._chunk_thread.is_alive()
+        ):
+            raise BadInputError("Matting chunk is already running")
+        return MatteRunChunkShmCmd.from_dict(msg.payload)
+
+    def _handle_run_chunk_shm(self, msg: Message) -> dict[str, Any]:
+        cmd = self._validate_run_chunk_shm(msg)
+        self._cancel_event.clear()
+        self._chunk_thread = threading.Thread(
+            target=self._run_chunk_shm_sync,
+            args=(cmd,),
+            name="vmt-matte-chunk-shm",
+            daemon=True,
+        )
+        self._chunk_thread.start()
+        return {"started": True, "out_shm": cmd.out_shm, "count": cmd.count}
+
+    def _run_chunk_shm_sync(self, cmd: MatteRunChunkShmCmd) -> None:
+        assert self._matter is not None and self._guard is not None
+        self._cancel_event.clear()
+        self._chunk_running.set()
+        frame_times_ms: list[float] = []
+        t_start = time.perf_counter()
+
+        def _on_frame(done: int, total: int, gpu_ms: float) -> None:
+            frame_times_ms.append(gpu_ms)
+            elapsed = max(1e-6, time.perf_counter() - t_start)
+            eta_s = max(0.0, (elapsed / done) * max(0, total - done))
+            self.emit_event(
+                "progress",
+                {
+                    "job": "matte",
+                    "done": done,
+                    "total": total,
+                    "eta_s": eta_s,
+                    "stage_ms": {
+                        "decode": 0.0,
+                        "gpu": gpu_ms,
+                        "post": 0.0,
+                        "encode": 0.0,
+                    },
+                },
+            )
+
+        try:
+            run_shm = getattr(self._matter, "run_chunk_shm", None)
+            if not callable(run_shm):
+                raise BadInputError("Active matting backend does not support SHM streaming")
+            run_shm(
+                cmd.in_shm,
+                cmd.seed_shm,
+                cmd.out_shm,
+                cmd.w,
+                cmd.h,
+                cmd.count,
+                warmup=cmd.warmup,
+                cancel_event=self._cancel_event,
+                on_frame=_on_frame,
+            )
+        except VmtError as exc:
+            self.emit_event("matte.error", {"code": exc.code.value, "detail": exc.detail})
+            return
+        except Exception as exc:
+            err = exception_to_vmt_error(exc)
+            self.emit_event("matte.error", {"code": err.code.value, "detail": err.detail})
+            return
+        finally:
+            self._chunk_running.clear()
+
+        snap = self._guard.query_snapshot()
+        peak_nvml = getattr(self._matter, "last_peak_nvml_bytes", 0)
+        nvml_used = max(snap.used_bytes, int(peak_nvml) if isinstance(peak_nvml, int) else 0)
+        med_ms = statistics.median(frame_times_ms) if frame_times_ms else 0.0
+        p95_ms = _percentile(frame_times_ms, 0.95)
+        self.emit_event(
+            "matte.done",
+            {
+                "out_shm": cmd.out_shm,
+                "count": len(frame_times_ms) if frame_times_ms else cmd.count,
+                "cancelled": self._cancel_event.is_set(),
+                "med_ms": med_ms,
+                "p95_ms": p95_ms,
+                "peak_vram_bytes": snap.torch_peak_allocated_bytes,
+                "nvml_used_bytes": nvml_used,
+            },
+        )
 
     def _handle_run_chunk(self, msg: Message) -> dict[str, Any]:
         in_dir, first_mask_png, out_dir, count, warmup = self._validate_run_chunk(msg)
