@@ -111,6 +111,7 @@ class ExportController:
 
         self._win.last_error_message = None
         self._win.last_export_path = None
+        self._win.reveal_export_btn.setVisible(False)
         self._win.job_state.begin_exporting(
             request.frame_count, f"JOBS: Exporting {request.dest.name} (0%)"
         )
@@ -381,6 +382,7 @@ class ExportController:
     def _on_export_done_ui(self, final_path_str: str) -> None:
         self._win.last_export_path = Path(final_path_str)
         self._win._reset_export_bar()
+        self._win.reveal_export_btn.setVisible(True)
         self._win.jobs_label.setText(f"JOBS: Exported {self._win.last_export_path.name}")
 
     def _on_export_cancelled_ui(self) -> None:

@@ -330,19 +330,28 @@ class TrackDoneEvent:
 class MatteLoadCmd:
     vram_cap_gb: float
     budget_mp: float = 0.42
+    engine: str = "matanyone_e"
     ckpt: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"vram_cap_gb": self.vram_cap_gb, "budget_mp": self.budget_mp}
+        out: dict[str, Any] = {
+            "vram_cap_gb": self.vram_cap_gb,
+            "budget_mp": self.budget_mp,
+            "engine": self.engine,
+        }
         if self.ckpt is not None:
             out["ckpt"] = self.ckpt
         return out
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> MatteLoadCmd:
+        engine = _opt_str(d, "engine") or "matanyone_e"
+        if engine not in ("matanyone_e", "matanyone2"):
+            raise BadInputError(f"Unsupported matting engine: {engine!r}")
         return cls(
             vram_cap_gb=_opt_float(d, "vram_cap_gb", 3.2),
             budget_mp=_opt_float(d, "budget_mp", 0.42),
+            engine=engine,
             ckpt=_opt_str(d, "ckpt"),
         )
 

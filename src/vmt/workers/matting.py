@@ -40,11 +40,18 @@ from vmt.core.protocol import (
     read_message,
 )
 from vmt.core.shm import ShmChunkBuffer
-from vmt.pipeline.matting import DEFAULT_MATTING_BUDGET_MP, MAX_MATTING_PIXELS
+from vmt.pipeline.matting import (
+    DEFAULT_MATTING_BUDGET_MP,
+    MAX_MATTING_PIXELS,
+    MAX_MATTING_PIXELS_ULTRA,
+)
 from vmt.workers.base import WorkerBase
 from vmt.workers.vram_guard import (
     MATTING_042_ESTIMATE_BYTES,
     MATTING_094_ESTIMATE_BYTES,
+    MATTING_E_042_ESTIMATE_BYTES,
+    MATTING_E_094_ESTIMATE_BYTES,
+    MATTING_E_207_ESTIMATE_BYTES,
     VramGuard,
 )
 
@@ -259,9 +266,10 @@ class MatAnyone2Matter:
         if sample is None:
             raise BadInputError(f"Failed to read first frame '{frame_paths[0].name}'")
         h, w = int(sample.shape[0]), int(sample.shape[1])
-        if w * h > MAX_MATTING_PIXELS:
+        if w * h > self._max_pixels_limit():
             raise BadInputError(
-                f"Matting crop {w}x{h} ({w * h} px) exceeds D-06 limit ({MAX_MATTING_PIXELS} px)"
+                f"Matting crop {w}x{h} ({w * h} px) exceeds D-06 limit "
+                f"({self._max_pixels_limit()} px)"
             )
 
         if mask_arr.shape != (h, w):
@@ -312,9 +320,10 @@ class MatAnyone2Matter:
             raise BadInputError("Matting model is not loaded; call matte.load first")
         if count < 1:
             raise BadInputError(f"count must be >= 1, got {count}")
-        if w * h > MAX_MATTING_PIXELS:
+        if w * h > self._max_pixels_limit():
             raise BadInputError(
-                f"Matting crop {w}x{h} ({w * h} px) exceeds D-06 limit ({MAX_MATTING_PIXELS} px)"
+                f"Matting crop {w}x{h} ({w * h} px) exceeds D-06 limit "
+                f"({self._max_pixels_limit()} px)"
             )
 
         with (
@@ -350,6 +359,14 @@ class MatAnyone2Matter:
                 on_frame=on_frame,
             )
 
+    def _max_pixels_limit(self) -> int:
+        return MAX_MATTING_PIXELS
+
+    def _create_inference_core(self) -> Any:
+        from matanyone2 import InferenceCore
+
+        return InferenceCore(self._model, cfg=self._model.cfg, device="cuda")
+
     def _run_inference_loop(
         self,
         *,
@@ -364,7 +381,6 @@ class MatAnyone2Matter:
         on_frame: Callable[[int, int, float], None] | None = None,
     ) -> None:
         import torch
-        from matanyone2 import InferenceCore
 
         cuda_ok = torch.cuda.is_available()
         if cuda_ok:
@@ -378,7 +394,7 @@ class MatAnyone2Matter:
                 torch.inference_mode(),
                 torch.amp.autocast(device_type="cuda", enabled=False),
             ):
-                proc = InferenceCore(self._model, cfg=self._model.cfg, device="cuda")
+                proc = self._create_inference_core()
                 mask_t = torch.from_numpy(mask_arr.astype(np.float32)).to("cuda", non_blocking=True)
                 host_in_u8 = torch.empty((h, w, 3), dtype=torch.uint8, pin_memory=cuda_ok)
                 host_out_u8 = torch.empty((h, w), dtype=torch.uint8, pin_memory=cuda_ok)
@@ -436,13 +452,64 @@ class MatAnyone2Matter:
         self._guard.release_cache()
 
 
+class MatAnyoneEMatter(MatAnyone2Matter):
+    """Offline FP32 MatAnyone-E backend (default per CR-09, E-M44, up to 2.07 MP)."""
+
+    name = "matanyone_e"
+
+    def vram_estimate_bytes(self, w: int, h: int) -> int:
+        px = w * h if (w > 0 and h > 0) else 0
+        if px > 1_100_000 or self.budget_mp > 1.0:
+            return MATTING_E_207_ESTIMATE_BYTES
+        if px > 550_000 or self.budget_mp >= 0.8:
+            return MATTING_E_094_ESTIMATE_BYTES
+        return MATTING_E_042_ESTIMATE_BYTES
+
+    def load(self) -> None:
+        self.unload()
+        ckpt_path = verify_model_weights("matanyone_e", override_path=self._ckpt_override)
+
+        os.environ["HF_HUB_OFFLINE"] = "1"
+        self._guard.enforce_fp32()
+        self._guard.pre_load_check(self.vram_estimate_bytes(0, 0))
+
+        import matanyone_e  # type: ignore[import-untyped]
+        import torch
+        from hydra import compose, initialize_config_dir
+        from hydra.core.global_hydra import GlobalHydra
+        from matanyone_e.model.matanyone_e import MatAnyoneE  # type: ignore[import-untyped]
+        from omegaconf import open_dict
+
+        cfg_dir = str(Path(matanyone_e.__file__).resolve().parent / "config")
+        GlobalHydra.instance().clear()
+        with initialize_config_dir(version_base="1.3.2", config_dir=cfg_dir, job_name="vmt_me"):
+            cfg = compose(config_name="eval_matanyone_config")
+            with open_dict(cfg):
+                cfg["weights"] = str(ckpt_path)
+                cfg.model.pretrained_resnet = False
+
+        with self._guard.guard_cuda_oom():
+            model = MatAnyoneE(cfg, single_object=True).to("cuda").float().eval()
+            weights = torch.load(str(ckpt_path), map_location="cuda")
+            model.load_state_dict(weights, strict=True)
+        self._model = model
+
+    def _max_pixels_limit(self) -> int:
+        return MAX_MATTING_PIXELS_ULTRA
+
+    def _create_inference_core(self) -> Any:
+        from matanyone_e.inference.inference_core import InferenceCore  # type: ignore[import-untyped]
+
+        return InferenceCore(self._model, cfg=self._model.cfg)
+
+
 MatterFactory = Callable[[float, Path | None, VramGuard], Matter]
 
 
 def _default_matter_factory(
     budget_mp: float, ckpt_override: Path | None, guard: VramGuard
 ) -> Matter:
-    return MatAnyone2Matter(budget_mp=budget_mp, ckpt_override=ckpt_override, guard=guard)
+    return MatAnyoneEMatter(budget_mp=budget_mp, ckpt_override=ckpt_override, guard=guard)
 
 
 class MattingWorker(WorkerBase):
@@ -604,7 +671,21 @@ class MattingWorker(WorkerBase):
         ckpt_override = Path(cmd.ckpt) if cmd.ckpt is not None and cmd.ckpt.strip() else None
 
         guard = VramGuard(cap_gb=cap_gb)
-        matter = self._matter_factory(cmd.budget_mp, ckpt_override, guard)
+        if self._matter_factory is _default_matter_factory:
+            if cmd.engine == "matanyone2":
+                matter: Matter = MatAnyone2Matter(
+                    budget_mp=min(cmd.budget_mp, 0.94),
+                    ckpt_override=ckpt_override,
+                    guard=guard,
+                )
+            else:
+                matter = MatAnyoneEMatter(
+                    budget_mp=cmd.budget_mp,
+                    ckpt_override=ckpt_override,
+                    guard=guard,
+                )
+        else:
+            matter = self._matter_factory(cmd.budget_mp, ckpt_override, guard)
         matter.load()
 
         self._guard = guard

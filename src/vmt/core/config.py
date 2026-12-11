@@ -14,6 +14,7 @@ from vmt.core.atomic import atomic_write_json
 from vmt.core.paths import get_config_path, get_models_dir
 
 VALID_QUALITY_DEFAULTS = frozenset({"final", "draft"})
+VALID_MATTING_ENGINES = frozenset({"matanyone_e", "matanyone2"})
 VALID_MATTE_PRESETS = frozenset(
     {
         "prores422hq_gray",
@@ -46,6 +47,7 @@ class AppConfig:
     keep_session_for_resume: bool = False
     quality_default: str = "final"
     matte_preset_default: str = "prores422hq_gray"
+    matting_engine: str = "matanyone_e"
     matting_budget_mp: float = 0.42
     refine_edges: bool = False
     vram_cap_gb: float = 3.2
@@ -126,6 +128,12 @@ def validate_config_dict(raw: dict[str, Any]) -> AppConfig:
             f"got {matte_preset!r}"
         )
 
+    matting_engine = raw.get("matting_engine", defaults.matting_engine)
+    if not isinstance(matting_engine, str) or matting_engine not in VALID_MATTING_ENGINES:
+        raise ConfigValidationError(
+            f"matting_engine must be one of {sorted(VALID_MATTING_ENGINES)}, got {matting_engine!r}"
+        )
+
     models_dir = raw.get("models_dir", defaults.models_dir)
     if models_dir is not None and (not isinstance(models_dir, str) or not models_dir.strip()):
         raise ConfigValidationError("models_dir must be a non-empty path string or null")
@@ -136,8 +144,9 @@ def validate_config_dict(raw: dict[str, Any]) -> AppConfig:
         ),
         quality_default=quality_default,
         matte_preset_default=matte_preset,
+        matting_engine=matting_engine,
         matting_budget_mp=_require_float(
-            raw, "matting_budget_mp", defaults.matting_budget_mp, min_val=0.1, max_val=2.0
+            raw, "matting_budget_mp", defaults.matting_budget_mp, min_val=0.1, max_val=2.1
         ),
         refine_edges=_require_bool(raw, "refine_edges", defaults.refine_edges),
         vram_cap_gb=_require_float(

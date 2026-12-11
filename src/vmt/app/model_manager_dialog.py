@@ -6,7 +6,8 @@ import contextlib
 import threading
 from collections.abc import Callable
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -75,6 +76,11 @@ class ModelManagerDialog(QDialog):
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
+        self.models_folder_label = QLabel("", self)
+        self.models_folder_label.setWordWrap(True)
+        self.models_folder_label.setStyleSheet("color: #b8c0cc; font-size: 11px;")
+        layout.addWidget(self.models_folder_label)
+
         self._rows_container = QGroupBox("Registered Models", self)
         self._rows_layout = QFormLayout(self._rows_container)
         self._model_labels: dict[str, QLabel] = {}
@@ -99,9 +105,12 @@ class ModelManagerDialog(QDialog):
         btn_row = QHBoxLayout()
         self.locate_btn = QPushButton("Locate Models Folder...", self)
         self.locate_btn.clicked.connect(self._on_locate_folder)
+        self.open_folder_btn = QPushButton("Open Models Folder", self)
+        self.open_folder_btn.clicked.connect(self._on_open_models_folder)
         self.reverify_btn = QPushButton("Re-verify Weights", self)
         self.reverify_btn.clicked.connect(lambda: self.refresh_status(verify_hash=True))
         btn_row.addWidget(self.locate_btn)
+        btn_row.addWidget(self.open_folder_btn)
         btn_row.addWidget(self.reverify_btn)
         btn_row.addStretch(1)
         layout.addLayout(btn_row)
@@ -122,6 +131,8 @@ class ModelManagerDialog(QDialog):
     def refresh_status(self, *, verify_hash: bool = True) -> list[ModelStatus]:
         """Inspect all registered models offline and update status labels."""
         self.statuses = inspect_all_models(verify_hash=verify_hash)
+        models_root = self._config.resolved_models_dir().resolve()
+        any_fallback = False
         for status in self.statuses:
             spec = MODEL_SPECS.get(status.name)
             badge, color = _STATE_LABELS[status.state]
@@ -135,13 +146,13 @@ class ModelManagerDialog(QDialog):
                 )
             )
             licence = f" | {spec.licence_id}" if spec is not None and spec.licence_id else ""
-            models_root = self._config.resolved_models_dir().resolve()
             fallback_note = ""
             if status.resolved_path is not None:
                 try:
                     status.resolved_path.resolve().relative_to(models_root)
                 except ValueError:
                     fallback_note = " (fallback path)"
+                    any_fallback = True
             path_str = (
                 f"{status.resolved_path}{fallback_note}" if status.resolved_path else "(not found)"
             )
@@ -175,6 +186,13 @@ class ModelManagerDialog(QDialog):
                 else:
                     btn.setText("Download / Resume")
                     btn.setEnabled(self._download_thread is None)
+        folder_note = (
+            " (Note: some weights are currently resolved from a fallback path outside this folder, "
+            "so this folder may appear empty.)"
+            if any_fallback
+            else ""
+        )
+        self.models_folder_label.setText(f"Models Folder: {models_root}{folder_note}")
         return self.statuses
 
     def start_download(self, model_name: str) -> None:
@@ -246,6 +264,12 @@ class ModelManagerDialog(QDialog):
         self.cancel_download_btn.setVisible(False)
         self.download_status_label.setText(f"⚠ {model_name}: {detail}")
         self.refresh_status(verify_hash=True)
+
+    def _on_open_models_folder(self) -> None:
+        models_dir = self._config.resolved_models_dir()
+        with contextlib.suppress(OSError):
+            models_dir.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(models_dir)))
 
     def _on_locate_folder(self) -> None:
         start_dir = str(self._config.resolved_models_dir())

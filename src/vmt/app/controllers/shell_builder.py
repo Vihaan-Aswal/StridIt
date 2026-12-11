@@ -108,6 +108,15 @@ def build_menus(win: MainWindow) -> None:
     win.mask_menu.addAction(win.fill_gaps_action)
 
     win.mask_menu.addSeparator()
+    win.next_flagged_action = QAction("&Next Flagged Frame\tCtrl+Right", win)
+    win.next_flagged_action.triggered.connect(win.jump_next_flagged_frame)
+    win.mask_menu.addAction(win.next_flagged_action)
+
+    win.prev_flagged_action = QAction("&Previous Flagged Frame\tCtrl+Left", win)
+    win.prev_flagged_action.triggered.connect(win.jump_prev_flagged_frame)
+    win.mask_menu.addAction(win.prev_flagged_action)
+
+    win.mask_menu.addSeparator()
     win.preview_matte_action = QAction("Preview Matte (&24f)", win)
     win.preview_matte_action.triggered.connect(lambda: win.preview_matte_24f())
     win.mask_menu.addAction(win.preview_matte_action)
@@ -175,6 +184,7 @@ def wire_signals(win: MainWindow) -> None:
     win.media_bridge.worker_crashed.connect(win._on_worker_crashed)
 
     win.timeline_bar.frame_selected.connect(win._on_timeline_scrub)
+    win.timeline_bar.strip.frame_clicked.connect(win._on_timeline_scrub)
     win.timeline_bar.play_toggled.connect(win.playback.toggle_play)
     win.timeline_bar.step_requested.connect(win.playback.step)
     win.timeline_bar.in_clicked.connect(win.set_in_point)
@@ -259,6 +269,10 @@ def wire_shortcuts(win: MainWindow) -> None:
         ),
         ("T", lambda: win.start_tracking("smart")),
         ("Shift+T", lambda: win.start_tracking("backward")),
+        ("Ctrl+Right", win.jump_next_flagged_frame),
+        ("Ctrl+Left", win.jump_prev_flagged_frame),
+        ("Alt+Right", win.jump_next_flagged_frame),
+        ("Alt+Left", win.jump_prev_flagged_frame),
         ("?", win.show_shortcuts_dialog),
         ("F1", win.show_shortcuts_dialog),
         ("Escape", win.cancel_active_job),

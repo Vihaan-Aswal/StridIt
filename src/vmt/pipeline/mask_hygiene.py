@@ -48,3 +48,48 @@ def clean_binary_mask_u8(mask_u8: NDArray[np.uint8]) -> NDArray[np.uint8]:
             cleaned[bg_labels == lbl] = 1
 
     return np.ascontiguousarray(cleaned * np.uint8(255), dtype=np.uint8)
+
+
+def clean_seed_mask_for_matting(
+    mask_u8: NDArray[np.uint8],
+    *,
+    secondary_min_ratio: float = 0.05,
+) -> NDArray[np.uint8]:
+    """Morphological seed-mask hygiene before matting (v0.2-C, E-M44).
+
+    Keeps the largest connected component (plus any secondary component >=
+    ``secondary_min_ratio`` of the largest area so legitimate multi-part limbs
+    survive while floating specks are removed) and fills all strictly interior
+    background holes (removing EdgeTAM pinholes without altering outer borders).
+    """
+    fg_bin = (mask_u8 > 127).astype(np.uint8)
+    if int(np.count_nonzero(fg_bin)) == 0:
+        return mask_u8
+
+    h, w = fg_bin.shape
+    num_fg, fg_labels, fg_stats, _ = cv2.connectedComponentsWithStats(fg_bin, connectivity=8)
+    if num_fg <= 1:
+        return mask_u8
+
+    areas = fg_stats[1:, cv2.CC_STAT_AREA]
+    max_area = int(np.max(areas))
+    min_keep = max(1, int(max_area * secondary_min_ratio))
+
+    cleaned = np.zeros_like(fg_bin)
+    for lbl in range(1, num_fg):
+        if int(fg_stats[lbl, cv2.CC_STAT_AREA]) >= min_keep:
+            cleaned[fg_labels == lbl] = 1
+
+    # Fill strictly interior background holes (skip any component touching frame border)
+    bg_bin = (cleaned == 0).astype(np.uint8)
+    num_bg, bg_labels, bg_stats, _ = cv2.connectedComponentsWithStats(bg_bin, connectivity=8)
+    for lbl in range(1, num_bg):
+        bx = int(bg_stats[lbl, cv2.CC_STAT_LEFT])
+        by = int(bg_stats[lbl, cv2.CC_STAT_TOP])
+        bw = int(bg_stats[lbl, cv2.CC_STAT_WIDTH])
+        bh = int(bg_stats[lbl, cv2.CC_STAT_HEIGHT])
+        if bx == 0 or by == 0 or (bx + bw) >= w or (by + bh) >= h:
+            continue
+        cleaned[bg_labels == lbl] = 1
+
+    return np.ascontiguousarray(cleaned * np.uint8(255), dtype=np.uint8)

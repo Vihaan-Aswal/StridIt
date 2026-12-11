@@ -10,12 +10,13 @@ from typing import Final
 APP_NAME: Final[str] = "VMT"
 APP_SLUG: Final[str] = "vmt"
 APP_TITLE: Final[str] = "VMT"
-APP_VERSION: Final[str] = "0.1.0"
+APP_VERSION: Final[str] = "0.2.0"
 NON_COMMERCIAL_NOTICE: Final[str] = "Non-commercial use only."
 
 DATA_DIR_NAME: Final[str] = "VMT"
 DATA_DIR_ENV_VAR: Final[str] = "VMT_DATA_DIR"
 EDGETAM_CKPT_ENV_VAR: Final[str] = "VMT_EDGETAM_CKPT"
+MATANYONE_E_CKPT_ENV_VAR: Final[str] = "VMT_MATANYONE_E_CKPT"
 MATANYONE2_CKPT_ENV_VAR: Final[str] = "VMT_MATANYONE2_CKPT"
 FFMPEG_DIR_ENV_VAR: Final[str] = "VMT_FFMPEG_DIR"
 

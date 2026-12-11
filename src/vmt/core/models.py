@@ -30,11 +30,15 @@ from vmt.core.identity import (
     APP_VERSION,
     EDGETAM_CKPT_ENV_VAR,
     MATANYONE2_CKPT_ENV_VAR,
+    MATANYONE_E_CKPT_ENV_VAR,
 )
 
 logger = logging.getLogger(__name__)
 
 DEV_EDGETAM_DEFAULT = Path(r"D:\Video Masking Project Downloads\weights\edgetam.pt")
+DEV_MATANYONE_E_DEFAULT = Path(
+    r"D:\Video Masking Project Downloads\models\matanyone_e\matanyone_e.pth"
+)
 DEV_HF_HOME_DEFAULT = Path(r"D:\Video Masking Project Downloads\cache\hf")
 
 
@@ -63,6 +67,16 @@ def _default_model_specs() -> dict[str, ModelSpec]:
             url="https://github.com/facebookresearch/EdgeTAM/raw/main/checkpoints/edgetam.pt",
             size_bytes=56116523,
             licence_id="Apache-2.0",
+        ),
+        "matanyone_e": ModelSpec(
+            name="matanyone_e",
+            filename="matanyone_e.pth",
+            sha256="196FAA531F16065E1033E2A1B68996CBDA10E9543F891E870D77B0D3A7055C8F",
+            env_var=MATANYONE_E_CKPT_ENV_VAR,
+            subdir="matanyone_e",
+            url="https://github.com/Shuyun-Wang/MatAnyone-E/releases/download/v1.0.0/matanyone_e.pth",
+            size_bytes=125662094,
+            licence_id="S-Lab-1.0 (Non-commercial use only)",
         ),
         "matanyone2": ModelSpec(
             name="matanyone2",
@@ -170,6 +184,11 @@ def resolve_model_path(
     if model_name == "edgetam":
         if DEV_EDGETAM_DEFAULT.is_file():
             return DEV_EDGETAM_DEFAULT
+        return None
+
+    if model_name == "matanyone_e":
+        if DEV_MATANYONE_E_DEFAULT.is_file():
+            return DEV_MATANYONE_E_DEFAULT
         return None
 
     if model_name == "matanyone2":

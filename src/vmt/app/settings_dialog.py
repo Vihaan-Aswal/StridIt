@@ -102,10 +102,24 @@ class SettingsDialog(QDialog):
         proc_box = QGroupBox("Processing", self)
         proc_form = QFormLayout(proc_box)
 
+        self.engine_combo = QComboBox(proc_box)
+        self.engine_combo.addItem("MatAnyone-E (Default, Fast + Ultra 2.07 MP)", "matanyone_e")
+        self.engine_combo.addItem("MatAnyone 2 (Fallback, up to 0.94 MP)", "matanyone2")
+        self.engine_combo.setCurrentIndex(1 if config.matting_engine == "matanyone2" else 0)
+        proc_form.addRow("Matting Engine:", self.engine_combo)
+
         self.detail_combo = QComboBox(proc_box)
         self.detail_combo.addItem("Standard (0.42 MP)", 0.42)
         self.detail_combo.addItem("High Detail (0.94 MP)", 0.94)
-        self.detail_combo.setCurrentIndex(1 if config.matting_budget_mp >= 0.8 else 0)
+        self.detail_combo.addItem("Ultra / Native (2.07 MP)", 2.07)
+        if config.matting_budget_mp > 1.0 and config.matting_engine == "matanyone_e":
+            self.detail_combo.setCurrentIndex(2)
+        elif config.matting_budget_mp >= 0.8:
+            self.detail_combo.setCurrentIndex(1)
+        else:
+            self.detail_combo.setCurrentIndex(0)
+        self.engine_combo.currentIndexChanged.connect(self._on_engine_changed)
+        self._on_engine_changed()
         proc_form.addRow("Default Matting Quality:", self.detail_combo)
 
         self.autosave_spin = QSpinBox(proc_box)
@@ -152,14 +166,29 @@ class SettingsDialog(QDialog):
         if self._on_clean_sessions is not None:
             self.clean_status_label.setText(self._on_clean_sessions())
 
+    def _on_engine_changed(self) -> None:
+        allow_ultra = str(self.engine_combo.currentData()) == "matanyone_e"
+        if not allow_ultra and self.detail_combo.currentIndex() == 2:
+            self.detail_combo.setCurrentIndex(1)
+        model = self.detail_combo.model()
+        item_fn = getattr(model, "item", None)
+        if callable(item_fn):
+            item = item_fn(2)
+            if item is not None:
+                item.setEnabled(allow_ultra)
+
     def result_config(self) -> AppConfig:
         """Return an updated ``AppConfig`` reflecting the dialog inputs."""
         raw_models = self.models_dir_edit.text().strip()
+        engine = str(self.engine_combo.currentData())
         budget_mp = float(self.detail_combo.currentData())
+        if engine == "matanyone2" and budget_mp > 0.94:
+            budget_mp = 0.94
         return replace(
             self._base_config,
             models_dir=raw_models if raw_models else None,
             keep_session_for_resume=self.keep_session_check.isChecked(),
+            matting_engine=engine,
             matting_budget_mp=budget_mp,
             autosave_interval_s=int(self.autosave_spin.value()),
             refine_edges=self.refine_edges_check.isChecked(),

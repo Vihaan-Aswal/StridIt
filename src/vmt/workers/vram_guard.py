@@ -16,11 +16,14 @@ from vmt.core.errors import GpuOomError, VramGuardError
 
 logger = logging.getLogger(__name__)
 
-# Measured estimates + 500 MB safety margin (docs/06 §8)
+# Measured estimates + 500 MB safety margin (docs/06 §8, E-M44)
 SAFETY_MARGIN_BYTES = 500 * 1024 * 1024
 TRACKER_ESTIMATE_BYTES = 512 * 1024 * 1024
 MATTING_042_ESTIMATE_BYTES = 750 * 1024 * 1024
 MATTING_094_ESTIMATE_BYTES = 1750 * 1024 * 1024
+MATTING_E_042_ESTIMATE_BYTES = 650 * 1024 * 1024
+MATTING_E_094_ESTIMATE_BYTES = 1150 * 1024 * 1024
+MATTING_E_207_ESTIMATE_BYTES = 2250 * 1024 * 1024
 
 
 @dataclass(frozen=True)

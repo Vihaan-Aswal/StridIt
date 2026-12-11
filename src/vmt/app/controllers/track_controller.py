@@ -24,6 +24,7 @@ from vmt.core.jobs import JobContext
 from vmt.core.models import inspect_model_status
 from vmt.core.shm import FrameDescriptor, ShmSenderChannel, read_shm_frame
 from vmt.core.workspace import SessionHandle
+from vmt.pipeline.metrics import detect_area_jump_frames
 from vmt.pipeline.segments import (
     SegmentPlan,
     compute_correction_span,
@@ -415,6 +416,16 @@ class TrackController:
         eff_hi = min(write_hi, plan_hi)
         if eff_hi < eff_lo:
             return ""
+        if (
+            mode in ("forward", "backward")
+            and eff_lo == eff_hi == anchor_f
+            and store.get_key_flag(anchor_f) == "locked"
+        ):
+            self._win.statusBar().showMessage(
+                f"Nothing to track {mode} from frame {anchor_f} (at range/locked boundary).",
+                3500,
+            )
+            return ""
 
         segments = plan_segments(plan_lo, plan_hi, anchor_frame=anchor_f, max_segment_frames=300)
         steps = [(seg, anchor_f, (eff_lo, eff_hi)) for seg in segments]
@@ -618,6 +629,7 @@ class TrackController:
         if run_id != self._win._active_track_run_id or self._win._cancelling_track:
             return
         self._win._dirty_matte_frames.add(frame_idx)
+        self._win._tracked_areas[frame_idx] = int(area_px)
         if area_px <= 0:
             self._win._strip_states[frame_idx] = "lost"
         elif (
@@ -627,6 +639,10 @@ class TrackController:
             self._win._strip_states[frame_idx] = "locked"
         else:
             self._win._strip_states[frame_idx] = "ai"
+
+        mask_u8: NDArray[np.uint8] = mask_obj  # type: ignore[assignment]
+        if self._win.playback.current_frame == frame_idx:
+            self._win.viewer_panel.set_mask(mask_u8)
 
         now = time.perf_counter()
         if now - self._win._last_track_preview_t >= 0.11:
@@ -653,6 +669,8 @@ class TrackController:
         self._win._active_job_id = None
         self._win.job_state.finish("JOBS: Track cancelled" if cancelled else "JOBS: Tracking done")
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
+        self._win._flagged_frames = detect_area_jump_frames(self._win._tracked_areas)
+        self._win.timeline_bar.strip.set_flagged_frames(self._win._flagged_frames)
         if self._win.current_source_info is not None:
             self._win.media_bridge.request_frame(self._win.playback.current_frame)
 

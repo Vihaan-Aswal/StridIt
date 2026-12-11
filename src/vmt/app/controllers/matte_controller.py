@@ -33,6 +33,7 @@ from vmt.core.ipc_schemas import (
 from vmt.core.jobs import JobContext
 from vmt.core.shm import MAX_SHM_CHUNK_BYTES, FrameDescriptor, ShmChunkBuffer, read_shm_frame
 from vmt.core.workspace import SessionHandle
+from vmt.pipeline.mask_hygiene import clean_seed_mask_for_matting
 from vmt.pipeline.mask_store import CropAlphaEntry, MaskStore
 from vmt.pipeline.matting import (
     DEFAULT_CHUNK_OVERLAP,
@@ -86,11 +87,14 @@ class MatteController:
         with self._win._matting_load_lock:
             if ctx is not None:
                 ctx.check_cancelled()
+            engine = self._win.config.matting_engine
+            eff_budget = min(float(budget_mp), 0.94) if engine == "matanyone2" else float(budget_mp)
             if (
                 self._win._matting_loaded
                 and self._win.supervisor.is_running("matting")
                 and self._win._matting_loaded_budget_mp is not None
-                and abs(self._win._matting_loaded_budget_mp - float(budget_mp)) < 1e-6
+                and abs(self._win._matting_loaded_budget_mp - eff_budget) < 1e-6
+                and getattr(self._win, "_matting_loaded_engine", None) == engine
             ):
                 return
             # D-07: abort any background tracker pre-warm before stopping tracker
@@ -119,7 +123,8 @@ class MatteController:
                 "matte.load",
                 MatteLoadCmd(
                     vram_cap_gb=self._win.config.vram_cap_gb,
-                    budget_mp=budget_mp,
+                    budget_mp=eff_budget,
+                    engine=engine,
                 ).to_dict(),
             )
             deadline = time.monotonic() + 120.0
@@ -143,7 +148,8 @@ class MatteController:
                 except FutureTimeoutError:
                     continue
             self._win._matting_loaded = True
-            self._win._matting_loaded_budget_mp = float(budget_mp)
+            self._win._matting_loaded_budget_mp = eff_budget
+            self._win._matting_loaded_engine = engine
 
     def _on_matting_quality_changed(self, budget_mp: float) -> None:
         self._win.config = dataclasses.replace(self._win.config, matting_budget_mp=float(budget_mp))
@@ -207,10 +213,20 @@ class MatteController:
                     chunks = affected
                     lo_a = min(c.start_frame for c in affected)
                     hi_a = max(c.end_frame for c in affected)
-                    self._win._status_msg_sig.emit(
-                        f"JOBS: Re-matting {len(affected)}/{len(non_empty)} "
-                        f"affected chunk(s) (frames {lo_a}–{hi_a})..."
+                    edited_in_range = sorted(
+                        f for f in self._win._dirty_matte_frames if start_f <= f <= end_f
                     )
+                    if edited_in_range:
+                        e_lo, e_hi = edited_in_range[0], edited_in_range[-1]
+                        e_str = f"{e_lo}" if e_lo == e_hi else f"{e_lo}–{e_hi}"
+                        self._win._status_msg_sig.emit(
+                            f"JOBS: Re-matting chunk {lo_a}–{hi_a} (for edited frames {e_str})..."
+                        )
+                    else:
+                        self._win._status_msg_sig.emit(
+                            f"JOBS: Re-matting {len(affected)}/{len(non_empty)} "
+                            f"affected chunk(s) (frames {lo_a}–{hi_a})..."
+                        )
 
         self._win._ensure_matting_loaded(budget_mp, ctx=ctx)
         total_refined = 0
@@ -275,6 +291,8 @@ class MatteController:
                 if seed_mask is None:
                     _flush_export_up_to(plan.end_frame)
                     continue
+                if store.get_key_flag(plan.seed_frame) != "locked":
+                    seed_mask = clean_seed_mask_for_matting(seed_mask)
                 seed_crop = prepare_first_mask_crop(
                     seed_mask,
                     plan.crop_box,
@@ -649,6 +667,8 @@ class MatteController:
         run_id = self._win._matte_run_seq
         self._win._active_matte_run_id = run_id
         self._win._cancelling_matte = False
+        self._win._last_matte_preview_t = 0.0
+        self._win._matte_user_scrubbed = False
         self._win._thermal_monitor.reset()
 
         self._win.job_state.begin_matting(end_f - start_f + 1, "JOBS: Matting (0%)")
@@ -706,9 +726,17 @@ class MatteController:
             return
         alpha_u8: NDArray[np.uint8] = alpha_obj  # type: ignore[assignment]
         self._win._strip_states[frame_idx] = "refined"
-        self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
         if self._win.playback.current_frame == frame_idx:
             self._win.viewer_panel.set_mask(alpha_u8)
+
+        now = time.perf_counter()
+        if now - self._win._last_matte_preview_t >= 0.11:
+            self._win._last_matte_preview_t = now
+            self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
+            if not self._win._matte_user_scrubbed:
+                self._win.playback.set_current_frame(frame_idx, emit=False)
+                self._win.timeline_bar.set_current_frame(frame_idx)
+                self._win.media_bridge.request_frame(frame_idx)
 
     def _on_matte_progress_ui(self, run_id: int, done: int, total: int, eta_text: str) -> None:
         if run_id != self._win._active_matte_run_id or self._win._cancelling_matte:
@@ -723,8 +751,12 @@ class MatteController:
             return
         self._win._active_matte_run_id = None
         self._win._cancelling_matte = False
+        self._win._matte_user_scrubbed = False
         self._win._active_job_id = None
         self._win.job_state.finish("JOBS: Matting cancelled" if cancelled else "JOBS: Matting done")
+        self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
+        if self._win.current_source_info is not None:
+            self._win.media_bridge.request_frame(self._win.playback.current_frame)
 
     def _on_matte_failed_ui(self, run_id: int, title: str, message: str) -> None:
         if run_id != self._win._active_matte_run_id:

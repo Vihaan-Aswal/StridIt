@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import subprocess
 import sys
 import threading
 from collections.abc import Callable
@@ -221,6 +222,8 @@ class MainWindow(QMainWindow):
     copy_next_mask_action: QAction
     clear_range_masks_action: QAction
     fill_gaps_action: QAction
+    next_flagged_action: QAction
+    prev_flagged_action: QAction
     preview_matte_action: QAction
     zoom_fit_action: QAction
     zoom_100_action: QAction
@@ -309,9 +312,14 @@ class MainWindow(QMainWindow):
         self._matting_load_lock = threading.Lock()
         self._matting_loaded = False
         self._matting_loaded_budget_mp: float | None = None
+        self._matting_loaded_engine: str | None = None
+        self._flagged_frames: list[int] = []
+        self._tracked_areas: dict[int, int] = {}
         self._matte_run_seq: int = 0
         self._active_matte_run_id: int | None = None
         self._cancelling_matte: bool = False
+        self._last_matte_preview_t: float = 0.0
+        self._matte_user_scrubbed: bool = False
         self._undo_stack = MaskUndoStack()
         self._pre_stroke_mask: NDArray[np.uint8] | None = None
         self._pre_stroke_target: EditTarget = "mask"
@@ -386,6 +394,9 @@ class MainWindow(QMainWindow):
         self.cancel_job_btn = QPushButton("Cancel", self)
         self.cancel_job_btn.setVisible(False)
         self.cancel_job_btn.clicked.connect(self.cancel_active_job)
+        self.reveal_export_btn = QPushButton("Reveal in Explorer", self)
+        self.reveal_export_btn.setVisible(False)
+        self.reveal_export_btn.clicked.connect(self._on_reveal_export)
         self.power_label = QLabel("", self)
         self.power_label.setStyleSheet(
             "background-color: #3a2e18; color: #f6d38b; "
@@ -396,6 +407,7 @@ class MainWindow(QMainWindow):
         sb.addWidget(self.jobs_label, stretch=1)
         sb.addWidget(self.export_progress_bar)
         sb.addWidget(self.cancel_job_btn)
+        sb.addWidget(self.reveal_export_btn)
         sb.addPermanentWidget(self.power_label)
         sb.addPermanentWidget(self.disk_label)
         self.setStatusBar(sb)
@@ -508,6 +520,8 @@ class MainWindow(QMainWindow):
             new_cfg = dlg.result_config()
             save_config(new_cfg)
             self.config = new_cfg
+            self.tools_panel.set_matting_engine(self.config.matting_engine)
+            self.tools_panel.set_matting_budget_mp(self.config.matting_budget_mp)
             self._autosave_timer.setInterval(self.config.autosave_interval_s * 1000)
             self.statusBar().showMessage("Settings saved.", 4000)
 
@@ -586,8 +600,11 @@ class MainWindow(QMainWindow):
         self._frame_seed_masks.clear()
         self._strip_states.clear()
         self._scene_cuts.clear()
+        self._flagged_frames.clear()
+        self._tracked_areas.clear()
         self._dirty_matte_frames.clear()
         self._last_matted_budget_mp = None
+        self.reveal_export_btn.setVisible(False)
         self._undo_stack.clear()
         self._loaded_tracker_seg = None
         self._cached_media_ref = None
@@ -599,6 +616,7 @@ class MainWindow(QMainWindow):
         else:
             self._mask_store = None
         self.tools_panel.set_clip_loaded(frame_count > 0)
+        self.tools_panel.set_matting_engine(self.config.matting_engine)
         self.tools_panel.set_matting_budget_mp(self.config.matting_budget_mp)
         self._on_tool_selected("point")
 
@@ -645,6 +663,8 @@ class MainWindow(QMainWindow):
         self.jobs_label.setText(f"JOBS: Prompt error — {message}")
 
     def _on_timeline_scrub(self, index: int) -> None:
+        if self._active_matte_run_id is not None:
+            self._matte_user_scrubbed = True
         self.playback.pause()
         self.playback.set_current_frame(index, emit=False)
         pts, box = self._frame_prompts.get(index, ([], None))
@@ -667,6 +687,50 @@ class MainWindow(QMainWindow):
         pts, box = self._frame_prompts.get(index, ([], None))
         self.viewer_panel.set_frame(index, image, mask_u8=mask_u8)
         self.viewer_panel.set_prompts(pts, box, frame_index=index)
+
+    def _on_reveal_export(self) -> None:
+        if self.last_export_path is None:
+            return
+        target = self.last_export_path
+        if target.is_dir():
+            subprocess.Popen(["explorer.exe", str(target)])
+        else:
+            subprocess.Popen(["explorer.exe", f"/select,{target}"])
+
+    def jump_next_flagged_frame(self) -> int | None:
+        """Jump playhead to the next >20% area-jump flagged frame (T-Q02, v0.2-C)."""
+        if not self._flagged_frames:
+            self.statusBar().showMessage("No flagged flicker frames in this clip.", 3500)
+            return None
+        cur = self.playback.current_frame
+        nxt = next((f for f in self._flagged_frames if f > cur), self._flagged_frames[0])
+        pos = self._flagged_frames.index(nxt) + 1
+        self._on_timeline_scrub(nxt)
+        self.timeline_bar.set_current_frame(nxt)
+        self.statusBar().showMessage(
+            f"Flagged flicker frame {nxt} ({pos}/{len(self._flagged_frames)})",
+            3000,
+        )
+        return nxt
+
+    def jump_prev_flagged_frame(self) -> int | None:
+        """Jump playhead to the previous >20% area-jump flagged frame (T-Q02, v0.2-C)."""
+        if not self._flagged_frames:
+            self.statusBar().showMessage("No flagged flicker frames in this clip.", 3500)
+            return None
+        cur = self.playback.current_frame
+        prev = next(
+            (f for f in reversed(self._flagged_frames) if f < cur),
+            self._flagged_frames[-1],
+        )
+        pos = self._flagged_frames.index(prev) + 1
+        self._on_timeline_scrub(prev)
+        self.timeline_bar.set_current_frame(prev)
+        self.statusBar().showMessage(
+            f"Flagged flicker frame {prev} ({pos}/{len(self._flagged_frames)})",
+            3000,
+        )
+        return prev
 
     def set_in_point(self) -> None:
         if self.playback.frame_count <= 0:
@@ -709,8 +773,11 @@ class MainWindow(QMainWindow):
         self._frame_seed_masks.clear()
         self._strip_states.clear()
         self._scene_cuts.clear()
+        self._flagged_frames.clear()
+        self._tracked_areas.clear()
         self._dirty_matte_frames.clear()
         self._last_matted_budget_mp = None
+        self.reveal_export_btn.setVisible(False)
         self._undo_stack.clear()
         self._loaded_tracker_seg = None
         self._active_track_write_bounds = None
@@ -1017,7 +1084,11 @@ class MainWindow(QMainWindow):
             logger.exception("Failed to persist config on exit")
         self.jobs.shutdown()
         self.supervisor.shutdown_all()
+        self._mask_store = None
         self._close_active_session()
+        if not self.config.keep_session_for_resume:
+            with contextlib.suppress(OSError):
+                self.workspace.sweep_orphans()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self.shutdown_services()

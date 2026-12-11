@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPaintEvent
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -16,7 +16,9 @@ from PySide6.QtWidgets import (
 
 
 class MaskStateStrip(QWidget):
-    """Color strip above the slider: grey=none, blue=AI, orange=locked, red=lost, yellow=cut."""
+    """Color strip above slider: grey=none, blue=AI, orange=locked, red=lost, yellow=cut/flag."""
+
+    frame_clicked = Signal(int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -26,6 +28,7 @@ class MaskStateStrip(QWidget):
         self._out_frame: int | None = None
         self._states: dict[int, str] = {}
         self._scene_cuts: list[int] = []
+        self._flagged_frames: list[int] = []
 
     def set_total_frames(self, total: int) -> None:
         self._total_frames = max(0, total)
@@ -43,6 +46,21 @@ class MaskStateStrip(QWidget):
     def set_scene_cuts(self, cuts: list[int]) -> None:
         self._scene_cuts = list(cuts)
         self.update()
+
+    def set_flagged_frames(self, frames: list[int]) -> None:
+        """Mark frames with >20% mask-area jumps as amber warning ticks (T-Q02, v0.2-C)."""
+        self._flagged_frames = sorted(set(frames))
+        self.update()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._total_frames > 0:
+            w = max(1.0, float(self.width()))
+            idx = int((event.position().x() / w) * self._total_frames)
+            idx = max(0, min(self._total_frames - 1, idx))
+            self.frame_clicked.emit(idx)
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
@@ -92,6 +110,13 @@ class MaskStateStrip(QWidget):
                 if 0 <= cut_idx < self._total_frames:
                     cx = (cut_idx / self._total_frames) * w
                     painter.fillRect(QRectF(cx, 0.0, 2.0, h), QColor(245, 210, 60))
+
+            for flag_idx in self._flagged_frames:
+                if 0 <= flag_idx < self._total_frames:
+                    fx = (flag_idx / self._total_frames) * w
+                    painter.fillRect(
+                        QRectF(fx, 0.0, max(2.0, frame_w), h * 0.55), QColor(255, 196, 0)
+                    )
         finally:
             painter.end()
 
