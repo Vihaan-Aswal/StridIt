@@ -300,7 +300,7 @@ def test_mainwindow_refine_matte_d07_handoff_cancel_and_final_export(
     bin_mask[8:40, 12:52] = 255
     for f in range(4):
         win._mask_store.put_mask(f, bin_mask, key_flag="ai")
-    sup.running.add("tracker")
+    sup.running.add("gpu")
 
     # Start Refine Matte -> must stop tracker first (D-07) and store soft alpha
     win.tools_panel.matte_quality_combo.setCurrentIndex(1)  # 0.94 MP
@@ -312,8 +312,9 @@ def test_mainwindow_refine_matte_d07_handoff_cancel_and_final_export(
         lambda: win._active_matte_run_id is None and win._active_job_id is None,
         timeout_s=5.0,
     )
-    assert "tracker" in sup.stopped_history
-    assert "tracker" not in sup.running
+    # CR-10: the persistent GpuWorker is reused (unloads EdgeTAM in-place), not stopped
+    assert "gpu" not in sup.stopped_history
+    assert "gpu" in sup.running
     for f in range(4):
         assert win._mask_store.has_alpha(f)
         assert win._strip_states[f] == "refined"

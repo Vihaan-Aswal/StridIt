@@ -763,9 +763,9 @@ class MainWindow(QMainWindow):
         self.viewer_panel.clear()
         self.inspector_panel.clear()
         self.media_bridge.close_clip()
-        if self.supervisor.is_running("tracker"):
+        if self.supervisor.is_running("gpu"):
             with contextlib.suppress(Exception):
-                self.supervisor.send_command("tracker", "track.close_segment", {})
+                self.supervisor.send_command("gpu", "track.close_segment", {})
         self.current_source_info = None
         self._mask_store = None
         self._frame_prompts.clear()

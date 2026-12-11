@@ -27,6 +27,7 @@ from vmt.core.models import verify_model_weights
 from vmt.core.protocol import Message
 from vmt.core.shm import FrameDescriptor, ShmSenderChannel, read_shm_frame
 from vmt.pipeline.mask_hygiene import clean_binary_mask_u8
+from vmt.pipeline.memory_gate import MemoryGateState, should_admit_to_memory
 from vmt.workers.base import WorkerBase
 from vmt.workers.vram_guard import TRACKER_ESTIMATE_BYTES, VramGuard
 
@@ -192,7 +193,12 @@ class TrackerWorker(WorkerBase):
         guard.pre_load_check(TRACKER_ESTIMATE_BYTES)
 
         _ensure_sam2_connected_components_fallback()
+        from hydra import initialize_config_module
+        from hydra.core.global_hydra import GlobalHydra
         from sam2.build_sam import build_sam2_video_predictor  # type: ignore[import-not-found]
+
+        if not GlobalHydra.instance().is_initialized():
+            initialize_config_module("sam2", version_base="1.2")
 
         with guard.guard_cuda_oom(), _offline_timm_backbone():
             try:
@@ -446,6 +452,7 @@ class TrackerWorker(WorkerBase):
         total_expected = sum(n + 1 for _, n, _ in passes)
         emitted_frames: set[int] = set()
         frame_times_ms: list[float] = []
+        gate_state = MemoryGateState()
         t_start = time.perf_counter()
         cancelled = False
 
@@ -480,6 +487,34 @@ class TrackerWorker(WorkerBase):
 
                         mask_u8 = _logits_to_mask_u8(out_logits, self._proxy_h, self._proxy_w)
                         area_px = int(np.count_nonzero(mask_u8))
+
+                        # v0.3-B: Clean-room black-frame / collapse memory gating
+                        max_logit = (
+                            float(out_logits.max().item()) if out_logits.numel() > 0 else -1.0
+                        )
+                        frame_luma: float | None = None
+                        if isinstance(self._state, dict):
+                            imgs = self._state.get("images")
+                            if imgs is not None and 0 <= int(out_local) < len(imgs):
+                                img_t = imgs[int(out_local)]
+                                frame_luma = float(img_t.std().item()) * 100.0
+                        admit, gate_reason = should_admit_to_memory(
+                            frame_luma_mean=frame_luma,
+                            area_px=area_px,
+                            max_logit=max_logit,
+                            state=gate_state,
+                        )
+                        if not admit and isinstance(self._state, dict):
+                            out_per_obj = self._state.get("output_dict_per_obj")
+                            if isinstance(out_per_obj, dict):
+                                for obj_dict in out_per_obj.values():
+                                    if isinstance(obj_dict, dict):
+                                        non_cond = obj_dict.get("non_cond_frame_outputs")
+                                        if isinstance(non_cond, dict):
+                                            non_cond.pop(int(out_local), None)
+                            self._logger.debug(
+                                "Memory gate rejected frame %d (%s)", global_idx, gate_reason
+                            )
                         desc = self._shm.send_frame(
                             mask_u8.tobytes(),
                             w=self._proxy_w,

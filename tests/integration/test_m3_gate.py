@@ -263,12 +263,11 @@ def test_m3_tu04_mid_track_worker_kill_recovery(vmt_data_dir: Path) -> None:
         assert _spin_until(
             app,
             lambda: (
-                win.supervisor.get_pid("tracker") is not None
-                and win.export_progress_bar.value() >= 1
+                win.supervisor.get_pid("gpu") is not None and win.export_progress_bar.value() >= 1
             ),
             timeout_s=30.0,
         )
-        pid = win.supervisor.get_pid("tracker")
+        pid = win.supervisor.get_pid("gpu")
         assert pid is not None
 
         t_kill = time.perf_counter()

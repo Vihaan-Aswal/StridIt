@@ -294,7 +294,11 @@ def wire_shortcuts(win: MainWindow) -> None:
 
 def handle_supervisor_event(win: MainWindow, role: str, msg: Message) -> None:
     win.media_bridge.handle_supervisor_event(role, msg)
-    if role == "matting":
+    if role in ("matting", "gpu") and (
+        msg.name.startswith("matte.")
+        or (msg.name == "progress" and win._active_matte_run_id is not None)
+        or (msg.name == "worker.crashed" and win._active_matte_run_id is not None)
+    ):
         if msg.name == "progress":
             run_id = win._active_matte_run_id
             if run_id is None or win._cancelling_matte:
@@ -319,17 +323,18 @@ def handle_supervisor_event(win: MainWindow, role: str, msg: Message) -> None:
             win._matte_done_event.set()
         elif msg.name == "worker.crashed":
             win._matting_loaded = False
+            win._tracker_loaded = False
             win._matting_loaded_budget_mp = None
-            win._matte_error_msg = "Matting worker stopped unexpectedly."
+            win._matte_error_msg = "GPU worker stopped unexpectedly."
             win._matte_done_event.set()
         return
-    if role != "tracker":
+    if role not in ("tracker", "gpu"):
         return
     if msg.name == "track.mask":
         desc = FrameDescriptor.from_dict(msg.payload["mask"])
         raw = read_shm_frame(desc)
         with contextlib.suppress(Exception):
-            win.supervisor.send_command("tracker", "shm.ack", {"shm": desc.shm})
+            win.supervisor.send_command(role, "shm.ack", {"shm": desc.shm})
         run_id = win._active_track_run_id
         if run_id is None or win._cancelling_track:
             return

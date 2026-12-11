@@ -42,7 +42,7 @@ from vmt.core.protocol import (
 
 logger = logging.getLogger(__name__)
 
-GPU_ROLES = frozenset({"tracker", "matting"})
+GPU_ROLES = frozenset({"tracker", "matting", "gpu"})
 DEFAULT_MAX_RESTARTS = 3
 
 EventCallback = Callable[[str, Message], None]

@@ -53,31 +53,28 @@ class TrackController:
         with self._win._tracker_load_lock:
             if cancel_event is not None and cancel_event.is_set():
                 raise CancelledError("Tracker load cancelled")
-            if self._win._tracker_loaded and self._win.supervisor.is_running("tracker"):
+            if self._win._tracker_loaded and self._win.supervisor.is_running("gpu"):
                 return
-            # D-07: stop matting GPU worker before starting tracker
-            if self._win.supervisor.is_running("matting"):
-                self._win._status_msg_sig.emit("JOBS: Stopping matting worker (D-07)...")
-                self._win.supervisor.stop_worker("matting", timeout=2.0)
-                self._win._matting_loaded = False
-                self._win._matting_loaded_budget_mp = None
+            # CR-10 / D-07: GpuWorker unloads MatAnyone-E before loading EdgeTAM
+            self._win._matting_loaded = False
+            self._win._matting_loaded_budget_mp = None
             if cancel_event is not None and cancel_event.is_set():
                 raise CancelledError("Tracker load cancelled")
             self._win._tracker_loaded = False
             self._win._loaded_tracker_seg = None
-            self._win._status_msg_sig.emit("JOBS: Loading EdgeTAM model (first run)...")
-            if not self._win.supervisor.is_running("tracker"):
+            self._win._status_msg_sig.emit("JOBS: Loading EdgeTAM model...")
+            if not self._win.supervisor.is_running("gpu"):
                 self._win.supervisor.start_worker(
-                    "tracker",
+                    "gpu",
                     handshake_timeout=30.0,
                     cancel_event=cancel_event,
                 )
             if cancel_event is not None and cancel_event.is_set():
                 with contextlib.suppress(Exception):
-                    self._win.supervisor.stop_worker("tracker", timeout=0.3)
+                    self._win.supervisor.stop_worker("gpu", timeout=0.3)
                 raise CancelledError("Tracker load cancelled")
             fut = self._win.supervisor.send_command(
-                "tracker",
+                "gpu",
                 "track.load",
                 TrackLoadCmd(
                     vram_cap_gb=self._win.config.vram_cap_gb,
@@ -88,14 +85,14 @@ class TrackController:
             while True:
                 if cancel_event is not None and cancel_event.is_set():
                     with contextlib.suppress(Exception):
-                        self._win.supervisor.stop_worker("tracker", timeout=0.3)
+                        self._win.supervisor.stop_worker("gpu", timeout=0.3)
                     self._win._tracker_loaded = False
                     self._win._loaded_tracker_seg = None
                     raise CancelledError("Tracker load cancelled")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.0:
                     with contextlib.suppress(Exception):
-                        self._win.supervisor.stop_worker("tracker", timeout=0.3)
+                        self._win.supervisor.stop_worker("gpu", timeout=0.3)
                     self._win._tracker_loaded = False
                     self._win._loaded_tracker_seg = None
                     raise FutureTimeoutError("Timed out loading EdgeTAM model")
@@ -115,7 +112,7 @@ class TrackController:
             or self._win._active_session is not session
             or self._win.job_state.is_busy
             or self._win._tracker_loaded
-            or self._win.supervisor.is_running("matting")
+            or self._win._matting_loaded
         ):
             return False
         existing = self._win._prewarm_thread
@@ -209,7 +206,7 @@ class TrackController:
                                 ).result(timeout=90.0)
                                 self._win._status_msg_sig.emit("JOBS: Initializing tracker...")
                                 self._win.supervisor.send_command(
-                                    "tracker",
+                                    "gpu",
                                     "track.open_segment",
                                     {
                                         "dir": str(seg_dir),
@@ -249,17 +246,17 @@ class TrackController:
                                         )
                                         payload["seed_mask"] = s_desc.to_dict()
                                         res = self._win.supervisor.send_command(
-                                            "tracker", "track.prompt", payload
+                                            "gpu", "track.prompt", payload
                                         ).result(timeout=30.0)
                                         seed_chan.ack(s_desc.shm)
                                 else:
                                     res = self._win.supervisor.send_command(
-                                        "tracker", "track.prompt", payload
+                                        "gpu", "track.prompt", payload
                                     ).result(timeout=30.0)
                                 desc = FrameDescriptor.from_dict(res.payload["mask"])
                                 raw = read_shm_frame(desc)
                                 self._win.supervisor.send_command(
-                                    "tracker", "shm.ack", {"shm": desc.shm}
+                                    "gpu", "shm.ack", {"shm": desc.shm}
                                 )
                                 mask_u8 = (
                                     np.frombuffer(raw, dtype=np.uint8)
@@ -466,15 +463,14 @@ class TrackController:
         self._win.job_state.begin_tracking(total_display_frames, "JOBS: Tracking (0%)")
 
         def _force_cancel() -> None:
-            if self._win.supervisor.is_running("tracker"):
+            if self._win.supervisor.is_running("gpu"):
                 with contextlib.suppress(Exception):
-                    self._win.supervisor.send_command("tracker", "track.cancel", {}).result(
-                        timeout=1.0
-                    )
+                    self._win.supervisor.send_command("gpu", "track.cancel", {}).result(timeout=1.0)
                 if not self._win._track_done_event.wait(timeout=0.5):
                     with contextlib.suppress(Exception):
-                        self._win.supervisor.stop_worker("tracker", timeout=0.5)
+                        self._win.supervisor.stop_worker("gpu", timeout=0.5)
                     self._win._tracker_loaded = False
+                    self._win._matting_loaded = False
                     self._win._loaded_tracker_seg = None
                     self._win._track_done_event.set()
 
@@ -501,7 +497,7 @@ class TrackController:
                         ).result(timeout=90.0)
                         ctx.check_cancelled()
                         self._win.supervisor.send_command(
-                            "tracker",
+                            "gpu",
                             "track.open_segment",
                             {"dir": str(seg_dir), "start": seg.start_frame, "count": seg.count},
                         ).result(timeout=90.0)
@@ -519,7 +515,7 @@ class TrackController:
                                 ho_mask.tobytes(), w=store.width, h=store.height, fmt="gray8"
                             )
                             p_res = self._win.supervisor.send_command(
-                                "tracker",
+                                "gpu",
                                 "track.prompt",
                                 {"frame": seed_frame, "mask": in_desc.to_dict()},
                             ).result(timeout=30.0)
@@ -546,11 +542,11 @@ class TrackController:
                             if box is not None:
                                 payload["box"] = [box[0], box[1], box[2], box[3]]
                             p_res = self._win.supervisor.send_command(
-                                "tracker", "track.prompt", payload
+                                "gpu", "track.prompt", payload
                             ).result(timeout=30.0)
                         p_desc = FrameDescriptor.from_dict(p_res.payload["mask"])
                         _ = read_shm_frame(p_desc)
-                        self._win.supervisor.send_command("tracker", "shm.ack", {"shm": p_desc.shm})
+                        self._win.supervisor.send_command("gpu", "shm.ack", {"shm": p_desc.shm})
                         ctx.check_cancelled()
 
                         prop_from = seg.start_frame if seg.direction == "forward" else seg.end_frame
@@ -558,7 +554,7 @@ class TrackController:
                         self._win._track_done_event.clear()
                         self._win._track_error_msg = None
                         self._win.supervisor.send_command(
-                            "tracker",
+                            "gpu",
                             "track.propagate",
                             TrackPropagateCmd(
                                 from_frame=prop_from,
@@ -571,22 +567,23 @@ class TrackController:
                             if ctx.cancelled:
                                 with contextlib.suppress(Exception):
                                     self._win.supervisor.send_command(
-                                        "tracker", "track.cancel", {}
+                                        "gpu", "track.cancel", {}
                                     ).result(timeout=1.0)
                                 if not self._win._track_done_event.wait(timeout=0.5):
                                     with contextlib.suppress(Exception):
-                                        self._win.supervisor.stop_worker("tracker", timeout=0.5)
+                                        self._win.supervisor.stop_worker("gpu", timeout=0.5)
                                     self._win._tracker_loaded = False
+                                    self._win._matting_loaded = False
                                 was_cancelled = True
                                 break
 
                         if self._win._track_error_msg:
                             raise RuntimeError(self._win._track_error_msg)
                         total_tracked += seg.count
-                        if self._win.supervisor.is_running("tracker"):
+                        if self._win.supervisor.is_running("gpu"):
                             with contextlib.suppress(Exception):
                                 self._win.supervisor.send_command(
-                                    "tracker", "track.close_segment", {}
+                                    "gpu", "track.close_segment", {}
                                 ).result(timeout=5.0)
                         self._win._loaded_tracker_seg = None
                         if was_cancelled or ctx.cancelled:
@@ -597,11 +594,11 @@ class TrackController:
             except CancelledError:
                 self._win._loaded_tracker_seg = None
                 self._win._active_track_write_bounds = None
-                if self._win.supervisor.is_running("tracker"):
+                if self._win.supervisor.is_running("gpu"):
                     with contextlib.suppress(Exception):
-                        self._win.supervisor.send_command(
-                            "tracker", "track.close_segment", {}
-                        ).result(timeout=2.0)
+                        self._win.supervisor.send_command("gpu", "track.close_segment", {}).result(
+                            timeout=2.0
+                        )
                 self._win._track_done_sig.emit(run_id, total_tracked, True)
                 raise
             except VmtError as exc:

@@ -105,7 +105,7 @@ class _FakeSupervisor:
         del timeout
         self.stop_calls.append(role)
         self._running.discard(role)
-        if role == "matting":
+        if role in ("matting", "gpu"):
             self._load_stop.set()
             self._chunk_cancel.set()
 
@@ -122,7 +122,7 @@ class _FakeSupervisor:
         data = dict(payload or {})
         fut: Future[Message] = Future()
 
-        if role == "matting" and name == "matte.load":
+        if role in ("matting", "gpu") and name == "matte.load":
             self.load_budgets.append(float(data.get("budget_mp", 0.42)))
 
             def _do_load() -> None:
@@ -167,7 +167,7 @@ class _FakeSupervisor:
             threading.Thread(target=_do_crop_shm, daemon=True).start()
             return fut
 
-        if role == "matting" and name == "matte.run_chunk_shm":
+        if role in ("matting", "gpu") and name == "matte.run_chunk_shm":
             self._chunk_cancel.clear()
             count = int(data["count"])
             fut.set_result(make_result(name, "1", {"started": True, "count": count}))
@@ -188,7 +188,7 @@ class _FakeSupervisor:
             threading.Thread(target=_do_chunk_shm, daemon=True).start()
             return fut
 
-        if role == "matting" and name == "matte.run_chunk":
+        if role in ("matting", "gpu") and name == "matte.run_chunk":
             self._chunk_cancel.clear()
             out_dir = Path(str(data["out_dir"]))
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -213,7 +213,7 @@ class _FakeSupervisor:
             threading.Thread(target=_do_chunk, daemon=True).start()
             return fut
 
-        if role == "matting" and name == "matte.cancel":
+        if role in ("matting", "gpu") and name == "matte.cancel":
             self._chunk_cancel.set()
             fut.set_result(make_result(name, "1", {"cancelled": True}))
             return fut

@@ -188,7 +188,7 @@ class ExportController:
         )
 
         def _force_cancel() -> None:
-            if self._win.supervisor.is_running("matting"):
+            if self._win.supervisor.is_running("gpu"):
                 self._win._force_stop_matting_worker()
             if self._win.supervisor.is_running("export"):
                 try:

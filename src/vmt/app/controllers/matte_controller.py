@@ -61,20 +61,21 @@ class MatteController:
         self._win = win
 
     def _force_stop_matting_worker(self) -> None:
-        """Stop or kill the matting worker promptly so cancel never hangs (T-U02)."""
-        if not self._win.supervisor.is_running("matting"):
+        """Stop or kill the GPU worker promptly so cancel never hangs (T-U02)."""
+        if not self._win.supervisor.is_running("gpu"):
             self._win._matting_loaded = False
             self._win._matting_loaded_budget_mp = None
             self._win._matte_done_event.set()
             return
         if self._win._matting_loaded:
             with contextlib.suppress(Exception):
-                self._win.supervisor.send_command("matting", "matte.cancel", {}).result(timeout=0.6)
+                self._win.supervisor.send_command("gpu", "matte.cancel", {}).result(timeout=0.6)
             if self._win._matte_done_event.wait(timeout=0.5):
                 return
         with contextlib.suppress(Exception):
-            self._win.supervisor.stop_worker("matting", timeout=0.4)
+            self._win.supervisor.stop_worker("gpu", timeout=0.4)
         self._win._matting_loaded = False
+        self._win._tracker_loaded = False
         self._win._matting_loaded_budget_mp = None
         self._win._matte_done_event.set()
 
@@ -91,35 +92,31 @@ class MatteController:
             eff_budget = float(budget_mp)
             if (
                 self._win._matting_loaded
-                and self._win.supervisor.is_running("matting")
+                and self._win.supervisor.is_running("gpu")
                 and self._win._matting_loaded_budget_mp is not None
                 and abs(self._win._matting_loaded_budget_mp - eff_budget) < 1e-6
                 and getattr(self._win, "_matting_loaded_engine", None) == engine
             ):
                 return
-            # D-07: abort any background tracker pre-warm before stopping tracker
+            # CR-10 / D-07: cancel pre-warm; GpuWorker unloads EdgeTAM in-place
             self._win.track_ctrl.cancel_prewarm(wait_timeout=2.0)
-            # D-07: stop tracker GPU worker before starting matting
-            if self._win.supervisor.is_running("tracker"):
-                self._win._status_msg_sig.emit("JOBS: Stopping tracker worker (D-07)...")
-                self._win.supervisor.stop_worker("tracker", timeout=2.0)
-                self._win._tracker_loaded = False
-                self._win._loaded_tracker_seg = None
+            self._win._tracker_loaded = False
+            self._win._loaded_tracker_seg = None
             if ctx is not None:
                 ctx.check_cancelled()
             self._win._matting_loaded = False
             self._win._matting_loaded_budget_mp = None
             self._win._status_msg_sig.emit("JOBS: Loading matting model...")
-            if not self._win.supervisor.is_running("matting"):
+            if not self._win.supervisor.is_running("gpu"):
                 self._win.supervisor.start_worker(
-                    "matting",
+                    "gpu",
                     handshake_timeout=30.0,
                     cancel_event=ctx.cancel_event if ctx is not None else None,
                 )
             if ctx is not None:
                 ctx.check_cancelled()
             fut = self._win.supervisor.send_command(
-                "matting",
+                "gpu",
                 "matte.load",
                 MatteLoadCmd(
                     vram_cap_gb=self._win.config.vram_cap_gb,
@@ -131,15 +128,17 @@ class MatteController:
             while True:
                 if ctx is not None and ctx.cancelled:
                     with contextlib.suppress(Exception):
-                        self._win.supervisor.stop_worker("matting", timeout=0.3)
+                        self._win.supervisor.stop_worker("gpu", timeout=0.3)
                     self._win._matting_loaded = False
+                    self._win._tracker_loaded = False
                     self._win._matting_loaded_budget_mp = None
                     raise CancelledError("Matting cancelled during model load")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.0:
                     with contextlib.suppress(Exception):
-                        self._win.supervisor.stop_worker("matting", timeout=0.3)
+                        self._win.supervisor.stop_worker("gpu", timeout=0.3)
                     self._win._matting_loaded = False
+                    self._win._tracker_loaded = False
                     self._win._matting_loaded_budget_mp = None
                     raise FutureTimeoutError("Timed out loading matting model")
                 try:
@@ -361,8 +360,8 @@ class MatteController:
 
                     self._win._matte_done_event.clear()
                     self._win._matte_error_msg = None
-                    self._win.supervisor.send_command(
-                        "matting",
+                    _run_fut = self._win.supervisor.send_command(
+                        "gpu",
                         "matte.run_chunk_shm",
                         MatteRunChunkShmCmd(
                             in_shm=in_buf.name,
@@ -373,7 +372,7 @@ class MatteController:
                             count=plan.count,
                             warmup=2,
                         ).to_dict(),
-                    ).result(timeout=10.0)
+                    )
 
                     while not self._win._matte_done_event.wait(timeout=0.05):
                         if ctx.cancelled:
@@ -438,7 +437,7 @@ class MatteController:
                     self._win._matte_done_event.clear()
                     self._win._matte_error_msg = None
                     self._win.supervisor.send_command(
-                        "matting",
+                        "gpu",
                         "matte.run_chunk",
                         MatteRunChunkCmd(
                             in_dir=str(in_dir),
