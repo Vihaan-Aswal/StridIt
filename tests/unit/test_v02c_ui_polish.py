@@ -51,7 +51,7 @@ def test_settings_dialog_preserves_ultra_207_mp(vmt_data_dir: Path) -> None:
 
 def test_mainwindow_flagged_navigation_and_model_manager_open_folder(vmt_data_dir: Path) -> None:
     app = _ensure_app()
-    assert APP_VERSION == "0.2.0"
+    assert APP_VERSION == "0.3.0"
     ws = WorkspaceManager(data_root=vmt_data_dir)
     win = MainWindow(workspace=ws, show_error_dialogs=False, enable_prewarm=False)
     try:

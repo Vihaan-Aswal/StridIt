@@ -1,7 +1,7 @@
 """Unified PyInstaller frozen launcher for UI and worker roles (M6B-01, D-13, P-16, P-17).
 
 Lives outside ``src/vmt/app/`` so the UI package remains 100% free of
-``vmt.workers``, ``torch``, ``sam2``, ``edgetam``, and ``matanyone2``.
+``vmt.workers``, ``torch``, ``sam2``, and ``edgetam``.
 """
 
 from __future__ import annotations
@@ -108,7 +108,6 @@ def _run_smoke_gpu(
     from vmt.core.supervisor import WorkerSupervisor, build_worker_command
     from vmt.pipeline.fidelity import verify_fidelity
     from vmt.pipeline.matting import (
-        DEFAULT_CHUNK_OVERLAP,
         blend_overlap_alpha,
         paste_alpha_to_full_frame,
         plan_matting_chunks,
