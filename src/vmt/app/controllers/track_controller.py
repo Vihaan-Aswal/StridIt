@@ -293,6 +293,20 @@ class TrackController:
 
         threading.Thread(target=_worker_prompt, name="vmt-prompt", daemon=True).start()
 
+    def lock_and_retrack_span(self) -> str:
+        """Lock the current frame's mask and run span-limited re-tracking (v0.3-A, Shift+R)."""
+        if self._win._mask_store is None or self._win.current_source_info is None:
+            return ""
+        cur = self._win.playback.current_frame
+        mask = self._win._mask_store.get_mask(cur)
+        if mask is None or int(np.count_nonzero(mask)) == 0:
+            self._win.statusBar().showMessage(f"No mask on frame {cur} to lock and re-track.", 3500)
+            return ""
+        self._win._mask_store.put_mask(cur, mask, key_flag="locked", force=True)
+        self._win._strip_states[cur] = "locked"
+        self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
+        return self.start_tracking("span")
+
     def start_tracking(
         self,
         mode: Literal["smart", "forward", "backward", "range", "full", "span"] = "smart",

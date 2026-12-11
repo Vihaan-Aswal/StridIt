@@ -146,6 +146,10 @@ class ProjectSettings:
     refine_edges: bool = False
     in_frame: int | None = None
     out_frame: int | None = None
+    edge_feather_px: float = 0.0
+    edge_choke_px: float = 0.0
+    matte_gamma: float = 1.0
+    defringe_enabled: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -155,6 +159,10 @@ class ProjectSettings:
             "refine_edges": self.refine_edges,
             "in_frame": self.in_frame,
             "out_frame": self.out_frame,
+            "edge_feather_px": self.edge_feather_px,
+            "edge_choke_px": self.edge_choke_px,
+            "matte_gamma": self.matte_gamma,
+            "defringe_enabled": self.defringe_enabled,
         }
 
 
@@ -258,6 +266,10 @@ def load_project(path: Path) -> VmtProject:
         refine_edges=bool(s_dict.get("refine_edges", False)),
         in_frame=int(s_dict["in_frame"]) if s_dict.get("in_frame") is not None else None,
         out_frame=int(s_dict["out_frame"]) if s_dict.get("out_frame") is not None else None,
+        edge_feather_px=float(s_dict.get("edge_feather_px", 0.0)),
+        edge_choke_px=float(s_dict.get("edge_choke_px", 0.0)),
+        matte_gamma=float(s_dict.get("matte_gamma", 1.0)),
+        defringe_enabled=bool(s_dict.get("defringe_enabled", False)),
     )
 
     return VmtProject(

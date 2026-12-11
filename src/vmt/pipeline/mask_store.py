@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import struct
+import threading
 import zlib
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -140,6 +141,7 @@ class MaskStore:
         self._states: dict[int, KeyFlag] = {}
         self._alpha_frames: set[int] = set()
         self._crop_alpha_frames: set[int] = set()
+        self._lock = threading.RLock()
         self._load_index()
 
     def _load_index(self) -> None:
@@ -170,17 +172,18 @@ class MaskStore:
                 self._crop_alpha_frames = {int(f) for f in raw_crop_alpha if isinstance(f, int)}
 
     def _save_index(self) -> None:
-        payload: dict[str, Any] = {
-            "width": self.width,
-            "height": self.height,
-            "chunk_size": self.chunk_size,
-            "cache_key": self._cache_key,
-            "chunks": self._chunk_hashes,
-            "states": {str(k): v for k, v in sorted(self._states.items())},
-            "alpha_frames": sorted(self._alpha_frames),
-            "crop_alpha_frames": sorted(self._crop_alpha_frames),
-        }
-        atomic_write_json(self._index_path, payload)
+        with self._lock:
+            payload: dict[str, Any] = {
+                "width": self.width,
+                "height": self.height,
+                "chunk_size": self.chunk_size,
+                "cache_key": self._cache_key,
+                "chunks": self._chunk_hashes,
+                "states": {str(k): v for k, v in sorted(self._states.items())},
+                "alpha_frames": sorted(self._alpha_frames),
+                "crop_alpha_frames": sorted(self._crop_alpha_frames),
+            }
+            atomic_write_json(self._index_path, payload)
 
     def _chunk_id(self, frame_idx: int) -> int:
         return frame_idx // self.chunk_size
@@ -295,39 +298,43 @@ class MaskStore:
             raise BadInputError(
                 f"Mask shape mismatch: expected {(self.height, self.width)}, got {mask_u8.shape}"
             )
-        if not force and key_flag == "ai" and self._states.get(frame_idx) == "locked":
-            return False
+        with self._lock:
+            if not force and key_flag == "ai" and self._states.get(frame_idx) == "locked":
+                return False
 
-        packed = np.packbits((mask_u8 > 127).astype(np.uint8).ravel()).tobytes()
-        compressed = zlib.compress(packed, level=6)
+            packed = np.packbits((mask_u8 > 127).astype(np.uint8).ravel()).tobytes()
+            compressed = zlib.compress(packed, level=6)
 
-        cid = self._chunk_id(frame_idx)
-        frames = self._read_chunk_map(cid)
-        frames[frame_idx] = (key_flag, compressed)
-        self._states[frame_idx] = key_flag
-        self._write_chunk_map(cid, frames)
-        return True
+            cid = self._chunk_id(frame_idx)
+            frames = self._read_chunk_map(cid)
+            frames[frame_idx] = (key_flag, compressed)
+            self._states[frame_idx] = key_flag
+            self._write_chunk_map(cid, frames)
+            return True
 
     def get_mask(self, frame_idx: int) -> NDArray[np.uint8] | None:
         """Load binary mask ``(H, W)`` uint8 ``(0/255)`` for ``frame_idx``, or ``None``."""
         if frame_idx < 0:
             return None
-        cid = self._chunk_id(frame_idx)
-        frames = self._read_chunk_map(cid)
-        entry = frames.get(frame_idx)
-        if entry is None:
-            return None
-        _kflag, compressed = entry
-        packed = np.frombuffer(zlib.decompress(compressed), dtype=np.uint8)
-        n_px = self.width * self.height
-        bits = np.unpackbits(packed)[:n_px]
-        return (bits.reshape((self.height, self.width)) * np.uint8(255)).astype(np.uint8)
+        with self._lock:
+            cid = self._chunk_id(frame_idx)
+            frames = self._read_chunk_map(cid)
+            entry = frames.get(frame_idx)
+            if entry is None:
+                return None
+            _kflag, compressed = entry
+            packed = np.frombuffer(zlib.decompress(compressed), dtype=np.uint8)
+            n_px = self.width * self.height
+            bits = np.unpackbits(packed)[:n_px]
+            return (bits.reshape((self.height, self.width)) * np.uint8(255)).astype(np.uint8)
 
     def get_key_flag(self, frame_idx: int) -> KeyFlag | None:
-        return self._states.get(frame_idx)
+        with self._lock:
+            return self._states.get(frame_idx)
 
     def list_states(self) -> dict[int, KeyFlag]:
-        return dict(self._states)
+        with self._lock:
+            return dict(self._states)
 
     def put_alpha(self, frame_idx: int, alpha_u8: NDArray[np.uint8]) -> None:
         """Store lossless 8-bit soft alpha ``(H, W)`` for ``frame_idx`` (docs/04 §4)."""

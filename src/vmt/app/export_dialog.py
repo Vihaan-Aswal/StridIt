@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from vmt.core.errors import DiskFullError
+from vmt.pipeline.compositing import AlphaMode
 from vmt.pipeline.presets import (
     DEFAULT_RESERVE_BYTES,
     MATTE_PRESETS,
@@ -48,6 +50,8 @@ class ExportRequest:
     reserve_bytes: int = DEFAULT_RESERVE_BYTES
     quality: str = "final"
     matting_budget_mp: float = 0.42
+    alpha_mode: AlphaMode = "premultiplied"
+    defringe_enabled: bool = False
 
 
 def _parse_fps(info: dict[str, Any]) -> float:
@@ -85,6 +89,7 @@ class ExportDialog(QDialog):
         default_preset: str = "prores422hq_gray",
         default_quality: str = "final",
         default_budget_mp: float = 0.42,
+        default_defringe: bool = False,
         default_dir: Path | None = None,
         reserve_bytes: int = DEFAULT_RESERVE_BYTES,
         confirm_overwrite: Callable[[Path], bool] | None = None,
@@ -137,6 +142,18 @@ class ExportDialog(QDialog):
         self.preset_desc_label.setWordWrap(True)
         self.preset_desc_label.setStyleSheet("color: #b0b5be;")
         form.addRow("", self.preset_desc_label)
+
+        self.alpha_mode_combo = QComboBox(self)
+        self.alpha_mode_combo.addItem("Premultiplied (DaVinci Resolve default)", "premultiplied")
+        self.alpha_mode_combo.addItem("Straight (Un-multiplied)", "straight")
+        form.addRow("Alpha mode:", self.alpha_mode_combo)
+
+        self.defringe_check = QCheckBox("Foreground Color Decontamination (De-fringe)", self)
+        self.defringe_check.setChecked(bool(default_defringe))
+        self.defringe_check.setToolTip(
+            "Removes background halo/color bleed on semi-transparent hair and edges (CPU-only)."
+        )
+        form.addRow("Color cleanup:", self.defringe_check)
 
         self.range_combo = QComboBox(self)
         self.range_combo.addItem(f"Full clip (0–{self._total_frames - 1})", "full")
@@ -343,6 +360,8 @@ class ExportDialog(QDialog):
                 return False
             overwrite = True
 
+        raw_am = str(self.alpha_mode_combo.currentData())
+        alpha_mode: AlphaMode = "straight" if raw_am == "straight" else "premultiplied"
         self.request = ExportRequest(
             mode=mode,
             preset=preset,
@@ -353,6 +372,8 @@ class ExportDialog(QDialog):
             reserve_bytes=self._reserve_bytes,
             quality=self.selected_quality(),
             matting_budget_mp=self._default_budget_mp,
+            alpha_mode=alpha_mode,
+            defringe_enabled=self.defringe_check.isChecked(),
         )
         self.accept()
         return True

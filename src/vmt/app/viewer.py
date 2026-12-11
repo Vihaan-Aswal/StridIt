@@ -24,6 +24,11 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from vmt.pipeline.compositing import (
+    EdgeSettings,
+    apply_edge_finishing_u8,
+    estimate_foreground_rgb,
+)
 from vmt.pipeline.mask_edit import (
     DirtyRoi,
     apply_brush_segment,
@@ -217,6 +222,7 @@ class ViewerWidget(QWidget):
         self._brush_last_pt: tuple[float, float] | None = None
         self._brush_dirty_roi: DirtyRoi | None = None
         self._active_stamp: NDArray[np.float32] | None = None
+        self._edge_settings: EdgeSettings = EdgeSettings()
 
         self.paint_count: int = 0
         self.last_paint_ms: float = 0.0
@@ -267,6 +273,14 @@ class ViewerWidget(QWidget):
     def set_space_pan(self, active: bool) -> None:
         self._space_held = active
 
+    def set_edge_settings(self, settings: EdgeSettings) -> None:
+        """Apply non-destructive Feather/Choke/Gamma/De-fringe preview settings (v0.3-A)."""
+        if settings == self._edge_settings:
+            return
+        self._edge_settings = settings
+        self._rebuild_composite(dirty_roi=None)
+        self.update()
+
     def _rebuild_composite(self, dirty_roi: DirtyRoi | None = None) -> None:
         if self._image is None or self._image.isNull():
             self._composited = None
@@ -290,6 +304,18 @@ class ViewerWidget(QWidget):
                 cv2.resize(mask, (w, h), interpolation=cv2.INTER_LINEAR), dtype=np.uint8
             )
             dirty_roi = None
+
+        es = self._edge_settings
+        if not es.is_alpha_identity and dirty_roi is None:
+            mask = apply_edge_finishing_u8(
+                mask,
+                feather_px=es.feather_px,
+                choke_px=es.choke_px,
+                gamma=es.matte_gamma,
+            )
+        if es.defringe_enabled and dirty_roi is None and mode in ("green", "checkerboard"):
+            alpha_f32 = mask.astype(np.float32) * (1.0 / 255.0)
+            rgb = estimate_foreground_rgb(rgb, alpha_f32)
 
         channels = 4 if mode == "checkerboard" else 3
         need_alloc = (

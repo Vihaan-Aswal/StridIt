@@ -59,6 +59,16 @@ MATTE_PRESETS: dict[str, PresetSpec] = {
         mb_per_min_4k=55.0,
         ms_per_frame_4k=54.9,
     ),
+    "png16_sequence": PresetSpec(
+        preset_id="png16_sequence",
+        label="PNG Sequence (16-bit Gray)",
+        extension="",
+        is_sequence=True,
+        supports_timecode=False,
+        description="Folder of 16-bit grayscale PNG frames (%05d.png) with float32 edge finishing.",
+        mb_per_min_4k=110.0,
+        ms_per_frame_4k=85.0,
+    ),
     "prores4444_alpha": PresetSpec(
         preset_id="prores4444_alpha",
         label="ProRes 4444 (RGBA Alpha)",

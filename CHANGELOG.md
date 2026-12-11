@@ -3,6 +3,11 @@
 All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- `v0.3-A` (branch `v0.3`, uncommitted for visual/metric review; `E-M49`): Added `src/vmt/pipeline/compositing.py` (clean-room 2-pass blur-fusion Foreground Color Decontamination, non-destructive `Feather`/`Choke`/`Matte Gamma`, Straight vs Premultiplied RGBA); added live Edge Finishing sliders + `De-fringe Preview` in `InspectorPanel` & `ViewerWidget` (`1.65 ms` p95) with `.vmt.json` persistence; wired export baking, `-alpha_bits 16` ProRes 4444, Straight/Premultiplied option, and `png16_sequence` (`gray16be`) preset; added `"Lock & Re-Track Span"` (`Shift+R`), `Box (R)` shortcut, and `MaskStore` `RLock` thread-safety.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added

@@ -5,21 +5,28 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFormLayout,
     QFrame,
+    QGroupBox,
     QLabel,
+    QPushButton,
     QScrollArea,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
 
 from vmt.core.errors import MessageKey, format_user_message
+from vmt.pipeline.compositing import EdgeSettings
 
 
 class InspectorPanel(QFrame):
-    """Right-hand scrollable inspector for source metadata and compatibility warnings."""
+    """Right-hand scrollable inspector for source metadata, warnings, and edge finishing."""
+
+    edge_settings_changed = Signal(object)  # EdgeSettings
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -73,6 +80,49 @@ class InspectorPanel(QFrame):
         self._warnings_layout.setContentsMargins(0, 0, 0, 0)
         self._warnings_layout.setSpacing(4)
         content_layout.addWidget(self._warnings_container)
+
+        # v0.3-A: Real-time non-destructive edge finishing & de-fringe preview
+        edge_box = QGroupBox("Edge Finishing", content)
+        edge_form = QFormLayout(edge_box)
+        edge_form.setContentsMargins(6, 6, 6, 6)
+        edge_form.setSpacing(6)
+
+        self.feather_label = QLabel("0.0 px", edge_box)
+        self.feather_slider = QSlider(Qt.Orientation.Horizontal, edge_box)
+        self.feather_slider.setRange(0, 40)  # 0.0 .. 20.0 px in 0.5 px steps
+        self.feather_slider.setValue(0)
+        self.feather_slider.valueChanged.connect(self._on_edge_control_changed)
+        edge_form.addRow("Feather:", self.feather_label)
+        edge_form.addRow(self.feather_slider)
+
+        self.choke_label = QLabel("0.0 px", edge_box)
+        self.choke_slider = QSlider(Qt.Orientation.Horizontal, edge_box)
+        self.choke_slider.setRange(-20, 20)  # -10.0 .. +10.0 px in 0.5 px steps
+        self.choke_slider.setValue(0)
+        self.choke_slider.valueChanged.connect(self._on_edge_control_changed)
+        edge_form.addRow("Choke:", self.choke_label)
+        edge_form.addRow(self.choke_slider)
+
+        self.gamma_label = QLabel("1.00", edge_box)
+        self.gamma_slider = QSlider(Qt.Orientation.Horizontal, edge_box)
+        self.gamma_slider.setRange(25, 400)  # 0.25 .. 4.00
+        self.gamma_slider.setValue(100)
+        self.gamma_slider.valueChanged.connect(self._on_edge_control_changed)
+        edge_form.addRow("Gamma:", self.gamma_label)
+        edge_form.addRow(self.gamma_slider)
+
+        self.defringe_check = QCheckBox("De-fringe Preview", edge_box)
+        self.defringe_check.setToolTip(
+            "Estimate clean foreground colors in Checkerboard / Green BG modes (CPU-only)."
+        )
+        self.defringe_check.stateChanged.connect(self._on_edge_control_changed)
+        edge_form.addRow(self.defringe_check)
+
+        self.reset_edge_btn = QPushButton("Reset Edge Finishing", edge_box)
+        self.reset_edge_btn.clicked.connect(self.reset_edge_settings)
+        edge_form.addRow(self.reset_edge_btn)
+
+        content_layout.addWidget(edge_box)
         content_layout.addStretch(1)
 
         scroll.setWidget(content)
@@ -195,3 +245,46 @@ class InspectorPanel(QFrame):
                 "border: 1px solid #8a6a2b; border-radius: 4px; padding: 4px 6px;"
             )
             self._warnings_layout.addWidget(badge)
+
+    def edge_settings(self) -> EdgeSettings:
+        """Return the current non-destructive edge-finishing settings."""
+        return EdgeSettings(
+            feather_px=self.feather_slider.value() * 0.5,
+            choke_px=self.choke_slider.value() * 0.5,
+            matte_gamma=self.gamma_slider.value() / 100.0,
+            defringe_enabled=self.defringe_check.isChecked(),
+        )
+
+    def set_edge_settings(self, settings: EdgeSettings, *, emit: bool = True) -> None:
+        """Apply ``settings`` to the Edge Finishing controls."""
+        for w in (self.feather_slider, self.choke_slider, self.gamma_slider, self.defringe_check):
+            w.blockSignals(True)
+        try:
+            self.feather_slider.setValue(int(round(settings.feather_px * 2.0)))
+            self.choke_slider.setValue(int(round(settings.choke_px * 2.0)))
+            self.gamma_slider.setValue(int(round(settings.matte_gamma * 100.0)))
+            self.defringe_check.setChecked(bool(settings.defringe_enabled))
+        finally:
+            for w in (
+                self.feather_slider,
+                self.choke_slider,
+                self.gamma_slider,
+                self.defringe_check,
+            ):
+                w.blockSignals(False)
+        self._update_edge_labels()
+        if emit:
+            self.edge_settings_changed.emit(self.edge_settings())
+
+    def reset_edge_settings(self) -> None:
+        self.set_edge_settings(EdgeSettings(), emit=True)
+
+    def _update_edge_labels(self) -> None:
+        es = self.edge_settings()
+        self.feather_label.setText(f"{es.feather_px:.1f} px")
+        self.choke_label.setText(f"{es.choke_px:+.1f} px")
+        self.gamma_label.setText(f"{es.matte_gamma:.2f}")
+
+    def _on_edge_control_changed(self) -> None:
+        self._update_edge_labels()
+        self.edge_settings_changed.emit(self.edge_settings())

@@ -137,7 +137,11 @@ def build_ffmpeg_command(
 ) -> list[str]:
     """Construct an explicit FFmpeg argument list (never a shell string)."""
     exe = find_executable("ffmpeg")
-    raw_fmt = _RAW_PIX_FMT[cfg.mode]
+    raw_fmt = (
+        "gray16le"
+        if (cfg.mode == "matte" and cfg.preset == "png16_sequence")
+        else _RAW_PIX_FMT[cfg.mode]
+    )
     fps_str = f"{cfg.fps_num}/{cfg.fps_den}"
 
     cmd: list[str] = [
@@ -191,6 +195,11 @@ def build_ffmpeg_command(
                 cmd.extend(["-vf", sar_f])
             escaped_dir = ffmpeg_path_arg(partial_path).replace("%", "%%")
             cmd.extend(["-pix_fmt", "gray", f"{escaped_dir}/%05d.png"])
+        elif spec.preset_id == "png16_sequence":
+            if sar_f:
+                cmd.extend(["-vf", sar_f])
+            escaped_dir = ffmpeg_path_arg(partial_path).replace("%", "%%")
+            cmd.extend(["-pix_fmt", "gray16be", f"{escaped_dir}/%05d.png"])
         elif spec.preset_id == "prores4444_alpha":
             tail = f"{sar_f},format=yuva444p10le" if sar_f else "format=yuva444p10le"
             fc = f"[0:v]format=gray,split[a][b];[a]lut=y=255[w];[w][b]alphamerge,{tail}"
@@ -204,6 +213,8 @@ def build_ffmpeg_command(
                     "prores_ks",
                     "-profile:v",
                     "4444",
+                    "-alpha_bits",
+                    "16",
                 ]
             )
             safe_tc = _safe_timecode(cfg.timecode)
@@ -267,7 +278,9 @@ def build_ffmpeg_command(
     # alpha_video
     if sar_f:
         cmd.extend(["-vf", sar_f])
-    cmd.extend(["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le"])
+    cmd.extend(
+        ["-c:v", "prores_ks", "-profile:v", "4444", "-alpha_bits", "16", "-pix_fmt", "yuva444p10le"]
+    )
     safe_tc = _safe_timecode(cfg.timecode)
     if safe_tc:
         cmd.extend(["-timecode", safe_tc])
@@ -286,7 +299,12 @@ class ExportSession:
         self.config = config
         self.is_sequence = config.mode == "matte" and get_preset_spec(config.preset).is_sequence
         self.partial_path = compute_partial_path(config.dest, is_sequence=self.is_sequence)
-        self.expected_frame_bytes = config.w * config.h * _BYTES_PER_PIXEL[config.mode]
+        bpp = (
+            2
+            if (config.mode == "matte" and config.preset == "png16_sequence")
+            else _BYTES_PER_PIXEL[config.mode]
+        )
+        self.expected_frame_bytes = config.w * config.h * bpp
 
         self._proc: subprocess.Popen[bytes] | None = None
         self._stderr_lines: deque[str] = deque(maxlen=200)

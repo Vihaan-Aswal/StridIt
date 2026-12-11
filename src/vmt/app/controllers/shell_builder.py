@@ -107,6 +107,10 @@ def build_menus(win: MainWindow) -> None:
     win.fill_gaps_action.triggered.connect(win.fill_mask_gaps_in_range)
     win.mask_menu.addAction(win.fill_gaps_action)
 
+    win.lock_retrack_action = QAction("&Lock && Re-Track Span\tShift+R", win)
+    win.lock_retrack_action.triggered.connect(win.lock_and_retrack_span)
+    win.mask_menu.addAction(win.lock_retrack_action)
+
     win.mask_menu.addSeparator()
     win.next_flagged_action = QAction("&Next Flagged Frame\tCtrl+Right", win)
     win.next_flagged_action.triggered.connect(win.jump_next_flagged_frame)
@@ -213,6 +217,7 @@ def wire_signals(win: MainWindow) -> None:
     win.tools_panel.preview_matte_clicked.connect(lambda: win.preview_matte_24f())
     win.tools_panel.cancel_matte_clicked.connect(win.cancel_active_job)
     win.tools_panel.matting_quality_changed.connect(win._on_matting_quality_changed)
+    win.inspector_panel.edge_settings_changed.connect(win.viewer_panel.set_edge_settings)
 
     win.viewer_panel.point_prompted.connect(win._on_point_prompted)
     win.viewer_panel.prompt_stroke_finished.connect(win._on_prompt_stroke_finished)
@@ -257,6 +262,8 @@ def wire_shortcuts(win: MainWindow) -> None:
         ("M", win.viewer_panel.cycle_display_mode),
         ("B", lambda: win._on_tool_selected("brush")),
         ("E", lambda: win._on_tool_selected("eraser")),
+        ("R", lambda: win._on_tool_selected("box")),
+        ("Shift+R", win.lock_and_retrack_span),
         ("[", lambda: win.tools_panel.set_brush_size(win.tools_panel.brush_size() - 4)),
         ("]", lambda: win.tools_panel.set_brush_size(win.tools_panel.brush_size() + 4)),
         (

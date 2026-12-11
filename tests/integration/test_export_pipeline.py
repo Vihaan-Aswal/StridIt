@@ -93,9 +93,14 @@ def test_tf01_all_five_presets_on_c1_and_full_range_levels(tmp_path: Path) -> No
             frame_count=n_frames,
             timecode=info.timecode,
         )
+        frame_bytes = (
+            (np.frombuffer(gray_bytes, dtype=np.uint8).astype(np.uint16) * np.uint16(257)).tobytes()
+            if pid == "png16_sequence"
+            else gray_bytes
+        )
         with ExportSession(cfg) as sess:
             for _ in range(n_frames):
-                sess.write_frame(gray_bytes)
+                sess.write_frame(frame_bytes)
             out_path, total_bytes, written = sess.finish()
 
         assert written == n_frames

@@ -23,9 +23,10 @@ from vmt.core.identity import shm_block_name
 MAX_UNACKED_BLOCKS = 4
 MAX_SHM_CHUNK_BYTES = 512 * 1024 * 1024  # 512 MiB cap for contiguous SHM chunk buffers
 
-PixelFormat = Literal["rgb24", "gray8", "rgba32"]
+PixelFormat = Literal["rgb24", "gray8", "gray16", "rgba32"]
 BYTES_PER_PIXEL: dict[str, int] = {
     "gray8": 1,
+    "gray16": 2,
     "rgb24": 3,
     "rgba32": 4,
 }

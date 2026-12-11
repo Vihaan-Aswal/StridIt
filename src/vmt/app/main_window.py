@@ -222,6 +222,7 @@ class MainWindow(QMainWindow):
     copy_next_mask_action: QAction
     clear_range_masks_action: QAction
     fill_gaps_action: QAction
+    lock_retrack_action: QAction
     next_flagged_action: QAction
     prev_flagged_action: QAction
     preview_matte_action: QAction
@@ -871,6 +872,9 @@ class MainWindow(QMainWindow):
 
     def _run_prompt_async(self, frame_idx: int) -> None:
         return self.track_ctrl._run_prompt_async(frame_idx)
+
+    def lock_and_retrack_span(self) -> str:
+        return self.track_ctrl.lock_and_retrack_span()
 
     def start_tracking(
         self, mode: Literal["smart", "forward", "backward", "range", "full", "span"] = "smart"
