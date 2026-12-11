@@ -40,7 +40,7 @@ def _require_gpu_and_c1() -> None:
     if not DEV_EDGETAM_DEFAULT.is_file() or not C1_CLIP.is_file():
         pytest.skip("EdgeTAM weights or C1_hair.mp4 not accessible")
     try:
-        verify_model_weights("matanyone2")
+        verify_model_weights("matanyone_e")
     except ModelMissingError:
         pytest.skip("MatAnyone 2 cached model.safetensors not accessible")
 

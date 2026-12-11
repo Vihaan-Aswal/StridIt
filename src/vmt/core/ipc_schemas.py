@@ -346,7 +346,7 @@ class MatteLoadCmd:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> MatteLoadCmd:
         engine = _opt_str(d, "engine") or "matanyone_e"
-        if engine not in ("matanyone_e", "matanyone2"):
+        if engine != "matanyone_e":
             raise BadInputError(f"Unsupported matting engine: {engine!r}")
         return cls(
             vram_cap_gb=_opt_float(d, "vram_cap_gb", 3.2),

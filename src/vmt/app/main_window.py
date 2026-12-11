@@ -520,7 +520,6 @@ class MainWindow(QMainWindow):
             new_cfg = dlg.result_config()
             save_config(new_cfg)
             self.config = new_cfg
-            self.tools_panel.set_matting_engine(self.config.matting_engine)
             self.tools_panel.set_matting_budget_mp(self.config.matting_budget_mp)
             self._autosave_timer.setInterval(self.config.autosave_interval_s * 1000)
             self.statusBar().showMessage("Settings saved.", 4000)
@@ -616,7 +615,6 @@ class MainWindow(QMainWindow):
         else:
             self._mask_store = None
         self.tools_panel.set_clip_loaded(frame_count > 0)
-        self.tools_panel.set_matting_engine(self.config.matting_engine)
         self.tools_panel.set_matting_budget_mp(self.config.matting_budget_mp)
         self._on_tool_selected("point")
 

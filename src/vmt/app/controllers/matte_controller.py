@@ -87,8 +87,8 @@ class MatteController:
         with self._win._matting_load_lock:
             if ctx is not None:
                 ctx.check_cancelled()
-            engine = self._win.config.matting_engine
-            eff_budget = min(float(budget_mp), 0.94) if engine == "matanyone2" else float(budget_mp)
+            engine = "matanyone_e"
+            eff_budget = float(budget_mp)
             if (
                 self._win._matting_loaded
                 and self._win.supervisor.is_running("matting")

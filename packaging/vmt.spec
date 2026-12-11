@@ -53,7 +53,6 @@ if ICON_FILE and Path(ICON_FILE).is_file():
 
 datas += collect_data_files("sam2")
 datas += collect_data_files("matanyone_e")
-datas += collect_data_files("matanyone2")
 datas += collect_data_files("hydra")
 datas += collect_data_files("omegaconf")
 
@@ -73,7 +72,6 @@ hiddenimports += collect_submodules("vmt")
 hiddenimports += collect_submodules("torchvision")
 hiddenimports += collect_submodules("sam2")
 hiddenimports += collect_submodules("matanyone_e")
-hiddenimports += collect_submodules("matanyone2")
 
 a = Analysis(
     [str(REPO_ROOT / "packaging" / "vmt_launcher.py")],
@@ -81,7 +79,6 @@ a = Analysis(
         str(SRC_DIR),
         str(DOWNLOADS_ROOT / "src" / "EdgeTAM"),
         str(DOWNLOADS_ROOT / "src" / "MatAnyone-E"),
-        str(DOWNLOADS_ROOT / "src" / "MatAnyone2"),
     ],
     binaries=binaries,
     datas=datas,
