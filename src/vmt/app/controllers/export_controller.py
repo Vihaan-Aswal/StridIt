@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import queue
 import threading
 import time
 from collections.abc import Callable
@@ -12,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
+from numpy.typing import NDArray
 
 from vmt.app.export_dialog import ExportDialog, ExportRequest
 from vmt.core.errors import (
@@ -20,8 +22,10 @@ from vmt.core.errors import (
     exception_to_vmt_error,
     format_error_for_user,
 )
+from vmt.core.ipc_schemas import ExportStartCmd
 from vmt.core.jobs import JobContext
 from vmt.core.shm import PixelFormat, ShmSenderChannel
+from vmt.pipeline.matting import CropBox, paste_alpha_to_full_frame
 from vmt.pipeline.presets import select_export_frame_rate
 
 logger = logging.getLogger(__name__)
@@ -76,6 +80,18 @@ class ExportController:
         def _default_provider(idx: int, fw: int, fh: int, pfmt: str) -> bytes:
             if pfmt == "gray8" and self._win._mask_store is not None:
                 if request.quality == "final":
+                    crop_entry = self._win._mask_store.get_crop_alpha(idx)
+                    if crop_entry is not None and (crop_entry.full_w, crop_entry.full_h) == (
+                        fw,
+                        fh,
+                    ):
+                        full_alpha = paste_alpha_to_full_frame(
+                            crop_entry.alpha_u8,
+                            CropBox(*crop_entry.crop_box),
+                            fw,
+                            fh,
+                        )
+                        return full_alpha.tobytes()
                     alpha = self._win._mask_store.get_alpha(idx)
                     if alpha is not None:
                         if alpha.shape != (fh, fw):
@@ -95,13 +111,9 @@ class ExportController:
 
         self._win.last_error_message = None
         self._win.last_export_path = None
-        self._win.export_progress_bar.setRange(0, max(1, request.frame_count))
-        self._win.export_progress_bar.setValue(0)
-        self._win.export_progress_bar.setVisible(True)
-        self._win.cancel_job_btn.setText("Cancel")
-        self._win.cancel_job_btn.setEnabled(True)
-        self._win.cancel_job_btn.setVisible(True)
-        self._win.jobs_label.setText(f"JOBS: Exporting {request.dest.name} (0%)")
+        self._win.job_state.begin_exporting(
+            request.frame_count, f"JOBS: Exporting {request.dest.name} (0%)"
+        )
 
         def _force_cancel() -> None:
             if self._win.supervisor.is_running("matting"):
@@ -120,21 +132,141 @@ class ExportController:
             t0 = time.perf_counter()
             emitted = False
             try:
-                # Auto-refine tracked frames when Final Quality is selected and alpha is absent
+                needs_matte = False
+                end_f = request.start_frame + request.frame_count - 1
                 if (
                     request.quality == "final"
                     and frame_provider is None
                     and self._win._mask_store is not None
                     and self._win.hardware.ai_ready
                 ):
-                    end_f = request.start_frame + request.frame_count - 1
                     needs_matte = any(
                         not self._win._mask_store.has_alpha(f)
                         and (m := self._win._mask_store.get_mask(f)) is not None
                         and int(np.count_nonzero(m)) > 0
                         for f in range(request.start_frame, end_f + 1)
                     )
-                    if needs_matte:
+
+                if not self._win.supervisor.is_running("export"):
+                    self._win.supervisor.start_worker("export", handshake_timeout=10.0)
+                start_res = self._win.supervisor.send_command(
+                    "export",
+                    "export.start",
+                    ExportStartCmd(
+                        mode=request.mode,
+                        preset=request.preset,
+                        dest=str(request.dest),
+                        w=w,
+                        h=h,
+                        fps_num=fps_num,
+                        fps_den=fps_den,
+                        frame_count=request.frame_count,
+                        source_path=str(info["path"]) if info.get("path") is not None else None,
+                        timecode=str(info["timecode"])
+                        if info.get("timecode") is not None
+                        else None,
+                        color_tags=dict(info["color"])
+                        if isinstance(info.get("color"), dict)
+                        else None,
+                        sample_aspect_ratio=str(info["sample_aspect_ratio"])
+                        if info.get("sample_aspect_ratio") is not None
+                        else None,
+                        overwrite=request.overwrite,
+                        reserve_bytes=request.reserve_bytes,
+                    ).to_dict(),
+                ).result(timeout=15.0)
+                partial_path = Path(str(start_res.payload["partial_path"]))
+                session.register_partial(partial_path)
+
+                if needs_matte and request.mode == "matte" and self._win._mask_store is not None:
+                    # Overlapped GPU matting + CPU FFmpeg export (v0.2-B, D-07 single GPU worker)
+                    self._win._status_msg_sig.emit("JOBS: Matting & exporting (Final Quality)...")
+                    frame_q: queue.Queue[tuple[int, NDArray[np.uint8]] | None] = queue.Queue(
+                        maxsize=8
+                    )
+                    consumer_err: list[BaseException] = []
+
+                    def _export_consumer() -> None:
+                        try:
+                            with ShmSenderChannel(session.session_id, "export") as chan:
+                                while True:
+                                    if ctx.cancelled:
+                                        return
+                                    try:
+                                        item = frame_q.get(timeout=0.05)
+                                    except queue.Empty:
+                                        continue
+                                    if item is None:
+                                        return
+                                    offset, full_alpha = item
+                                    desc = chan.send_frame(
+                                        full_alpha.tobytes(), w=w, h=h, fmt=fmt, timeout_sec=5.0
+                                    )
+                                    ack_res = self._win.supervisor.send_command(
+                                        "export",
+                                        "export.frame",
+                                        {"index": offset, "frame": desc.to_dict()},
+                                    ).result(timeout=15.0)
+                                    chan.ack(str(ack_res.payload["ack"]))
+                                    done = offset + 1
+                                    elapsed = max(1e-6, time.perf_counter() - t0)
+                                    eta_s = (elapsed / done) * (request.frame_count - done)
+                                    ctx.report_progress(done, request.frame_count, eta_s=eta_s)
+                                    self._win._export_progress_sig.emit(
+                                        done, request.frame_count, f"ETA {eta_s:.1f}s"
+                                    )
+                        except BaseException as exc:
+                            consumer_err.append(exc)
+
+                    consumer_thread = threading.Thread(
+                        target=_export_consumer, name="vmt-export-pipe", daemon=True
+                    )
+                    consumer_thread.start()
+
+                    def _on_finalized(fidx: int, full_alpha: NDArray[np.uint8]) -> None:
+                        offset = fidx - request.start_frame
+                        while not ctx.cancelled and not consumer_err:
+                            try:
+                                frame_q.put((offset, full_alpha), timeout=0.05)
+                                return
+                            except queue.Full:
+                                continue
+                        if consumer_err:
+                            raise consumer_err[0]
+                        raise CancelledError("Export cancelled during matting")
+
+                    try:
+                        _cnt, cancelled_matte = self._win._run_matting_range_blocking(
+                            ctx,
+                            session,
+                            self._win._mask_store,
+                            request.start_frame,
+                            end_f,
+                            w,
+                            h,
+                            request.matting_budget_mp,
+                            on_finalized_frame=_on_finalized,
+                        )
+                        if cancelled_matte or ctx.cancelled:
+                            raise CancelledError("Export cancelled during matting")
+                        while not ctx.cancelled and not consumer_err:
+                            try:
+                                frame_q.put(None, timeout=0.05)
+                                break
+                            except queue.Full:
+                                continue
+                    finally:
+                        if ctx.cancelled or consumer_err:
+                            with contextlib.suppress(queue.Empty):
+                                while True:
+                                    frame_q.get_nowait()
+                            with contextlib.suppress(queue.Full):
+                                frame_q.put_nowait(None)
+                        consumer_thread.join(timeout=30.0)
+                    if consumer_err:
+                        raise consumer_err[0]
+                else:
+                    if needs_matte and self._win._mask_store is not None:
                         self._win._status_msg_sig.emit("JOBS: Refining matte (Final Quality)...")
                         _cnt, cancelled_matte = self._win._run_matting_range_blocking(
                             ctx,
@@ -149,50 +281,25 @@ class ExportController:
                         if cancelled_matte or ctx.cancelled:
                             raise CancelledError("Export cancelled during matting")
 
-                if not self._win.supervisor.is_running("export"):
-                    self._win.supervisor.start_worker("export", handshake_timeout=10.0)
-                start_res = self._win.supervisor.send_command(
-                    "export",
-                    "export.start",
-                    {
-                        "mode": request.mode,
-                        "preset": request.preset,
-                        "dest": str(request.dest),
-                        "w": w,
-                        "h": h,
-                        "fps_num": fps_num,
-                        "fps_den": fps_den,
-                        "frame_count": request.frame_count,
-                        "source_path": info.get("path"),
-                        "timecode": info.get("timecode"),
-                        "color_tags": info.get("color"),
-                        "sample_aspect_ratio": info.get("sample_aspect_ratio"),
-                        "overwrite": request.overwrite,
-                        "reserve_bytes": request.reserve_bytes,
-                    },
-                ).result(timeout=15.0)
-                partial_path = Path(str(start_res.payload["partial_path"]))
-                session.register_partial(partial_path)
+                    with ShmSenderChannel(session.session_id, "export") as chan:
+                        for offset in range(request.frame_count):
+                            ctx.check_cancelled()
+                            raw = provider(request.start_frame + offset, w, h, fmt)
+                            desc = chan.send_frame(raw, w=w, h=h, fmt=fmt, timeout_sec=5.0)
+                            ack_res = self._win.supervisor.send_command(
+                                "export",
+                                "export.frame",
+                                {"index": offset, "frame": desc.to_dict()},
+                            ).result(timeout=15.0)
+                            chan.ack(str(ack_res.payload["ack"]))
 
-                with ShmSenderChannel(session.session_id, "export") as chan:
-                    for offset in range(request.frame_count):
-                        ctx.check_cancelled()
-                        raw = provider(request.start_frame + offset, w, h, fmt)
-                        desc = chan.send_frame(raw, w=w, h=h, fmt=fmt, timeout_sec=5.0)
-                        ack_res = self._win.supervisor.send_command(
-                            "export",
-                            "export.frame",
-                            {"index": offset, "frame": desc.to_dict()},
-                        ).result(timeout=15.0)
-                        chan.ack(str(ack_res.payload["ack"]))
-
-                        done = offset + 1
-                        elapsed = max(1e-6, time.perf_counter() - t0)
-                        eta_s = (elapsed / done) * (request.frame_count - done)
-                        ctx.report_progress(done, request.frame_count, eta_s=eta_s)
-                        self._win._export_progress_sig.emit(
-                            done, request.frame_count, f"ETA {eta_s:.1f}s"
-                        )
+                            done = offset + 1
+                            elapsed = max(1e-6, time.perf_counter() - t0)
+                            eta_s = (elapsed / done) * (request.frame_count - done)
+                            ctx.report_progress(done, request.frame_count, eta_s=eta_s)
+                            self._win._export_progress_sig.emit(
+                                done, request.frame_count, f"ETA {eta_s:.1f}s"
+                            )
 
                 ctx.check_cancelled()
                 fin = self._win.supervisor.send_command("export", "export.finish", {}).result(
@@ -254,13 +361,7 @@ class ExportController:
             return
         self._win._cancelling_track = True
         self._win._cancelling_matte = True
-        self._win.cancel_job_btn.setText("Cancelling...")
-        self._win.cancel_job_btn.setEnabled(False)
-        if self._win._active_track_run_id is not None:
-            self._win.tools_panel.set_tracking_cancelling()
-        if self._win._active_matte_run_id is not None:
-            self._win.tools_panel.set_matting_cancelling()
-        self._win.jobs_label.setText("JOBS: Cancelling...")
+        self._win.job_state.begin_cancelling()
         threading.Thread(
             target=lambda: self._win.jobs.cancel(job_id, kill_timeout_sec=0.6),
             name="vmt-cancel",
@@ -274,12 +375,8 @@ class ExportController:
         self._win.jobs_label.setText(f"JOBS: Exporting {pct}% · {eta_text}")
 
     def _reset_export_bar(self) -> None:
-        self._win.export_progress_bar.setVisible(False)
-        self._win.cancel_job_btn.setText("Cancel")
-        self._win.cancel_job_btn.setEnabled(True)
-        self._win.cancel_job_btn.setVisible(False)
-        self._win.jobs_label.setText("JOBS: idle")
         self._win._active_job_id = None
+        self._win.job_state.finish("JOBS: idle")
 
     def _on_export_done_ui(self, final_path_str: str) -> None:
         self._win.last_export_path = Path(final_path_str)

@@ -124,6 +124,49 @@ class _FakeMatteSupervisor:
         p = payload or {}
         if name == "media.open":
             fut.set_result(make_result(name, "1", self._source_info))
+        elif name == "media.crop_chunk_shm":
+            fut.set_result(
+                make_result(name, "1", {"shm_name": str(p["shm_name"]), "count": p["count"]})
+            )
+        elif name == "matte.run_chunk_shm":
+            from vmt.core.shm import ShmChunkBuffer
+
+            self._cancel_matte.clear()
+            out_shm = str(p["out_shm"])
+            cnt = int(p["count"])
+            w_m = int(p["w"])
+            h_m = int(p["h"])
+
+            def _bg_shm() -> None:
+                grad = np.tile(np.linspace(0, 255, w_m, dtype=np.uint8), (h_m, 1))
+                with ShmChunkBuffer(out_shm, create=False) as out_buf:
+                    out_view = np.ndarray((cnt, h_m, w_m), dtype=np.uint8, buffer=out_buf.buf)
+                    for i in range(cnt):
+                        if self._cancel_matte.is_set():
+                            break
+                        if self.slow_matte:
+                            time.sleep(0.08)
+                        out_view[i] = grad
+                        if self.on_event is not None:
+                            self.on_event(
+                                "matting",
+                                make_event("progress", {"done": i + 1, "total": cnt, "eta_s": 0.1}),
+                            )
+                if self.on_event is not None:
+                    self.on_event(
+                        "matting",
+                        make_event(
+                            "matte.done",
+                            {
+                                "out_shm": out_shm,
+                                "count": cnt,
+                                "cancelled": self._cancel_matte.is_set(),
+                            },
+                        ),
+                    )
+
+            threading.Thread(target=_bg_shm, daemon=True).start()
+            fut.set_result(make_result(name, "1", {"started": True, "count": cnt}))
         elif name == "media.crop_chunk":
             out_dir = Path(str(p["dir"]))
             out_dir.mkdir(parents=True, exist_ok=True)

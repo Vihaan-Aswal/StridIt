@@ -223,6 +223,7 @@ def wire_signals(win: MainWindow) -> None:
     win._prompt_failed_sig.connect(win._on_prompt_failed_ui)
     win._project_loaded_sig.connect(win._on_project_loaded_ui)
     win._project_load_failed_sig.connect(win._on_project_load_failed_ui)
+    win._prewarm_done_sig.connect(win.track_ctrl._on_prewarm_done_ui)
 
 
 def wire_shortcuts(win: MainWindow) -> None:

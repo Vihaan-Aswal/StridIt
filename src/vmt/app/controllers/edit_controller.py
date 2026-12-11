@@ -184,12 +184,14 @@ class EditController:
 
         if self._win._pre_stroke_target == "alpha":
             self._win._mask_store.put_alpha(idx, edited_u8)
+            self._win._mask_store.delete_crop_alpha(idx)
             bin_u8 = np.ascontiguousarray((edited_u8 > 127).astype(np.uint8) * np.uint8(255))
             self._win._mask_store.put_mask(idx, bin_u8, key_flag="locked", force=True)
         else:
             self._win._mask_store.put_mask(idx, edited_u8, key_flag="locked", force=True)
             self._win._mask_store.delete_alpha(idx)
 
+        self._win._dirty_matte_frames.add(idx)
         self._win._strip_states[idx] = "locked"
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
 
@@ -231,6 +233,7 @@ class EditController:
         if self._win._mask_store is None:
             return False, None
         idx = rec.frame_idx
+        self._win._dirty_matte_frames.add(idx)
         target_flag_raw = rec.prev_key_flag if reverse else rec.new_key_flag
         target_state = rec.prev_strip_state if reverse else rec.new_strip_state
 

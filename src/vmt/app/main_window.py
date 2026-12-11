@@ -204,6 +204,7 @@ class MainWindow(QMainWindow):
     _prompt_failed_sig = Signal(str)
     _project_loaded_sig = Signal(object, str)
     _project_load_failed_sig = Signal(str, str)
+    _prewarm_done_sig = Signal(bool)
 
     open_action: QAction
     open_project_action: QAction
@@ -242,6 +243,7 @@ class MainWindow(QMainWindow):
         jobs: JobManager | None = None,
         hardware_report: HardwareReport | None = None,
         show_error_dialogs: bool = True,
+        enable_prewarm: bool = True,
     ) -> None:
         super().__init__()
         self.setWindowTitle(APP_TITLE)
@@ -265,6 +267,11 @@ class MainWindow(QMainWindow):
             else probe_hardware(self.workspace.data_root)
         )
         self._show_error_dialogs = show_error_dialogs
+        self._enable_prewarm = enable_prewarm
+        self._prewarm_cancel_event = threading.Event()
+        self._prewarm_thread: threading.Thread | None = None
+        self._dirty_matte_frames: set[int] = set()
+        self._last_matted_budget_mp: float | None = None
         self._active_session: SessionHandle | None = None
         self._cleaned_up = False
         self.current_source_info: dict[str, Any] | None = None
@@ -579,6 +586,8 @@ class MainWindow(QMainWindow):
         self._frame_seed_masks.clear()
         self._strip_states.clear()
         self._scene_cuts.clear()
+        self._dirty_matte_frames.clear()
+        self._last_matted_budget_mp = None
         self._undo_stack.clear()
         self._loaded_tracker_seg = None
         self._cached_media_ref = None
@@ -600,6 +609,12 @@ class MainWindow(QMainWindow):
 
         if frame_count > 0:
             self.media_bridge.request_frame(0)
+            if self._active_session is not None and self._enable_prewarm and self.hardware.ai_ready:
+                opened_session = self._active_session
+                QTimer.singleShot(
+                    150,
+                    lambda s=opened_session: self.track_ctrl.start_prewarm(s),
+                )
 
     def _on_clip_open_failed(self, title: str, message: str) -> None:
         self._close_active_session()
@@ -679,6 +694,7 @@ class MainWindow(QMainWindow):
 
     def close_video(self) -> None:
         """Close the active clip and remove its ephemeral session (FR-S01)."""
+        self.track_ctrl.cancel_prewarm(wait_timeout=1.5)
         self.playback.reset()
         self.timeline_bar.reset()
         self.viewer_panel.clear()
@@ -693,6 +709,8 @@ class MainWindow(QMainWindow):
         self._frame_seed_masks.clear()
         self._strip_states.clear()
         self._scene_cuts.clear()
+        self._dirty_matte_frames.clear()
+        self._last_matted_budget_mp = None
         self._undo_stack.clear()
         self._loaded_tracker_seg = None
         self._active_track_write_bounds = None
@@ -831,9 +849,21 @@ class MainWindow(QMainWindow):
         budget_mp: float,
         *,
         run_id: int | None = None,
+        on_finalized_frame: Callable[[int, NDArray[np.uint8]], None] | None = None,
+        chunk_local_dirty: bool = False,
     ) -> tuple[int, bool]:
         return self.matte_ctrl._run_matting_range_blocking(
-            ctx, session, store, start_f, end_f, full_w, full_h, budget_mp, run_id=run_id
+            ctx,
+            session,
+            store,
+            start_f,
+            end_f,
+            full_w,
+            full_h,
+            budget_mp,
+            run_id=run_id,
+            on_finalized_frame=on_finalized_frame,
+            chunk_local_dirty=chunk_local_dirty,
         )
 
     def preview_matte_24f(self, *, count: int = 24, budget_mp: float | None = None) -> str:
@@ -973,6 +1003,7 @@ class MainWindow(QMainWindow):
         if self._cleaned_up:
             return
         self._cleaned_up = True
+        self.track_ctrl.cancel_prewarm(wait_timeout=1.5)
         self._autosave_timer.stop()
         clear_autosave(self.workspace.data_root)
         self._tracker_loaded = False

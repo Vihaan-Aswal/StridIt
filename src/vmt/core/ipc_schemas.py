@@ -177,6 +177,55 @@ class MediaCropChunkCmd:
         )
 
 
+@dataclass(frozen=True)
+class MediaCropChunkShmCmd:
+    start: int
+    count: int
+    box: tuple[int, int, int, int]
+    out_w: int
+    out_h: int
+    shm_name: str
+    frame_offset: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "start": self.start,
+            "count": self.count,
+            "box": list(self.box),
+            "out_w": self.out_w,
+            "out_h": self.out_h,
+            "shm_name": self.shm_name,
+            "frame_offset": self.frame_offset,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> MediaCropChunkShmCmd:
+        raw_box = d.get("box")
+        if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
+            raise BadInputError("IPC field 'box' must be a 4-element list [x0, y0, x1, y1]")
+        coords: list[int] = []
+        for i, v in enumerate(raw_box):
+            if isinstance(v, bool) or not isinstance(v, int):
+                raise BadInputError(f"IPC field 'box[{i}]' must be an integer")
+            coords.append(v)
+        out_w = _req_int(d, "out_w")
+        out_h = _req_int(d, "out_h")
+        if out_w < 2 or out_h < 2:
+            raise BadInputError(f"out_w and out_h must be >= 2, got {out_w}x{out_h}")
+        frame_offset = _opt_int(d, "frame_offset", 0)
+        if frame_offset < 0:
+            raise BadInputError(f"frame_offset must be >= 0, got {frame_offset}")
+        return cls(
+            start=_req_int(d, "start"),
+            count=_req_int(d, "count"),
+            box=(coords[0], coords[1], coords[2], coords[3]),
+            out_w=out_w,
+            out_h=out_h,
+            shm_name=_req_str(d, "shm_name"),
+            frame_offset=frame_offset,
+        )
+
+
 # ---------------------------------------------------------------------------
 # Tracker worker commands & events
 # ---------------------------------------------------------------------------
@@ -325,6 +374,48 @@ class MatteRunChunkCmd:
             in_dir=_req_str(d, "in_dir"),
             first_mask_png=_req_str(d, "first_mask_png"),
             out_dir=_req_str(d, "out_dir"),
+            count=count,
+            warmup=warmup,
+        )
+
+
+@dataclass(frozen=True)
+class MatteRunChunkShmCmd:
+    in_shm: str
+    seed_shm: str
+    out_shm: str
+    w: int
+    h: int
+    count: int
+    warmup: int = 2
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "in_shm": self.in_shm,
+            "seed_shm": self.seed_shm,
+            "out_shm": self.out_shm,
+            "w": self.w,
+            "h": self.h,
+            "count": self.count,
+            "warmup": self.warmup,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> MatteRunChunkShmCmd:
+        w = _req_int(d, "w")
+        h = _req_int(d, "h")
+        count = _req_int(d, "count")
+        if w < 2 or h < 2:
+            raise BadInputError(f"w and h must be >= 2, got {w}x{h}")
+        if count < 1:
+            raise BadInputError(f"count must be >= 1, got {count}")
+        warmup = _opt_int(d, "warmup", 2)
+        return cls(
+            in_shm=_req_str(d, "in_shm"),
+            seed_shm=_req_str(d, "seed_shm"),
+            out_shm=_req_str(d, "out_shm"),
+            w=w,
+            h=h,
             count=count,
             warmup=warmup,
         )

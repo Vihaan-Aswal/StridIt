@@ -6,18 +6,22 @@ import contextlib
 import logging
 import threading
 import time
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
+from vmt.app.controllers.job_state import UiJobState
 from vmt.core.errors import (
     CancelledError,
     VmtError,
     exception_to_vmt_error,
     format_error_for_user,
 )
+from vmt.core.ipc_schemas import MediaProxySegmentCmd, TrackLoadCmd, TrackPropagateCmd
 from vmt.core.jobs import JobContext
+from vmt.core.models import inspect_model_status
 from vmt.core.shm import FrameDescriptor, ShmSenderChannel, read_shm_frame
 from vmt.core.workspace import SessionHandle
 from vmt.pipeline.segments import (
@@ -39,8 +43,15 @@ class TrackController:
     def __init__(self, win: MainWindow) -> None:
         self._win = win
 
-    def _ensure_tracker_loaded(self, session: SessionHandle) -> None:
+    def _ensure_tracker_loaded(
+        self,
+        session: SessionHandle,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> None:
         with self._win._tracker_load_lock:
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Tracker load cancelled")
             if self._win._tracker_loaded and self._win.supervisor.is_running("tracker"):
                 return
             # D-07: stop matting GPU worker before starting tracker
@@ -48,17 +59,109 @@ class TrackController:
                 self._win._status_msg_sig.emit("JOBS: Stopping matting worker (D-07)...")
                 self._win.supervisor.stop_worker("matting", timeout=2.0)
                 self._win._matting_loaded = False
+                self._win._matting_loaded_budget_mp = None
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("Tracker load cancelled")
             self._win._tracker_loaded = False
             self._win._loaded_tracker_seg = None
             self._win._status_msg_sig.emit("JOBS: Loading EdgeTAM model (first run)...")
             if not self._win.supervisor.is_running("tracker"):
-                self._win.supervisor.start_worker("tracker", handshake_timeout=30.0)
-            self._win.supervisor.send_command(
+                self._win.supervisor.start_worker(
+                    "tracker",
+                    handshake_timeout=30.0,
+                    cancel_event=cancel_event,
+                )
+            if cancel_event is not None and cancel_event.is_set():
+                with contextlib.suppress(Exception):
+                    self._win.supervisor.stop_worker("tracker", timeout=0.3)
+                raise CancelledError("Tracker load cancelled")
+            fut = self._win.supervisor.send_command(
                 "tracker",
                 "track.load",
-                {"vram_cap_gb": self._win.config.vram_cap_gb, "session_id": session.session_id},
-            ).result(timeout=90.0)
+                TrackLoadCmd(
+                    vram_cap_gb=self._win.config.vram_cap_gb,
+                    session_id=session.session_id,
+                ).to_dict(),
+            )
+            deadline = time.monotonic() + 90.0
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    with contextlib.suppress(Exception):
+                        self._win.supervisor.stop_worker("tracker", timeout=0.3)
+                    self._win._tracker_loaded = False
+                    self._win._loaded_tracker_seg = None
+                    raise CancelledError("Tracker load cancelled")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    with contextlib.suppress(Exception):
+                        self._win.supervisor.stop_worker("tracker", timeout=0.3)
+                    self._win._tracker_loaded = False
+                    self._win._loaded_tracker_seg = None
+                    raise FutureTimeoutError("Timed out loading EdgeTAM model")
+                try:
+                    fut.result(timeout=min(0.05, remaining))
+                    break
+                except FutureTimeoutError:
+                    continue
             self._win._tracker_loaded = True
+
+    def start_prewarm(self, session: SessionHandle) -> bool:
+        """Asynchronously pre-warm ``TrackerWorker`` on clip open (v0.2-B, D-07 safe)."""
+        if (
+            not self._win._enable_prewarm
+            or not self._win.hardware.ai_ready
+            or self._win._cleaned_up
+            or self._win._active_session is not session
+            or self._win.job_state.is_busy
+            or self._win._tracker_loaded
+            or self._win.supervisor.is_running("matting")
+        ):
+            return False
+        existing = self._win._prewarm_thread
+        if existing is not None and existing.is_alive():
+            return False
+        if inspect_model_status("edgetam", verify_hash=False).state != "verified":
+            return False
+
+        cancel_ev = threading.Event()
+        self._win._prewarm_cancel_event = cancel_ev
+        self._win.job_state.begin_prewarming("JOBS: Pre-warming EdgeTAM...")
+
+        def _prewarm_worker() -> None:
+            ok = False
+            try:
+                if cancel_ev.is_set() or self._win._cleaned_up:
+                    return
+                if self._win._active_session is not session:
+                    return
+                self._ensure_tracker_loaded(session, cancel_event=cancel_ev)
+                ok = not cancel_ev.is_set()
+            except CancelledError:
+                logger.debug("Tracker pre-warm cancelled cleanly")
+            except Exception as exc:
+                logger.debug("Tracker pre-warm skipped/failed: %s", exc)
+            finally:
+                if not self._win._cleaned_up:
+                    self._win._prewarm_done_sig.emit(ok)
+
+        t = threading.Thread(target=_prewarm_worker, name="vmt-prewarm", daemon=True)
+        self._win._prewarm_thread = t
+        t.start()
+        return True
+
+    def cancel_prewarm(self, wait_timeout: float = 2.0) -> None:
+        """Abort any in-flight background tracker pre-warm cleanly (D-07 safe)."""
+        self._win._prewarm_cancel_event.set()
+        t = self._win._prewarm_thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=wait_timeout)
+        self._win._prewarm_thread = None
+        if self._win.job_state.state == UiJobState.PREWARMING:
+            self._win.job_state.finish("JOBS: idle")
+
+    def _on_prewarm_done_ui(self, _ok: bool) -> None:
+        if self._win.job_state.state == UiJobState.PREWARMING:
+            self._win.job_state.finish("JOBS: idle")
 
     def _run_prompt_async(self, frame_idx: int) -> None:
         if (
@@ -335,14 +438,7 @@ class TrackController:
         self._win._cancelling_track = False
         self._win._last_track_preview_t = 0.0
 
-        self._win.tools_panel.set_tracking_active(True)
-        self._win.export_progress_bar.setRange(0, max(1, total_display_frames))
-        self._win.export_progress_bar.setValue(0)
-        self._win.export_progress_bar.setVisible(True)
-        self._win.cancel_job_btn.setText("Cancel")
-        self._win.cancel_job_btn.setEnabled(True)
-        self._win.cancel_job_btn.setVisible(True)
-        self._win.jobs_label.setText("JOBS: Tracking (0%)")
+        self._win.job_state.begin_tracking(total_display_frames, "JOBS: Tracking (0%)")
 
         def _force_cancel() -> None:
             if self._win.supervisor.is_running("tracker"):
@@ -372,7 +468,11 @@ class TrackController:
                         self._win.supervisor.send_command(
                             "media",
                             "media.proxy_segment",
-                            {"start": seg.start_frame, "count": seg.count, "dir": str(seg_dir)},
+                            MediaProxySegmentCmd(
+                                start=seg.start_frame,
+                                count=seg.count,
+                                dir=str(seg_dir),
+                            ).to_dict(),
                         ).result(timeout=90.0)
                         ctx.check_cancelled()
                         self._win.supervisor.send_command(
@@ -435,7 +535,11 @@ class TrackController:
                         self._win.supervisor.send_command(
                             "tracker",
                             "track.propagate",
-                            {"from": prop_from, "to": prop_to, "direction": seg.direction},
+                            TrackPropagateCmd(
+                                from_frame=prop_from,
+                                to_frame=prop_to,
+                                direction=seg.direction,
+                            ).to_dict(),
                         ).result(timeout=5.0)
 
                         while not self._win._track_done_event.wait(timeout=0.05):
@@ -503,6 +607,7 @@ class TrackController:
     def _on_prompt_mask_ui(self, frame_idx: int, mask_obj: object) -> None:
         mask_u8: NDArray[np.uint8] = mask_obj  # type: ignore[assignment]
         self._win._strip_states[frame_idx] = "locked"
+        self._win._dirty_matte_frames.add(frame_idx)
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
         if self._win.playback.current_frame == frame_idx:
             self._win.viewer_panel.set_mask(mask_u8)
@@ -512,6 +617,7 @@ class TrackController:
     ) -> None:
         if run_id != self._win._active_track_run_id or self._win._cancelling_track:
             return
+        self._win._dirty_matte_frames.add(frame_idx)
         if area_px <= 0:
             self._win._strip_states[frame_idx] = "lost"
         elif (
@@ -544,14 +650,11 @@ class TrackController:
         self._win._active_track_run_id = None
         self._win._active_track_write_bounds = None
         self._win._cancelling_track = False
-        self._win.tools_panel.set_tracking_active(False)
-        self._win._reset_export_bar()
+        self._win._active_job_id = None
+        self._win.job_state.finish("JOBS: Track cancelled" if cancelled else "JOBS: Tracking done")
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
         if self._win.current_source_info is not None:
             self._win.media_bridge.request_frame(self._win.playback.current_frame)
-        self._win.jobs_label.setText(
-            "JOBS: Track cancelled" if cancelled else "JOBS: Tracking done"
-        )
 
     def _on_track_failed_ui(self, run_id: int, title: str, message: str) -> None:
         if run_id != self._win._active_track_run_id:
@@ -560,9 +663,8 @@ class TrackController:
         self._win._active_track_run_id = None
         self._win._active_track_write_bounds = None
         self._win._cancelling_track = False
-        self._win.tools_panel.set_tracking_active(False)
-        self._win._reset_export_bar()
+        self._win._active_job_id = None
+        self._win.job_state.finish("JOBS: Track cancelled" if was_cancelling else "JOBS: idle")
         if was_cancelling:
-            self._win.jobs_label.setText("JOBS: Track cancelled")
             return
         self._win._show_error(title, message)

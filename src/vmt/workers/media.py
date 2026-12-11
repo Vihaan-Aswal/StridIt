@@ -17,8 +17,9 @@ import numpy as np
 
 from vmt.core.config import load_config
 from vmt.core.errors import BadInputError
+from vmt.core.ipc_schemas import MediaCropChunkShmCmd
 from vmt.core.protocol import Message
-from vmt.core.shm import ShmSenderChannel
+from vmt.core.shm import ShmChunkBuffer, ShmSenderChannel
 from vmt.pipeline.cache import compute_proxy_cache_budget_bytes
 from vmt.pipeline.decoder import FrameDecoder
 from vmt.pipeline.proxy import ProxyService
@@ -63,6 +64,7 @@ class MediaWorker(WorkerBase):
         self.register("media.full_frame", self._handle_full_frame)
         self.register("media.proxy_segment", self._handle_proxy_segment)
         self.register("media.crop_chunk", self._handle_crop_chunk)
+        self.register("media.crop_chunk_shm", self._handle_crop_chunk_shm)
         self.register("media.close", self._handle_close)
         self.register("shm.ack", self._handle_shm_ack)
 
@@ -238,6 +240,49 @@ class MediaWorker(WorkerBase):
             (out_dir / f"{file_offset + offset:05d}.jpg").write_bytes(jpeg_bytes)
 
         return {"dir": str(out_dir), "count": count}
+
+    def _handle_crop_chunk_shm(self, msg: Message) -> dict[str, Any]:
+        """Decode and crop frames directly into a caller-owned SHM chunk buffer (v0.2-B)."""
+        decoder, _proxy, _shm = self._require_open()
+        cmd = MediaCropChunkShmCmd.from_dict(msg.payload)
+        self._validate_range(decoder, cmd.start, cmd.count)
+
+        x0, y0, x1, y1 = cmd.box
+        disp_w = decoder.source_info.display_w
+        disp_h = decoder.source_info.display_h
+        if x0 < 0 or y0 < 0 or x1 <= x0 or y1 <= y0 or x1 > disp_w or y1 > disp_h:
+            raise BadInputError(
+                f"Crop box [{x0}, {y0}, {x1}, {y1}] out of bounds for {disp_w}x{disp_h}"
+            )
+
+        crop_w = x1 - x0
+        crop_h = y1 - y0
+        interp = (
+            cv2.INTER_AREA if (cmd.out_w <= crop_w and cmd.out_h <= crop_h) else cv2.INTER_LINEAR
+        )
+        frame_bytes = cmd.out_w * cmd.out_h * 3
+        end_byte = (cmd.frame_offset + cmd.count) * frame_bytes
+
+        with ShmChunkBuffer(cmd.shm_name, create=False) as shm_buf:
+            if end_byte > shm_buf.nbytes:
+                raise BadInputError(
+                    f"SHM buffer {cmd.shm_name!r} too small ({shm_buf.nbytes} < {end_byte})"
+                )
+            dest_view = np.ndarray(
+                (cmd.frame_offset + cmd.count, cmd.out_h, cmd.out_w, 3),
+                dtype=np.uint8,
+                buffer=shm_buf.buf,
+            )
+            for offset in range(cmd.count):
+                full = decoder.decode_frame(cmd.start + offset)
+                crop = full[y0:y1, x0:x1]
+                if crop.shape[1] != cmd.out_w or crop.shape[0] != cmd.out_h:
+                    resized = cv2.resize(crop, (cmd.out_w, cmd.out_h), interpolation=interp)
+                    dest_view[cmd.frame_offset + offset] = resized
+                else:
+                    dest_view[cmd.frame_offset + offset] = crop
+
+        return {"shm_name": cmd.shm_name, "count": cmd.count}
 
     def _handle_close(self, _msg: Message) -> dict[str, Any]:
         self._close_media()

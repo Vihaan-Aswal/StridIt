@@ -154,6 +154,40 @@ class _FakeSupervisor:
             threading.Thread(target=_do_crop, daemon=True).start()
             return fut
 
+        if role == "media" and name == "media.crop_chunk_shm":
+            count = int(data["count"])
+
+            def _do_crop_shm() -> None:
+                if self.crop_delay_s > 0:
+                    time.sleep(self.crop_delay_s)
+                fut.set_result(
+                    make_result(name, "1", {"shm_name": data["shm_name"], "count": count})
+                )
+
+            threading.Thread(target=_do_crop_shm, daemon=True).start()
+            return fut
+
+        if role == "matting" and name == "matte.run_chunk_shm":
+            self._chunk_cancel.clear()
+            count = int(data["count"])
+            fut.set_result(make_result(name, "1", {"started": True, "count": count}))
+
+            def _do_chunk_shm() -> None:
+                for _i in range(count):
+                    if self._chunk_cancel.wait(timeout=self.chunk_delay_s):
+                        break
+                if self._on_event is not None:
+                    self._on_event(
+                        "matting",
+                        make_event(
+                            "matte.done",
+                            {"count": count, "cancelled": self._chunk_cancel.is_set()},
+                        ),
+                    )
+
+            threading.Thread(target=_do_chunk_shm, daemon=True).start()
+            return fut
+
         if role == "matting" and name == "matte.run_chunk":
             self._chunk_cancel.clear()
             out_dir = Path(str(data["out_dir"]))

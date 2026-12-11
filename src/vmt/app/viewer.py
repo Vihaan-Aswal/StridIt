@@ -53,6 +53,92 @@ def _qimage_to_rgb_array(image: QImage) -> NDArray[np.uint8]:
     return np.ascontiguousarray(arr[:, : w * 3].reshape((h, w, 3)))
 
 
+def _compose_overlay_region(
+    rgb: NDArray[np.uint8],
+    mask: NDArray[np.uint8],
+    mode: str,
+    out_buf: NDArray[np.uint8],
+    roi: DirtyRoi | None = None,
+) -> None:
+    """Composite ``rgb`` + ``mask`` into ``out_buf`` in-place, restricted to ``roi`` (v0.2-B)."""
+    h, w, _ = rgb.shape
+    if roi is None:
+        x0, y0, x1, y1 = 0, 0, w, h
+    else:
+        x0 = max(0, min(w, int(roi[0])))
+        y0 = max(0, min(h, int(roi[1])))
+        x1 = max(x0, min(w, int(roi[2])))
+        y1 = max(y0, min(h, int(roi[3])))
+        if x1 <= x0 or y1 <= y0:
+            return
+
+    sub_rgb = rgb[y0:y1, x0:x1]
+    sub_mask = mask[y0:y1, x0:x1]
+    sub_out = out_buf[y0:y1, x0:x1]
+
+    if mode == "matte":
+        sub_out[:, :, 0] = sub_mask
+        sub_out[:, :, 1] = sub_mask
+        sub_out[:, :, 2] = sub_mask
+        return
+
+    if mode == "fill":
+        sub_out[:] = sub_rgb
+        full_fg = sub_mask == 255
+        if np.any(full_fg):
+            tint_u16 = np.array([235, 55, 55], dtype=np.uint16)
+            sub_out[full_fg] = (
+                (sub_out[full_fg].astype(np.uint16) * np.uint16(141) + tint_u16 * np.uint16(115))
+                >> 8
+            ).astype(np.uint8)
+        semi = (sub_mask > 0) & (sub_mask < 255)
+        if np.any(semi):
+            tint_u16 = np.array([235, 55, 55], dtype=np.uint16)
+            w_t = (sub_mask[semi].astype(np.uint16)[:, None] * np.uint16(115)) // np.uint16(255)
+            w_bg = np.uint16(256) - w_t
+            sub_out[semi] = ((sub_out[semi].astype(np.uint16) * w_bg + tint_u16 * w_t) >> 8).astype(
+                np.uint8
+            )
+        return
+
+    if mode == "outline":
+        sub_out[:] = sub_rgb
+        px0 = max(0, x0 - 1)
+        py0 = max(0, y0 - 1)
+        px1 = min(w, x1 + 1)
+        py1 = min(h, y1 + 1)
+        pad_mask = mask[py0:py1, px0:px1]
+        fg_u8 = (pad_mask > 127).astype(np.uint8) * np.uint8(255)
+        kernel = np.ones((3, 3), dtype=np.uint8)
+        eroded = cv2.erode(fg_u8, kernel, iterations=1)
+        edge_pad = (fg_u8 > 0) & (eroded == 0)
+        dy0, dx0 = y0 - py0, x0 - px0
+        edge = edge_pad[dy0 : dy0 + (y1 - y0), dx0 : dx0 + (x1 - x0)]
+        sub_out[edge] = np.array([255, 220, 60], dtype=np.uint8)
+        return
+
+    if mode == "green":
+        sub_out[:, :] = np.array([0, 177, 64], dtype=np.uint8)
+        full_fg = sub_mask == 255
+        if np.any(full_fg):
+            sub_out[full_fg] = sub_rgb[full_fg]
+        semi = (sub_mask > 0) & (sub_mask < 255)
+        if np.any(semi):
+            green_u16 = np.array([0, 177, 64], dtype=np.uint16)
+            a_u16 = sub_mask[semi].astype(np.uint16)[:, None]
+            inv_u16 = np.uint16(255) - a_u16
+            sub_out[semi] = (
+                (sub_rgb[semi].astype(np.uint16) * a_u16 + green_u16 * inv_u16 + np.uint16(127))
+                // np.uint16(255)
+            ).astype(np.uint8)
+        return
+
+    if mode == "checkerboard":
+        sub_out[..., :3] = sub_rgb
+        sub_out[..., 3] = sub_mask
+        return
+
+
 def _compose_overlay_image(
     base_image: QImage,
     mask_u8: NDArray[np.uint8] | None,
@@ -70,60 +156,15 @@ def _compose_overlay_image(
             cv2.resize(mask, (w, h), interpolation=cv2.INTER_LINEAR), dtype=np.uint8
         )
 
-    if mode == "matte":
-        out_matte = np.ascontiguousarray(np.repeat(mask[:, :, None], 3, axis=2), dtype=np.uint8)
-        return QImage(out_matte.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
-
-    if mode == "fill":
-        out = rgb.copy()
-        full_fg = mask == 255
-        if np.any(full_fg):
-            tint_u16 = np.array([235, 55, 55], dtype=np.uint16)
-            out[full_fg] = (
-                (out[full_fg].astype(np.uint16) * np.uint16(141) + tint_u16 * np.uint16(115)) >> 8
-            ).astype(np.uint8)
-        semi = (mask > 0) & (mask < 255)
-        if np.any(semi):
-            tint_u16 = np.array([235, 55, 55], dtype=np.uint16)
-            w_t = (mask[semi].astype(np.uint16)[:, None] * np.uint16(115)) // np.uint16(255)
-            w_bg = np.uint16(256) - w_t
-            out[semi] = ((out[semi].astype(np.uint16) * w_bg + tint_u16 * w_t) >> 8).astype(
-                np.uint8
-            )
-        return QImage(out.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
-
-    if mode == "outline":
-        out = rgb.copy()
-        fg = mask > 127
-        fg_u8 = (fg.astype(np.uint8)) * 255
-        kernel = np.ones((3, 3), dtype=np.uint8)
-        eroded = cv2.erode(fg_u8, kernel, iterations=1)
-        edge = (fg_u8 > 0) & (eroded == 0)
-        out[edge] = np.array([255, 220, 60], dtype=np.uint8)
-        return QImage(out.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
-
-    if mode == "green":
-        out = np.empty_like(rgb)
-        out[:, :] = np.array([0, 177, 64], dtype=np.uint8)
-        full_fg = mask == 255
-        if np.any(full_fg):
-            out[full_fg] = rgb[full_fg]
-        semi = (mask > 0) & (mask < 255)
-        if np.any(semi):
-            green_u16 = np.array([0, 177, 64], dtype=np.uint16)
-            a_u16 = mask[semi].astype(np.uint16)[:, None]
-            inv_u16 = np.uint16(255) - a_u16
-            out[semi] = (
-                (rgb[semi].astype(np.uint16) * a_u16 + green_u16 * inv_u16 + np.uint16(127))
-                // np.uint16(255)
-            ).astype(np.uint8)
-        return QImage(out.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
-
     if mode == "checkerboard":
         rgba = np.empty((h, w, 4), dtype=np.uint8)
-        rgba[..., :3] = rgb
-        rgba[..., 3] = mask
+        _compose_overlay_region(rgb, mask, mode, rgba, roi=None)
         return QImage(rgba.data, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
+
+    if mode in ("matte", "fill", "outline", "green"):
+        out = np.empty((h, w, 3), dtype=np.uint8)
+        _compose_overlay_region(rgb, mask, mode, out, roi=None)
+        return QImage(out.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
 
     return base_image
 
@@ -146,6 +187,9 @@ class ViewerWidget(QWidget):
         self.setMouseTracking(True)
 
         self._image: QImage | None = None
+        self._base_rgb: NDArray[np.uint8] | None = None
+        self._comp_buf: NDArray[np.uint8] | None = None
+        self._comp_mode: str = ""
         self._mask_u8: NDArray[np.uint8] | None = None
         self._composited: QImage | None = None
         self._current_index: int = -1
@@ -223,11 +267,46 @@ class ViewerWidget(QWidget):
     def set_space_pan(self, active: bool) -> None:
         self._space_held = active
 
-    def _rebuild_composite(self) -> None:
+    def _rebuild_composite(self, dirty_roi: DirtyRoi | None = None) -> None:
         if self._image is None or self._image.isNull():
             self._composited = None
+            self._comp_buf = None
+            self._comp_mode = ""
             return
-        self._composited = _compose_overlay_image(self._image, self._mask_u8, self.display_mode)
+        mode = self.display_mode
+        if self._mask_u8 is None or mode == "source":
+            self._composited = self._image
+            self._comp_buf = None
+            self._comp_mode = mode
+            return
+
+        if self._base_rgb is None:
+            self._base_rgb = _qimage_to_rgb_array(self._image)
+        rgb = self._base_rgb
+        h, w, _ = rgb.shape
+        mask = self._mask_u8
+        if mask.shape != (h, w):
+            mask = np.ascontiguousarray(
+                cv2.resize(mask, (w, h), interpolation=cv2.INTER_LINEAR), dtype=np.uint8
+            )
+            dirty_roi = None
+
+        channels = 4 if mode == "checkerboard" else 3
+        need_alloc = (
+            self._comp_buf is None
+            or self._comp_buf.shape != (h, w, channels)
+            or self._comp_mode != mode
+            or self._composited is None
+        )
+        if need_alloc:
+            self._comp_buf = np.empty((h, w, channels), dtype=np.uint8)
+            self._comp_mode = mode
+            _compose_overlay_region(rgb, mask, mode, self._comp_buf, roi=None)
+            qfmt = QImage.Format.Format_RGBA8888 if channels == 4 else QImage.Format.Format_RGB888
+            self._composited = QImage(self._comp_buf.data, w, h, w * channels, qfmt)
+        else:
+            assert self._comp_buf is not None
+            _compose_overlay_region(rgb, mask, mode, self._comp_buf, roi=dirty_roi)
 
     def set_frame(
         self,
@@ -243,6 +322,9 @@ class ViewerWidget(QWidget):
             self._prompt_frame_index = index
         self._current_index = index
         self._image = image
+        self._base_rgb = _qimage_to_rgb_array(image) if not image.isNull() else None
+        self._comp_buf = None
+        self._comp_mode = ""
         self._mask_u8 = mask_u8
         self._rebuild_composite()
         self.update()
@@ -269,6 +351,9 @@ class ViewerWidget(QWidget):
     def clear(self) -> None:
         """Reset viewer to the empty placeholder state."""
         self._image = None
+        self._base_rgb = None
+        self._comp_buf = None
+        self._comp_mode = ""
         self._mask_u8 = None
         self._composited = None
         self._points = []
@@ -501,7 +586,7 @@ class ViewerWidget(QWidget):
                         erase=(self._tool_mode == "eraser"),
                         stamp=self._active_stamp,
                     )
-                    self._rebuild_composite()
+                    self._rebuild_composite(dirty_roi=self._brush_dirty_roi)
                     self.update()
                     event.accept()
                     return
@@ -559,7 +644,7 @@ class ViewerWidget(QWidget):
                         max(a[3], seg_roi[3]),
                     )
             self._brush_last_pt = (ix, iy)
-            self._rebuild_composite()
+            self._rebuild_composite(dirty_roi=seg_roi)
             self.update()
             event.accept()
             return

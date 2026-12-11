@@ -469,6 +469,26 @@ def plan_matting_chunks(
     return indexed
 
 
+def select_dirty_matting_chunks(
+    chunks: list[MattingChunkPlan],
+    dirty_frames: set[int],
+) -> list[MattingChunkPlan]:
+    """Return only non-empty chunks whose frame span intersects ``dirty_frames`` (v0.2-B).
+
+    Includes any immediately following chunk whose ``overlap_prev`` region touches
+    a dirty frame so chunk boundary crossfades remain consistent.
+    """
+    if not dirty_frames:
+        return []
+    selected: list[MattingChunkPlan] = []
+    for plan in chunks:
+        if plan.empty or plan.crop_box is None:
+            continue
+        if any(plan.start_frame <= f <= plan.end_frame for f in dirty_frames):
+            selected.append(plan)
+    return selected
+
+
 def prepare_first_mask_crop(
     proxy_mask_u8: NDArray[np.uint8],
     crop_box: CropBox,

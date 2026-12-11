@@ -7,6 +7,8 @@ import dataclasses
 import logging
 import shutil
 import time
+import uuid
+from collections.abc import Callable
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import TYPE_CHECKING
 
@@ -20,18 +22,28 @@ from vmt.core.errors import (
     exception_to_vmt_error,
     format_error_for_user,
 )
-from vmt.core.ipc_schemas import MatteLoadCmd, MatteRunChunkCmd, MediaCropChunkCmd
+from vmt.core.identity import shm_block_name
+from vmt.core.ipc_schemas import (
+    MatteLoadCmd,
+    MatteRunChunkCmd,
+    MatteRunChunkShmCmd,
+    MediaCropChunkCmd,
+    MediaCropChunkShmCmd,
+)
 from vmt.core.jobs import JobContext
-from vmt.core.shm import FrameDescriptor, read_shm_frame
+from vmt.core.shm import MAX_SHM_CHUNK_BYTES, FrameDescriptor, ShmChunkBuffer, read_shm_frame
 from vmt.core.workspace import SessionHandle
-from vmt.pipeline.mask_store import MaskStore
+from vmt.pipeline.mask_store import CropAlphaEntry, MaskStore
 from vmt.pipeline.matting import (
     DEFAULT_CHUNK_OVERLAP,
+    CropBox,
+    MattingChunkPlan,
     blend_overlap_alpha,
     paste_alpha_to_full_frame,
     plan_matting_chunks,
     prepare_first_mask_crop,
     prepare_seed_alpha_crop,
+    select_dirty_matting_chunks,
 )
 
 logger = logging.getLogger(__name__)
@@ -81,6 +93,8 @@ class MatteController:
                 and abs(self._win._matting_loaded_budget_mp - float(budget_mp)) < 1e-6
             ):
                 return
+            # D-07: abort any background tracker pre-warm before stopping tracker
+            self._win.track_ctrl.cancel_prewarm(wait_timeout=2.0)
             # D-07: stop tracker GPU worker before starting matting
             if self._win.supervisor.is_running("tracker"):
                 self._win._status_msg_sig.emit("JOBS: Stopping tracker worker (D-07)...")
@@ -146,9 +160,11 @@ class MatteController:
         budget_mp: float,
         *,
         run_id: int | None = None,
+        on_finalized_frame: Callable[[int, NDArray[np.uint8]], None] | None = None,
+        chunk_local_dirty: bool = False,
     ) -> tuple[int, bool]:
         """Run planned MatAnyone 2 chunks sequentially on ``[start_f, end_f]``."""
-        chunks = plan_matting_chunks(
+        all_chunks = plan_matting_chunks(
             start_f,
             end_f,
             lambda idx: store.get_mask(idx),
@@ -158,170 +174,388 @@ class MatteController:
             full_h,
             budget_mp=budget_mp,
         )
-        non_empty = [c for c in chunks if not c.empty and c.crop_box is not None]
+        non_empty = [c for c in all_chunks if not c.empty and c.crop_box is not None]
         if not non_empty:
+            if on_finalized_frame is not None:
+                black = np.zeros((full_h, full_w), dtype=np.uint8)
+                for fidx in range(start_f, end_f + 1):
+                    ctx.check_cancelled()
+                    on_finalized_frame(fidx, black)
             return 0, False
+
+        chunks: list[MattingChunkPlan] = all_chunks
+        if (
+            chunk_local_dirty
+            and on_finalized_frame is None
+            and self._win._last_matted_budget_mp is not None
+            and abs(self._win._last_matted_budget_mp - float(budget_mp)) < 1e-6
+        ):
+            has_existing_alpha = any(store.has_alpha(f) for f in range(start_f, end_f + 1))
+            if has_existing_alpha:
+                dirty_or_missing = {
+                    f
+                    for f in range(start_f, end_f + 1)
+                    if f in self._win._dirty_matte_frames
+                    or (
+                        not store.has_alpha(f)
+                        and (m := store.get_mask(f)) is not None
+                        and int(np.count_nonzero(m)) > 0
+                    )
+                }
+                affected = select_dirty_matting_chunks(all_chunks, dirty_or_missing)
+                if affected and len(affected) < len(non_empty):
+                    chunks = affected
+                    lo_a = min(c.start_frame for c in affected)
+                    hi_a = max(c.end_frame for c in affected)
+                    self._win._status_msg_sig.emit(
+                        f"JOBS: Re-matting {len(affected)}/{len(non_empty)} "
+                        f"affected chunk(s) (frames {lo_a}–{hi_a})..."
+                    )
 
         self._win._ensure_matting_loaded(budget_mp, ctx=ctx)
         total_refined = 0
         was_cancelled = False
         tail_full_alphas: dict[int, NDArray[np.uint8]] = {}
+        pending_export_alphas: dict[int, NDArray[np.uint8]] = {}
+        next_emit_frame = start_f
 
-        for plan in chunks:
+        def _flush_export_up_to(limit_frame: int) -> None:
+            nonlocal next_emit_frame
+            if on_finalized_frame is None:
+                return
+            while next_emit_frame <= limit_frame:
+                ctx.check_cancelled()
+                arr = pending_export_alphas.pop(next_emit_frame, None)
+                if arr is None:
+                    arr = np.zeros((full_h, full_w), dtype=np.uint8)
+                on_finalized_frame(next_emit_frame, arr)
+                next_emit_frame += 1
+
+        def _seed_from_existing_store(seed_f: int) -> NDArray[np.uint8] | None:
+            ce = store.get_crop_alpha(seed_f)
+            if ce is not None and (ce.full_w, ce.full_h) == (full_w, full_h):
+                return paste_alpha_to_full_frame(ce.alpha_u8, CropBox(*ce.crop_box), full_w, full_h)
+            pa = store.get_alpha(seed_f)
+            if pa is not None:
+                if pa.shape != (full_h, full_w):
+                    return np.ascontiguousarray(
+                        cv2.resize(pa, (full_w, full_h), interpolation=cv2.INTER_CUBIC),
+                        dtype=np.uint8,
+                    )
+                return pa
+            return None
+
+        for idx_in_list, plan in enumerate(chunks):
             ctx.check_cancelled()
             if plan.empty or plan.crop_box is None:
                 tail_full_alphas.clear()
+                _flush_export_up_to(plan.end_frame)
                 continue
 
-            matte_dir = session.session_dir / f"matte_{plan.chunk_index}"
-            in_dir = matte_dir / "in"
-            out_dir = matte_dir / "out"
-            matte_dir.mkdir(parents=True, exist_ok=True)
-            first_mask_png = matte_dir / "first_mask.png"
+            if plan.overlap_prev > 0 and plan.seed_frame in tail_full_alphas:
+                seed_crop = prepare_seed_alpha_crop(
+                    tail_full_alphas[plan.seed_frame],
+                    plan.crop_box,
+                    plan.matte_w,
+                    plan.matte_h,
+                )
+            elif (
+                plan.overlap_prev > 0
+                and (existing_seed := _seed_from_existing_store(plan.seed_frame)) is not None
+            ):
+                tail_full_alphas[plan.seed_frame] = existing_seed
+                seed_crop = prepare_seed_alpha_crop(
+                    existing_seed,
+                    plan.crop_box,
+                    plan.matte_w,
+                    plan.matte_h,
+                )
+            else:
+                seed_mask = store.get_mask(plan.seed_frame)
+                if seed_mask is None:
+                    _flush_export_up_to(plan.end_frame)
+                    continue
+                seed_crop = prepare_first_mask_crop(
+                    seed_mask,
+                    plan.crop_box,
+                    plan.matte_w,
+                    plan.matte_h,
+                    full_w,
+                    full_h,
+                )
 
-            try:
-                if plan.overlap_prev > 0 and plan.seed_frame in tail_full_alphas:
-                    seed_crop = prepare_seed_alpha_crop(
-                        tail_full_alphas[plan.seed_frame],
-                        plan.crop_box,
-                        plan.matte_w,
-                        plan.matte_h,
-                    )
-                else:
-                    seed_mask = store.get_mask(plan.seed_frame)
-                    if seed_mask is None:
-                        continue
-                    seed_crop = prepare_first_mask_crop(
-                        seed_mask,
-                        plan.crop_box,
-                        plan.matte_w,
-                        plan.matte_h,
-                        full_w,
-                        full_h,
-                    )
-                cv2.imwrite(str(first_mask_png), seed_crop)
+            in_bytes = plan.count * plan.matte_w * plan.matte_h * 3
+            use_shm = in_bytes <= MAX_SHM_CHUNK_BYTES
 
-                crop_batch_size = 4
-                for sub_offset in range(0, plan.count, crop_batch_size):
+            alpha_crops: list[NDArray[np.uint8] | None] = []
+            if use_shm:
+                tag = uuid.uuid4().hex[:6]
+                in_name = shm_block_name(session.session_id, f"mi{tag}", plan.chunk_index)
+                seed_name = shm_block_name(session.session_id, f"ms{tag}", plan.chunk_index)
+                out_name = shm_block_name(session.session_id, f"mo{tag}", plan.chunk_index)
+                seed_bytes = plan.matte_w * plan.matte_h
+                out_bytes = plan.count * plan.matte_w * plan.matte_h
+                with (
+                    ShmChunkBuffer(in_name, in_bytes, create=True) as in_buf,
+                    ShmChunkBuffer(seed_name, seed_bytes, create=True) as seed_buf,
+                    ShmChunkBuffer(out_name, out_bytes, create=True) as out_buf,
+                ):
+                    seed_view = np.ndarray(
+                        (plan.matte_h, plan.matte_w), dtype=np.uint8, buffer=seed_buf.buf
+                    )
+                    seed_view[:] = seed_crop
+
+                    crop_batch_size = 4
+                    for sub_offset in range(0, plan.count, crop_batch_size):
+                        ctx.check_cancelled()
+                        batch_n = min(crop_batch_size, plan.count - sub_offset)
+                        crop_fut = self._win.supervisor.send_command(
+                            "media",
+                            "media.crop_chunk_shm",
+                            MediaCropChunkShmCmd(
+                                start=plan.start_frame + sub_offset,
+                                count=batch_n,
+                                box=(
+                                    plan.crop_box.x0,
+                                    plan.crop_box.y0,
+                                    plan.crop_box.x1,
+                                    plan.crop_box.y1,
+                                ),
+                                out_w=plan.matte_w,
+                                out_h=plan.matte_h,
+                                shm_name=in_buf.name,
+                                frame_offset=sub_offset,
+                            ).to_dict(),
+                        )
+                        crop_deadline = time.monotonic() + 180.0
+                        while True:
+                            if ctx.cancelled:
+                                raise CancelledError("Matting cancelled during crop preparation")
+                            rem = crop_deadline - time.monotonic()
+                            if rem <= 0.0:
+                                raise FutureTimeoutError("Timed out preparing matting crop chunk")
+                            try:
+                                crop_fut.result(timeout=min(0.05, rem))
+                                break
+                            except FutureTimeoutError:
+                                continue
                     ctx.check_cancelled()
-                    batch_n = min(crop_batch_size, plan.count - sub_offset)
-                    crop_fut = self._win.supervisor.send_command(
-                        "media",
-                        "media.crop_chunk",
-                        MediaCropChunkCmd(
-                            start=plan.start_frame + sub_offset,
-                            count=batch_n,
-                            box=(
-                                plan.crop_box.x0,
-                                plan.crop_box.y0,
-                                plan.crop_box.x1,
-                                plan.crop_box.y1,
-                            ),
-                            out_w=plan.matte_w,
-                            out_h=plan.matte_h,
-                            dir=str(in_dir),
-                            file_offset=sub_offset,
+
+                    self._win._matte_done_event.clear()
+                    self._win._matte_error_msg = None
+                    self._win.supervisor.send_command(
+                        "matting",
+                        "matte.run_chunk_shm",
+                        MatteRunChunkShmCmd(
+                            in_shm=in_buf.name,
+                            seed_shm=seed_buf.name,
+                            out_shm=out_buf.name,
+                            w=plan.matte_w,
+                            h=plan.matte_h,
+                            count=plan.count,
+                            warmup=2,
                         ).to_dict(),
-                    )
-                    crop_deadline = time.monotonic() + 180.0
-                    while True:
+                    ).result(timeout=10.0)
+
+                    while not self._win._matte_done_event.wait(timeout=0.05):
                         if ctx.cancelled:
-                            raise CancelledError("Matting cancelled during crop preparation")
-                        rem = crop_deadline - time.monotonic()
-                        if rem <= 0.0:
-                            raise FutureTimeoutError("Timed out preparing matting crop chunk")
-                        try:
-                            crop_fut.result(timeout=min(0.05, rem))
+                            self._win._force_stop_matting_worker()
+                            was_cancelled = True
                             break
-                        except FutureTimeoutError:
-                            continue
-                ctx.check_cancelled()
 
-                self._win._matte_done_event.clear()
-                self._win._matte_error_msg = None
-                self._win.supervisor.send_command(
-                    "matting",
-                    "matte.run_chunk",
-                    MatteRunChunkCmd(
-                        in_dir=str(in_dir),
-                        first_mask_png=str(first_mask_png),
-                        out_dir=str(out_dir),
-                        count=plan.count,
-                        warmup=2,
-                    ).to_dict(),
-                ).result(timeout=10.0)
-
-                while not self._win._matte_done_event.wait(timeout=0.05):
-                    if ctx.cancelled:
-                        self._win._force_stop_matting_worker()
+                    if self._win._matte_error_msg:
+                        raise RuntimeError(self._win._matte_error_msg)
+                    if was_cancelled or ctx.cancelled:
                         was_cancelled = True
                         break
 
-                if self._win._matte_error_msg:
-                    raise RuntimeError(self._win._matte_error_msg)
-                if was_cancelled or ctx.cancelled:
-                    was_cancelled = True
-                    break
-
-                for offset in range(plan.count):
+                    out_view = np.ndarray(
+                        (plan.count, plan.matte_h, plan.matte_w), dtype=np.uint8, buffer=out_buf.buf
+                    )
+                    alpha_crops = [out_view[offset].copy() for offset in range(plan.count)]
+            else:
+                matte_dir = session.session_dir / f"matte_{plan.chunk_index}"
+                in_dir = matte_dir / "in"
+                out_dir = matte_dir / "out"
+                matte_dir.mkdir(parents=True, exist_ok=True)
+                first_mask_png = matte_dir / "first_mask.png"
+                try:
+                    cv2.imwrite(str(first_mask_png), seed_crop)
+                    crop_batch_size = 4
+                    for sub_offset in range(0, plan.count, crop_batch_size):
+                        ctx.check_cancelled()
+                        batch_n = min(crop_batch_size, plan.count - sub_offset)
+                        crop_fut = self._win.supervisor.send_command(
+                            "media",
+                            "media.crop_chunk",
+                            MediaCropChunkCmd(
+                                start=plan.start_frame + sub_offset,
+                                count=batch_n,
+                                box=(
+                                    plan.crop_box.x0,
+                                    plan.crop_box.y0,
+                                    plan.crop_box.x1,
+                                    plan.crop_box.y1,
+                                ),
+                                out_w=plan.matte_w,
+                                out_h=plan.matte_h,
+                                dir=str(in_dir),
+                                file_offset=sub_offset,
+                            ).to_dict(),
+                        )
+                        crop_deadline = time.monotonic() + 180.0
+                        while True:
+                            if ctx.cancelled:
+                                raise CancelledError("Matting cancelled during crop preparation")
+                            rem = crop_deadline - time.monotonic()
+                            if rem <= 0.0:
+                                raise FutureTimeoutError("Timed out preparing matting crop chunk")
+                            try:
+                                crop_fut.result(timeout=min(0.05, rem))
+                                break
+                            except FutureTimeoutError:
+                                continue
                     ctx.check_cancelled()
-                    alpha_crop_raw = cv2.imread(
-                        str(out_dir / f"{offset:05d}.png"), cv2.IMREAD_GRAYSCALE
+
+                    self._win._matte_done_event.clear()
+                    self._win._matte_error_msg = None
+                    self._win.supervisor.send_command(
+                        "matting",
+                        "matte.run_chunk",
+                        MatteRunChunkCmd(
+                            in_dir=str(in_dir),
+                            first_mask_png=str(first_mask_png),
+                            out_dir=str(out_dir),
+                            count=plan.count,
+                            warmup=2,
+                        ).to_dict(),
+                    ).result(timeout=10.0)
+
+                    while not self._win._matte_done_event.wait(timeout=0.05):
+                        if ctx.cancelled:
+                            self._win._force_stop_matting_worker()
+                            was_cancelled = True
+                            break
+
+                    if self._win._matte_error_msg:
+                        raise RuntimeError(self._win._matte_error_msg)
+                    if was_cancelled or ctx.cancelled:
+                        was_cancelled = True
+                        break
+
+                    for offset in range(plan.count):
+                        raw_img = cv2.imread(
+                            str(out_dir / f"{offset:05d}.png"), cv2.IMREAD_GRAYSCALE
+                        )
+                        alpha_crops.append(
+                            np.ascontiguousarray(raw_img, dtype=np.uint8)
+                            if raw_img is not None
+                            else None
+                        )
+                finally:
+                    shutil.rmtree(matte_dir, ignore_errors=True)
+
+            proxy_batch: dict[int, NDArray[np.uint8]] = {}
+            crop_batch: dict[int, CropAlphaEntry] = {}
+            box_tuple = (
+                plan.crop_box.x0,
+                plan.crop_box.y0,
+                plan.crop_box.x1,
+                plan.crop_box.y1,
+            )
+
+            for offset, alpha_crop in enumerate(alpha_crops):
+                ctx.check_cancelled()
+                if alpha_crop is None:
+                    continue
+                full_rgb: NDArray[np.uint8] | None = None
+                if self._win.config.refine_edges:
+                    f_desc = FrameDescriptor.from_dict(
+                        self._win.supervisor.send_command(
+                            "media", "media.full_frame", {"index": plan.start_frame + offset}
+                        )
+                        .result(timeout=30.0)
+                        .payload
                     )
-                    if alpha_crop_raw is None:
-                        continue
-                    alpha_crop = np.ascontiguousarray(alpha_crop_raw, dtype=np.uint8)
-                    full_rgb: NDArray[np.uint8] | None = None
-                    if self._win.config.refine_edges:
-                        f_desc = FrameDescriptor.from_dict(
-                            self._win.supervisor.send_command(
-                                "media", "media.full_frame", {"index": plan.start_frame + offset}
-                            )
-                            .result(timeout=30.0)
-                            .payload
-                        )
-                        f_raw = read_shm_frame(f_desc)
-                        self._win.supervisor.send_command("media", "shm.ack", {"shm": f_desc.shm})
-                        full_rgb = (
-                            np.frombuffer(f_raw, dtype=np.uint8)
-                            .reshape((f_desc.h, f_desc.w, 3))
-                            .copy()
-                        )
-                    full_alpha = paste_alpha_to_full_frame(
-                        alpha_crop,
-                        plan.crop_box,
-                        full_w,
-                        full_h,
-                        full_rgb=full_rgb,
-                        refine_edges=self._win.config.refine_edges,
+                    f_raw = read_shm_frame(f_desc)
+                    self._win.supervisor.send_command("media", "shm.ack", {"shm": f_desc.shm})
+                    full_rgb = (
+                        np.frombuffer(f_raw, dtype=np.uint8).reshape((f_desc.h, f_desc.w, 3)).copy()
                     )
-                    fidx = plan.start_frame + offset
-                    if offset < plan.overlap_prev and fidx in tail_full_alphas:
-                        full_alpha = blend_overlap_alpha(
-                            tail_full_alphas[fidx],
-                            full_alpha,
-                            offset,
-                            plan.overlap_prev,
-                        )
-                    tail_full_alphas[fidx] = full_alpha
-                    if full_alpha.shape != (store.height, store.width):
-                        resized = cv2.resize(
-                            full_alpha,
-                            (store.width, store.height),
-                            interpolation=cv2.INTER_AREA,
-                        )
-                        proxy_alpha = np.ascontiguousarray(resized, dtype=np.uint8)
-                    else:
-                        proxy_alpha = full_alpha
-                    store.put_alpha(fidx, proxy_alpha)
-                    total_refined += 1
-                    if run_id is not None:
-                        self._win._matte_frame_sig.emit(run_id, fidx, proxy_alpha)
-                # Keep only the tail frames needed to seed/crossfade the next chunk
-                keep_start = max(plan.start_frame, plan.end_frame - DEFAULT_CHUNK_OVERLAP + 1)
-                tail_full_alphas = {k: v for k, v in tail_full_alphas.items() if k >= keep_start}
-            finally:
-                shutil.rmtree(matte_dir, ignore_errors=True)
+                full_alpha = paste_alpha_to_full_frame(
+                    alpha_crop,
+                    plan.crop_box,
+                    full_w,
+                    full_h,
+                    full_rgb=full_rgb,
+                    refine_edges=self._win.config.refine_edges,
+                )
+                fidx = plan.start_frame + offset
+                stored_crop = alpha_crop
+                if offset < plan.overlap_prev and fidx in tail_full_alphas:
+                    full_alpha = blend_overlap_alpha(
+                        tail_full_alphas[fidx],
+                        full_alpha,
+                        offset,
+                        plan.overlap_prev,
+                    )
+                    stored_crop = prepare_seed_alpha_crop(
+                        full_alpha, plan.crop_box, plan.matte_w, plan.matte_h
+                    )
+                elif self._win.config.refine_edges:
+                    stored_crop = np.ascontiguousarray(
+                        full_alpha[
+                            plan.crop_box.y0 : plan.crop_box.y1,
+                            plan.crop_box.x0 : plan.crop_box.x1,
+                        ],
+                        dtype=np.uint8,
+                    )
+                tail_full_alphas[fidx] = full_alpha
+                if on_finalized_frame is not None:
+                    pending_export_alphas[fidx] = full_alpha
+
+                if full_alpha.shape != (store.height, store.width):
+                    resized = cv2.resize(
+                        full_alpha,
+                        (store.width, store.height),
+                        interpolation=cv2.INTER_AREA,
+                    )
+                    proxy_alpha = np.ascontiguousarray(resized, dtype=np.uint8)
+                else:
+                    proxy_alpha = full_alpha
+
+                proxy_batch[fidx] = proxy_alpha
+                crop_batch[fidx] = CropAlphaEntry(
+                    alpha_u8=stored_crop,
+                    crop_box=box_tuple,
+                    full_w=full_w,
+                    full_h=full_h,
+                )
+                self._win._dirty_matte_frames.discard(fidx)
+                total_refined += 1
+                if run_id is not None:
+                    self._win._matte_frame_sig.emit(run_id, fidx, proxy_alpha)
+
+            if proxy_batch:
+                store.put_alphas_batch(proxy_batch)
+            if crop_batch:
+                store.put_crop_alphas_batch(crop_batch)
+
+            # Flush finalized frames to overlapped export pipeline before starting next GPU chunk
+            next_plan = chunks[idx_in_list + 1] if idx_in_list + 1 < len(chunks) else None
+            if next_plan is not None and not next_plan.empty and next_plan.overlap_prev > 0:
+                safe_end = next_plan.start_frame - 1
+            else:
+                safe_end = plan.end_frame
+            _flush_export_up_to(safe_end)
+
+            # Keep only the tail frames needed to seed/crossfade the next chunk
+            keep_start = max(plan.start_frame, plan.end_frame - DEFAULT_CHUNK_OVERLAP + 1)
+            tail_full_alphas = {k: v for k, v in tail_full_alphas.items() if k >= keep_start}
+
+        if not was_cancelled:
+            _flush_export_up_to(end_f)
+            self._win._last_matted_budget_mp = float(budget_mp)
 
         return total_refined, was_cancelled
 
@@ -417,14 +651,7 @@ class MatteController:
         self._win._cancelling_matte = False
         self._win._thermal_monitor.reset()
 
-        self._win.tools_panel.set_matting_active(True)
-        self._win.export_progress_bar.setRange(0, max(1, end_f - start_f + 1))
-        self._win.export_progress_bar.setValue(0)
-        self._win.export_progress_bar.setVisible(True)
-        self._win.cancel_job_btn.setText("Cancel")
-        self._win.cancel_job_btn.setEnabled(True)
-        self._win.cancel_job_btn.setVisible(True)
-        self._win.jobs_label.setText("JOBS: Matting (0%)")
+        self._win.job_state.begin_matting(end_f - start_f + 1, "JOBS: Matting (0%)")
 
         def _run_matte(ctx: JobContext) -> None:
             total_refined = 0
@@ -440,6 +667,7 @@ class MatteController:
                     full_h,
                     resolved_budget,
                     run_id=run_id,
+                    chunk_local_dirty=(start_frame is None and end_frame is None),
                 )
                 emitted = True
                 self._win._matte_done_sig.emit(run_id, total_refined, was_cancelled)
@@ -495,11 +723,8 @@ class MatteController:
             return
         self._win._active_matte_run_id = None
         self._win._cancelling_matte = False
-        self._win.tools_panel.set_matting_active(False)
-        self._win._reset_export_bar()
-        self._win.jobs_label.setText(
-            "JOBS: Matting cancelled" if cancelled else "JOBS: Matting done"
-        )
+        self._win._active_job_id = None
+        self._win.job_state.finish("JOBS: Matting cancelled" if cancelled else "JOBS: Matting done")
 
     def _on_matte_failed_ui(self, run_id: int, title: str, message: str) -> None:
         if run_id != self._win._active_matte_run_id:
@@ -507,9 +732,8 @@ class MatteController:
         was_cancelling = self._win._cancelling_matte
         self._win._active_matte_run_id = None
         self._win._cancelling_matte = False
-        self._win.tools_panel.set_matting_active(False)
-        self._win._reset_export_bar()
+        self._win._active_job_id = None
+        self._win.job_state.finish("JOBS: Matting cancelled" if was_cancelling else "JOBS: idle")
         if was_cancelling:
-            self._win.jobs_label.setText("JOBS: Matting cancelled")
             return
         self._win._show_error(title, message)
