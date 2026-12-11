@@ -102,7 +102,7 @@ def test_third_party_licenses_complete_ti04() -> None:
         APP_VERSION,
         NON_COMMERCIAL_NOTICE,
         "EdgeTAM",
-        "MatAnyone 2",
+        "MatAnyone-E",
         "S-Lab License 1.0",
         "PySide6",
         "PyAV",
@@ -131,7 +131,7 @@ def test_about_dialog_and_main_window_menu(tmp_path: Path, monkeypatch: pytest.M
         assert APP_NAME in dlg.windowTitle()
         body = dlg.licenses_view.toPlainText()
         assert NON_COMMERCIAL_NOTICE in body
-        assert "MatAnyone 2" in body
+        assert "MatAnyone-E" in body
         assert "EdgeTAM" in body
     finally:
         dlg.close()

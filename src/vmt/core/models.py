@@ -29,7 +29,6 @@ from vmt.core.identity import (
     APP_NAME,
     APP_VERSION,
     EDGETAM_CKPT_ENV_VAR,
-    MATANYONE2_CKPT_ENV_VAR,
     MATANYONE_E_CKPT_ENV_VAR,
 )
 
@@ -76,16 +75,6 @@ def _default_model_specs() -> dict[str, ModelSpec]:
             subdir="matanyone_e",
             url="https://github.com/Shuyun-Wang/MatAnyone-E/releases/download/v1.0.0/matanyone_e.pth",
             size_bytes=125662094,
-            licence_id="S-Lab-1.0 (Non-commercial use only)",
-        ),
-        "matanyone2": ModelSpec(
-            name="matanyone2",
-            filename="model.safetensors",
-            sha256="70D3BF1D85D0AAF2020F9EF3577239F4F83B77C2BA47FCA1EEBAAF872F9AD40F",
-            env_var=MATANYONE2_CKPT_ENV_VAR,
-            subdir="matanyone2",
-            url="https://huggingface.co/PeiqingYang/MatAnyone2/resolve/main/model.safetensors",
-            size_bytes=141199924,
             licence_id="S-Lab-1.0 (Non-commercial use only)",
         ),
     }
@@ -145,18 +134,6 @@ def compute_file_sha256(path: Path, *, chunk_bytes: int = 1024 * 1024) -> str:
     return digest.hexdigest().upper()
 
 
-def _find_hf_matanyone2_safetensors() -> Path | None:
-    hf_home = Path(os.environ.get("HF_HOME", str(DEV_HF_HOME_DEFAULT)))
-    snapshots_dir = hf_home / "hub" / "models--PeiqingYang--MatAnyone2" / "snapshots"
-    if not snapshots_dir.is_dir():
-        return None
-    for snap in sorted(snapshots_dir.iterdir(), reverse=True):
-        candidate = snap / "model.safetensors"
-        if candidate.is_file():
-            return candidate
-    return None
-
-
 def resolve_model_path(
     model_name: str,
     *,
@@ -190,9 +167,6 @@ def resolve_model_path(
         if DEV_MATANYONE_E_DEFAULT.is_file():
             return DEV_MATANYONE_E_DEFAULT
         return None
-
-    if model_name == "matanyone2":
-        return _find_hf_matanyone2_safetensors()
 
     return None
 

@@ -31,7 +31,7 @@ def test_detect_area_jump_frames_flags_over_20_percent() -> None:
     assert flagged == [2, 4]
 
 
-def test_settings_dialog_caps_ultra_when_matanyone2_selected(vmt_data_dir: Path) -> None:
+def test_settings_dialog_preserves_ultra_207_mp(vmt_data_dir: Path) -> None:
     _ensure_app()
     hw = HardwareReport(
         gpus=(),
@@ -44,10 +44,9 @@ def test_settings_dialog_caps_ultra_when_matanyone2_selected(vmt_data_dir: Path)
     cfg = AppConfig(matting_engine="matanyone_e", matting_budget_mp=2.07)
     dlg = SettingsDialog(config=cfg, hardware=hw, data_root=vmt_data_dir)
     assert dlg.detail_combo.currentIndex() == 2
-    dlg.engine_combo.setCurrentIndex(1)  # switch to MatAnyone 2 fallback
     res = dlg.result_config()
-    assert res.matting_engine == "matanyone2"
-    assert res.matting_budget_mp == 0.94
+    assert res.matting_engine == "matanyone_e"
+    assert res.matting_budget_mp == 2.07
 
 
 def test_mainwindow_flagged_navigation_and_model_manager_open_folder(vmt_data_dir: Path) -> None:
@@ -70,7 +69,7 @@ def test_mainwindow_flagged_navigation_and_model_manager_open_folder(vmt_data_di
         dlg = ModelManagerDialog(config=win.config, verify_on_open=False, parent=win)
         assert dlg.open_folder_btn.text() == "Open Models Folder"
         names = {s.name for s in dlg.statuses}
-        assert {"edgetam", "matanyone_e", "matanyone2"}.issubset(names)
+        assert {"edgetam", "matanyone_e"} == names
     finally:
         win.close()
         app.processEvents()

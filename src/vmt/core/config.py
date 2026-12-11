@@ -14,7 +14,7 @@ from vmt.core.atomic import atomic_write_json
 from vmt.core.paths import get_config_path, get_models_dir
 
 VALID_QUALITY_DEFAULTS = frozenset({"final", "draft"})
-VALID_MATTING_ENGINES = frozenset({"matanyone_e", "matanyone2"})
+VALID_MATTING_ENGINES = frozenset({"matanyone_e"})
 VALID_MATTE_PRESETS = frozenset(
     {
         "prores422hq_gray",
@@ -129,7 +129,12 @@ def validate_config_dict(raw: dict[str, Any]) -> AppConfig:
         )
 
     matting_engine = raw.get("matting_engine", defaults.matting_engine)
-    if not isinstance(matting_engine, str) or matting_engine not in VALID_MATTING_ENGINES:
+    if not isinstance(matting_engine, str):
+        raise ConfigValidationError(f"matting_engine must be a string, got {matting_engine!r}")
+    # Gracefully migrate legacy config.json files that saved "matanyone2"
+    if matting_engine == "matanyone2":
+        matting_engine = "matanyone_e"
+    if matting_engine not in VALID_MATTING_ENGINES:
         raise ConfigValidationError(
             f"matting_engine must be one of {sorted(VALID_MATTING_ENGINES)}, got {matting_engine!r}"
         )

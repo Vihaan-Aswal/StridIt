@@ -14,8 +14,8 @@
 - **Chunk-Local Re-Matting:** Brush/eraser edits mark only affected frames dirty so `Refine Matte` re-mattes only the touched chunk(s) (with 4-frame overlap seeding).
 
 ### 2. Higher Quality: `MatAnyone-E` Default, `Ultra / Native (2.07 MP)` Tier, & Full-Res 4K Export (`CR-09`)
-- **`MatAnyone-E` Default Matter:** Adopted `MatAnyone-E` as the default matting engine (with **`MatAnyone 2`** retained as a selectable fallback in `File -> Settings...`), delivering **`1.37–1.71×`** faster High Detail (`0.94 MP`) matting with **`1.0–1.35 GB` lower NVML VRAM** (`E-M44`).
-- **`Ultra / Native (2.07 MP)` Quality Tier:** Available with `MatAnyone-E` for crisp individual hair strands and 4K edges within the `<= 3.2 GB` NVML cap (automatically capped at `0.94 MP` if `MatAnyone 2` fallback is selected).
+- **`MatAnyone-E` Sole Matter:** Adopted `MatAnyone-E` as the sole matting engine (retiring `MatAnyone 2`), delivering **`1.37–1.71×`** faster High Detail (`0.94 MP`) matting with **`1.0–1.35 GB` lower NVML VRAM** (`E-M44`).
+- **`Ultra / Native (2.07 MP)` Quality Tier:** Always available alongside `Standard (0.42 MP)` and `High Detail (0.94 MP)` for crisp individual hair strands and 4K edges within the `<= 3.2 GB` NVML cap.
 - **Native Crop-Resolution Soft-Alpha Preservation:** `MaskStore` now stores native crop-resolution soft alpha + `CropBox` (`CODEC_CROP_ALPHA_PNG = 3`) alongside 720p viewer alpha, eliminating the `4K -> 720p -> 4K` downscale-then-upscale blur during Final export.
 - **Seed-Mask Hygiene & Motion-Adaptive Crop Tightening:** Automatic largest-CC + interior hole fill before matting (skipping locked brush-edited frames) removes EdgeTAM pinholes/specks, while tighter waste splitting (`1.65`) improves effective pixel density on fast-motion clips.
 
@@ -25,5 +25,5 @@
 - **Model Manager & Export Polish:** Added `"Open Models Folder"` in `ModelManagerDialog` (showing `edgetam`, `matanyone_e`, and `matanyone2`) and `"Reveal in Explorer"` in the status bar after export completes.
 
 ### 4. Smaller Portable Bundle & Architecture Cleanup (`v0.2-A` + `v0.2-C`)
-- **Trimmed Portable Bundle:** Switched bundled FFmpeg to `gyan.dev` `9.1-essentials` and excluded unused `scipy`, `hf_xet`, `opencv_videoio_ffmpeg`, and unused `PySide6` modules without touching `torch\lib\*.dll`, trimming `dist\VMT` by **`~396 MB`** (`4.75 GB` -> **`4.36 GB`**) and `VMT-0.2.0-win64-portable.zip` to **`2.74 GB`** (`SHA-256 = B291E2ADBBEEF4258797B3493B6315D6BE4CA96F8FB982C2FF4C37C06F52C92D`).
+- **Trimmed Portable Bundle:** Switched bundled FFmpeg to `gyan.dev` `9.1-essentials`, retired `MatAnyone 2`, and excluded unused `scipy`, `hf_xet`, `opencv_videoio_ffmpeg`, and unused `PySide6` modules without touching `torch\lib\*.dll`, trimming `dist\VMT` by **`~396 MB`** (`4.75 GB` -> **`4.36 GB`**) and `VMT-0.2.0-win64-portable.zip` to **`2.74 GB`** (`SHA-256 = CCB019E253E08D53C481DF20385362659B74D76FE0CF623B667D64EF18112335`).
 - **Maintainability:** Split `MainWindow` into focused controllers (`Track`, `Matte`, `Export`, `Edit`, `Project`, `shell_builder`, `UiJobStateMachine`), added typed IPC schemas (`src/vmt/core/ipc_schemas.py`), and enabled fast `pytest-xdist` CPU unit runs (`~12 s`).

@@ -44,14 +44,7 @@ COMPONENTS: tuple[ThirdPartyComponent, ...] = (
         package_name=None,
         license_name="S-Lab License 1.0 (Non-commercial use only)",
         license_file="MatAnyone2_S-Lab-1.0.txt",
-        notes="Default matting engine (CR-09); MMLab@NTU non-commercial S-Lab License 1.0.",
-    ),
-    ThirdPartyComponent(
-        name="MatAnyone 2",
-        package_name=None,
-        license_name="S-Lab License 1.0 (Non-commercial use only)",
-        license_file="MatAnyone2_S-Lab-1.0.txt",
-        notes="Non-commercial use only; copyright notice retained.",
+        notes="Sole matting engine (CR-09); MMLab@NTU non-commercial S-Lab License 1.0.",
     ),
     ThirdPartyComponent(
         name="PySide6 (Qt for Python)",

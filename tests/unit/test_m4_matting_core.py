@@ -27,7 +27,7 @@ from vmt.pipeline.matting import (
     prepare_seed_alpha_crop,
     scale_and_pad_box,
 )
-from vmt.workers.matting import MatAnyone2Matter, MattingWorker
+from vmt.workers.matting import MatAnyoneEMatter, MattingWorker
 from vmt.workers.vram_guard import VramGuard
 
 
@@ -195,27 +195,27 @@ def test_mask_store_soft_alpha_roundtrip_coexistence_and_integrity(tmp_path: Pat
     assert reopened.has_alpha(0) is False
 
 
-def test_verify_matanyone2_missing_or_corrupt_raises(tmp_path: Path) -> None:
-    missing = tmp_path / "nope.safetensors"
+def test_verify_matanyone_e_missing_or_corrupt_raises(tmp_path: Path) -> None:
+    missing = tmp_path / "nope.pth"
     with pytest.raises(ModelMissingError):
-        verify_model_weights("matanyone2", override_path=missing)
+        verify_model_weights("matanyone_e", override_path=missing)
 
-    corrupt = tmp_path / "model.safetensors"
+    corrupt = tmp_path / "matanyone_e.pth"
     corrupt.write_bytes(b"corrupt-weights")
     with pytest.raises(ModelMissingError):
-        verify_model_weights("matanyone2", override_path=corrupt)
+        verify_model_weights("matanyone_e", override_path=corrupt)
 
 
-def test_matanyone2_matter_rejects_whole_frame_exceeding_d06(tmp_path: Path) -> None:
+def test_matanyone_e_matter_rejects_whole_frame_exceeding_d06(tmp_path: Path) -> None:
     in_dir = tmp_path / "in"
     out_dir = tmp_path / "out"
     in_dir.mkdir()
-    big = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    big = np.zeros((1600, 1600, 3), dtype=np.uint8)
     cv2.imwrite(str(in_dir / "00000.jpg"), big)
     mask_png = tmp_path / "m0.png"
-    cv2.imwrite(str(mask_png), np.zeros((1080, 1920), dtype=np.uint8))
+    cv2.imwrite(str(mask_png), np.zeros((1600, 1600), dtype=np.uint8))
 
-    matter = MatAnyone2Matter(guard=VramGuard())
+    matter = MatAnyoneEMatter(guard=VramGuard())
     matter._model = object()  # bypass GPU load to test D-06 guard directly
     with pytest.raises(BadInputError, match="D-06"):
         matter.run_chunk(str(in_dir), str(mask_png), str(out_dir), 1)

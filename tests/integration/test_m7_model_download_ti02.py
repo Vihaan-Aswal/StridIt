@@ -183,18 +183,18 @@ def test_ti02_cancel_preserves_partial_for_resume(tmp_path: Path) -> None:
 def test_manifest_and_dialog_offline_by_default() -> None:
     """models.json loads pinned SHA-256 & sizes; ModelManagerDialog exposes Download button."""
     specs = load_model_manifest()
-    assert "edgetam" in specs and "matanyone2" in specs
+    assert "edgetam" in specs and "matanyone_e" in specs
     assert specs["edgetam"].size_bytes == 56116523
-    assert specs["matanyone2"].size_bytes == 141199924
+    assert specs["matanyone_e"].size_bytes == 125662094
     assert specs["edgetam"].url.startswith("https://")
-    assert specs["matanyone2"].url.startswith("https://")
+    assert specs["matanyone_e"].url.startswith("https://")
 
     app = QApplication.instance() or QApplication([])
     assert isinstance(app, QApplication)
     dlg = ModelManagerDialog(config=AppConfig(), verify_on_open=False)
     try:
         assert "edgetam" in dlg.download_buttons
-        assert "matanyone2" in dlg.download_buttons
+        assert "matanyone_e" in dlg.download_buttons
         assert dlg.download_buttons["edgetam"].text() in {"Verified", "Download / Resume"}
         status = inspect_model_status("edgetam", verify_hash=False)
         assert status.name == "edgetam"

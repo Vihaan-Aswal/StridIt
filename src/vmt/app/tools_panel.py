@@ -258,18 +258,6 @@ class ToolsPanel(QFrame):
             idx = 0
         self.matte_quality_combo.setCurrentIndex(idx)
 
-    def set_matting_engine(self, engine: str) -> None:
-        """Cap Ultra (2.07 MP) when fallback MatAnyone 2 engine is selected (CR-09)."""
-        allow_ultra = engine == "matanyone_e"
-        if not allow_ultra and self.matte_quality_combo.currentIndex() == 2:
-            self.matte_quality_combo.setCurrentIndex(1)
-        model = self.matte_quality_combo.model()
-        item_fn = getattr(model, "item", None)
-        if callable(item_fn):
-            item = item_fn(2)
-            if item is not None:
-                item.setEnabled(allow_ultra)
-
     def set_tool_mode(self, mode: ToolMode) -> None:
         mapping = {
             "point": self.point_btn,

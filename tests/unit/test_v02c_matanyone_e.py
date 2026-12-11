@@ -14,7 +14,7 @@ from vmt.pipeline.matting import (
     ULTRA_MATTING_BUDGET_MP,
     compute_matting_size,
 )
-from vmt.workers.matting import MatAnyone2Matter, MatAnyoneEMatter
+from vmt.workers.matting import MatAnyoneEMatter
 from vmt.workers.vram_guard import (
     MATTING_E_042_ESTIMATE_BYTES,
     MATTING_E_094_ESTIMATE_BYTES,
@@ -32,8 +32,9 @@ def test_config_defaults_to_matanyone_e_and_allows_207_mp() -> None:
     assert validated.matting_engine == "matanyone_e"
     assert validated.matting_budget_mp == 2.07
 
+    # Legacy config.json values with "matanyone2" migrate cleanly to "matanyone_e"
     fb = validate_config_dict({"matting_engine": "matanyone2", "matting_budget_mp": 0.94})
-    assert fb.matting_engine == "matanyone2"
+    assert fb.matting_engine == "matanyone_e"
 
 
 def test_matte_load_cmd_engine_roundtrip() -> None:
@@ -61,7 +62,6 @@ def test_ultra_207_mp_sizing_and_vram_guard_estimates() -> None:
     assert me_hd.vram_estimate_bytes(0, 0) == MATTING_E_094_ESTIMATE_BYTES
     assert me_ultra.vram_estimate_bytes(0, 0) == MATTING_E_207_ESTIMATE_BYTES
     assert me_ultra._max_pixels_limit() == MAX_MATTING_PIXELS_ULTRA
-    assert MatAnyone2Matter(budget_mp=0.94, guard=guard)._max_pixels_limit() == MAX_MATTING_PIXELS
     assert DEFAULT_WASTE_SPLIT_THRESHOLD <= 1.65
 
 

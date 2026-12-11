@@ -20,16 +20,6 @@
       "sha256": "196FAA531F16065E1033E2A1B68996CBDA10E9543F891E870D77B0D3A7055C8F",
       "licence_id": "S-Lab-1.0 (Non-commercial use only)",
       "env_var": "VMT_MATANYONE_E_CKPT"
-    },
-    {
-      "name": "matanyone2",
-      "filename": "model.safetensors",
-      "subdir": "matanyone2",
-      "url": "https://huggingface.co/PeiqingYang/MatAnyone2/resolve/main/model.safetensors",
-      "size_bytes": 141199924,
-      "sha256": "70D3BF1D85D0AAF2020F9EF3577239F4F83B77C2BA47FCA1EEBAAF872F9AD40F",
-      "licence_id": "S-Lab-1.0 (Non-commercial use only)",
-      "env_var": "VMT_MATANYONE2_CKPT"
     }
   ]
 }

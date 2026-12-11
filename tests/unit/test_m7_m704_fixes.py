@@ -106,8 +106,8 @@ def test_model_manager_disables_button_for_verified_weights(
             detail="SHA-256 verified.",
         ),
         ModelStatus(
-            name="matanyone2",
-            filename="model.safetensors",
+            name="matanyone_e",
+            filename="matanyone_e.pth",
             expected_sha256="B" * 64,
             resolved_path=None,
             state="missing",
@@ -127,8 +127,8 @@ def test_model_manager_disables_button_for_verified_weights(
         assert (tmp_path / "models").is_dir()
         assert dlg.download_buttons["edgetam"].text() == "Verified"
         assert not dlg.download_buttons["edgetam"].isEnabled()
-        assert dlg.download_buttons["matanyone2"].text() == "Download / Resume"
-        assert dlg.download_buttons["matanyone2"].isEnabled()
+        assert dlg.download_buttons["matanyone_e"].text() == "Download / Resume"
+        assert dlg.download_buttons["matanyone_e"].isEnabled()
     finally:
         dlg.close()
 

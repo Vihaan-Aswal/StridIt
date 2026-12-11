@@ -32,15 +32,15 @@ def test_models_missing_and_corrupt_raise_model_missing_error(tmp_path: Path) ->
     assert "SHA-256 mismatch" in exc_corrupt.value.detail
 
 
-def test_models_real_edgetam_and_matanyone2_sha256_verify() -> None:
+def test_models_real_edgetam_and_matanyone_e_sha256_verify() -> None:
     if not DEV_EDGETAM_DEFAULT.is_file():
         pytest.skip("Real model weights on D:\\ not accessible")
     et_path = verify_model_weights("edgetam")
     assert et_path.is_file()
 
-    ma_path = resolve_model_path("matanyone2")
+    ma_path = resolve_model_path("matanyone_e")
     if ma_path is not None:
-        verified_ma = verify_model_weights("matanyone2")
+        verified_ma = verify_model_weights("matanyone_e")
         assert verified_ma.is_file()
 
 
