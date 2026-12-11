@@ -3,6 +3,7 @@
 Ordered backlog synthesized from owner walkthrough feedback, `docs/12_Evidence_and_Decisions.md` §7 (deferred items with revisit triggers), and polish discovered during M1–M7.
 
 > **Active `v0.2` Roadmap:** Items marked **`Scheduled (v0.2)`** below are detailed with measured baselines, architecture refactors, and exit gates in [V02_Upgrade_Plan.md](V02_Upgrade_Plan.md) on branch `v0.2`.
+> **Architecture & Rust-First Audit Playbook:** Run periodic read-only ecosystem/runtime/Rust audits using [ARCHITECTURE_AUDIT.md](ARCHITECTURE_AUDIT.md).
 
 | Priority | Item | Status | Source / Trigger | Notes |
 |---|---|---|---|---|
