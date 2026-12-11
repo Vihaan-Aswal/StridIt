@@ -146,6 +146,7 @@ def test_m3_ti05_ti06_gpu_pinning_and_nvml(vmt_data_dir: Path) -> None:
     assert "torch" not in sys.modules
 
 
+@pytest.mark.serial_watchdog
 def test_m3_tu01_ui_stall_watchdog_during_tracking(
     vmt_data_dir: Path,
     ui_stall_watchdog: UIStallWatchdog,

@@ -130,11 +130,11 @@ class MatAnyoneEMatter:
         self._guard.enforce_fp32()
         self._guard.pre_load_check(self.vram_estimate_bytes(0, 0))
 
-        import matanyone_e  # type: ignore[import-untyped]
+        import matanyone_e
         import torch
         from hydra import compose, initialize_config_dir
         from hydra.core.global_hydra import GlobalHydra
-        from matanyone_e.model.matanyone_e import MatAnyoneE  # type: ignore[import-untyped]
+        from matanyone_e.model.matanyone_e import MatAnyoneE
         from omegaconf import open_dict
 
         cfg_dir = str(Path(matanyone_e.__file__).resolve().parent / "config")
@@ -286,7 +286,7 @@ class MatAnyoneEMatter:
         return MAX_MATTING_PIXELS_ULTRA
 
     def _create_inference_core(self) -> Any:
-        from matanyone_e.inference.inference_core import InferenceCore  # type: ignore[import-untyped]
+        from matanyone_e.inference.inference_core import InferenceCore
 
         return InferenceCore(self._model, cfg=self._model.cfg)
 

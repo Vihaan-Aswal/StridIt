@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "v0.*"
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+
+      # Local dev runs Python 3.15.2; requires-python is >=3.11 (pyproject.toml).
+      # setup-python may only offer 3.15 as a prerelease, hence allow-prereleases.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.15"
+          allow-prereleases: true
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+          python -m pip install ruff mypy pytest pytest-xdist PySide6 numpy opencv-python-headless av psutil pynvml timm hydra-core
+
+      # CPU-only torch: needed by mypy --strict (src imports torch without
+      # ignore comments) and by the subprocess-based unit tests. No CUDA wheel.
+      - name: Install CPU torch
+        run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Format check
+        run: ruff format --check src tests
+
+      - name: Lint
+        run: ruff check src tests
+
+      - name: Type check
+        run: mypy --strict src tests
+
+      - name: Unit tests
+        run: pytest -n 2 -q tests/unit
