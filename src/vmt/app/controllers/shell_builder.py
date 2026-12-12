@@ -65,6 +65,10 @@ def build_menus(win: MainWindow) -> None:
     win.export_action.triggered.connect(win._on_export_dialog)
     file_menu.addAction(win.export_action)
 
+    win.render_queue_action = QAction("Render &Queue...", win)
+    win.render_queue_action.triggered.connect(win._show_render_queue)
+    file_menu.addAction(win.render_queue_action)
+
     file_menu.addSeparator()
     win.settings_action = QAction("&Settings...", win)
     win.settings_action.setShortcut(QKeySequence("Ctrl+,"))

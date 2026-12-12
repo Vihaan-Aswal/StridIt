@@ -32,10 +32,12 @@ INTERRUPTED_ERROR = "Interrupted by previous session shutdown"
 BatchJobStatus = Literal["pending", "running", "completed", "failed", "cancelled"]
 BatchJobMode = Literal["matte", "composite", "alpha_video"]
 BatchAlphaMode = Literal["straight", "premultiplied"]
+BatchMode = Literal["matte_and_export", "export_only"]
 
 _VALID_STATUSES = frozenset({"pending", "running", "completed", "failed", "cancelled"})
 _VALID_MODES = frozenset({"matte", "composite", "alpha_video"})
 _VALID_ALPHA_MODES = frozenset({"straight", "premultiplied"})
+_VALID_BATCH_MODES = frozenset({"matte_and_export", "export_only"})
 
 
 def _utcnow_iso() -> str:
@@ -53,6 +55,7 @@ class BatchJob:
     alpha_mode: BatchAlphaMode = "premultiplied"
     defringe_enabled: bool = False
     mode: BatchJobMode = "matte"
+    batch_mode: BatchMode = "matte_and_export"
     job_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     status: BatchJobStatus = "pending"
     progress: float = 0.0
@@ -80,6 +83,8 @@ class BatchJob:
             raise ValueError(f"BatchJob.alpha_mode is invalid: {self.alpha_mode!r}")
         if self.mode not in _VALID_MODES:
             raise ValueError(f"BatchJob.mode is invalid: {self.mode!r}")
+        if self.batch_mode not in _VALID_BATCH_MODES:
+            raise ValueError(f"BatchJob.batch_mode is invalid: {self.batch_mode!r}")
         if self.status not in _VALID_STATUSES:
             raise ValueError(f"BatchJob.status is invalid: {self.status!r}")
         # Choice: raise on out-of-range progress (data integrity) rather than
@@ -121,6 +126,7 @@ class BatchJob:
             alpha_mode=cast_alpha_mode(data.get("alpha_mode")),
             defringe_enabled=bool(data.get("defringe_enabled", False)),
             mode=cast_mode(data.get("mode")),
+            batch_mode=cast_batch_mode(data.get("batch_mode")),
             job_id=str(data.get("job_id") or uuid.uuid4().hex),
             status=cast_status(data.get("status")),
             progress=progress,
@@ -146,6 +152,10 @@ def cast_mode(value: Any) -> BatchJobMode:
 
 def cast_status(value: Any) -> BatchJobStatus:
     return value if value in _VALID_STATUSES else "pending"
+
+
+def cast_batch_mode(value: Any) -> BatchMode:
+    return value if value in _VALID_BATCH_MODES else "matte_and_export"
 
 
 class BatchQueueStore:

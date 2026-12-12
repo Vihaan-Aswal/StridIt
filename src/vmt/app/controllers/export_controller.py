@@ -54,6 +54,14 @@ class ExportController:
     def _on_export_dialog(self) -> None:
         if self._win.current_source_info is None:
             return
+        has_mattes = False
+        mask_store = self._win._mask_store
+        if mask_store is not None:
+            for fidx in mask_store.list_states():
+                m = mask_store.get_mask(fidx)
+                if m is not None and int(np.count_nonzero(m)) > 0:
+                    has_mattes = True
+                    break
         dlg = ExportDialog(
             self._win.current_source_info,
             in_frame=self._win.in_frame,
@@ -62,6 +70,9 @@ class ExportController:
             default_quality=self._win.config.quality_default,
             default_budget_mp=self._win.tools_panel.selected_matting_budget_mp(),
             parent=self._win,
+            project_path=self._win._project_path,
+            has_mattes=has_mattes,
+            add_to_queue_handler=self._win._add_to_batch_queue,
         )
         if dlg.exec() == ExportDialog.DialogCode.Accepted and dlg.request is not None:
             self._win.start_export(dlg.request)
