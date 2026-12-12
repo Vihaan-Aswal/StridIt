@@ -52,6 +52,7 @@ def _nvml_used_mb() -> float:
 
 
 @pytest.mark.gpu
+@pytest.mark.serial_watchdog
 def test_tu01_final_matting_no_ui_stalls(
     tmp_path: Path,
     ui_stall_watchdog: UIStallWatchdog,
