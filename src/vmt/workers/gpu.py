@@ -59,7 +59,6 @@ class GpuWorker(WorkerBase):
 
         # Register matting commands
         self.register("matte.load", self._handle_matte_load)
-        self.register("matte.run_chunk", self._matting._handle_run_chunk)
         self.register("matte.run_chunk_shm", self._handle_matte_run_chunk_shm)
         self.register("matte.cancel", self._matting._handle_cancel)
         self.register("matte.unload", self._handle_matte_unload)

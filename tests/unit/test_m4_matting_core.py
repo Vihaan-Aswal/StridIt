@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
 import pytest
 
 from vmt.core.errors import BadInputError, ModelMissingError
+from vmt.core.ipc_schemas import MatteRunChunkShmCmd
 from vmt.core.models import verify_model_weights
 from vmt.core.protocol import Message, make_command
+from vmt.core.shm import ShmChunkBuffer
 from vmt.pipeline.mask_store import MaskStore
 from vmt.pipeline.matting import (
     DEFAULT_MATTING_BUDGET_MP,
@@ -206,19 +208,11 @@ def test_verify_matanyone_e_missing_or_corrupt_raises(tmp_path: Path) -> None:
         verify_model_weights("matanyone_e", override_path=corrupt)
 
 
-def test_matanyone_e_matter_rejects_whole_frame_exceeding_d06(tmp_path: Path) -> None:
-    in_dir = tmp_path / "in"
-    out_dir = tmp_path / "out"
-    in_dir.mkdir()
-    big = np.zeros((1600, 1600, 3), dtype=np.uint8)
-    cv2.imwrite(str(in_dir / "00000.jpg"), big)
-    mask_png = tmp_path / "m0.png"
-    cv2.imwrite(str(mask_png), np.zeros((1600, 1600), dtype=np.uint8))
-
+def test_matanyone_e_matter_rejects_whole_frame_exceeding_d06() -> None:
     matter = MatAnyoneEMatter(guard=VramGuard())
     matter._model = object()  # bypass GPU load to test D-06 guard directly
     with pytest.raises(BadInputError, match="D-06"):
-        matter.run_chunk(str(in_dir), str(mask_png), str(out_dir), 1)
+        matter.run_chunk_shm("in", "seed", "out", 1600, 1600, 1)
 
 
 def test_matting_worker_protocol_lifecycle_with_dummy_matter(tmp_path: Path) -> None:
@@ -237,26 +231,28 @@ def test_matting_worker_protocol_lifecycle_with_dummy_matter(tmp_path: Path) -> 
         def load(self) -> None:
             self.loaded = True
 
-        def run_chunk(
+        def run_chunk_shm(
             self,
-            in_dir: str,
-            first_mask_png: str,
-            out_dir: str,
+            in_shm: str,
+            seed_shm: str,
+            out_shm: str,
+            w: int,
+            h: int,
             count: int,
             *,
             warmup: int = 2,
             cancel_event: threading.Event | None = None,
             on_frame: Any = None,
         ) -> None:
-            out_p = Path(out_dir)
-            out_p.mkdir(parents=True, exist_ok=True)
-            for idx in range(count):
-                if cancel_event is not None and cancel_event.is_set():
-                    break
-                time.sleep(0.02)
-                cv2.imwrite(str(out_p / f"{idx:05d}.png"), np.full((16, 16), 128, dtype=np.uint8))
-                if on_frame is not None:
-                    on_frame(idx + 1, count, 20.0)
+            with ShmChunkBuffer(out_shm, create=False) as out_buf:
+                out_view = np.ndarray((count, h, w), dtype=np.uint8, buffer=out_buf.buf)
+                for idx in range(count):
+                    if cancel_event is not None and cancel_event.is_set():
+                        break
+                    time.sleep(0.02)
+                    out_view[idx] = 128
+                    if on_frame is not None:
+                        on_frame(idx + 1, count, 20.0)
 
         def unload(self) -> None:
             self.loaded = False
@@ -272,28 +268,34 @@ def test_matting_worker_protocol_lifecycle_with_dummy_matter(tmp_path: Path) -> 
     res_load = worker._handle_load(make_command("matte.load", {}))
     assert "vram_bytes" in res_load
 
-    in_dir = tmp_path / "in"
-    out_dir = tmp_path / "out"
-    in_dir.mkdir()
-    mask_png = tmp_path / "m0.png"
-    mask_png.write_bytes(b"")
-
-    res_run = worker._handle_run_chunk(
-        make_command(
-            "matte.run_chunk",
-            {
-                "in_dir": str(in_dir),
-                "first_mask_png": str(mask_png),
-                "out_dir": str(out_dir),
-                "count": 3,
-            },
+    in_bytes = 3 * 16 * 16 * 3
+    seed_bytes = 16 * 16
+    out_bytes = 3 * 16 * 16
+    tag = uuid.uuid4().hex[:8]
+    with (
+        ShmChunkBuffer(f"m4dummy{tag}in", in_bytes, create=True) as in_buf,
+        ShmChunkBuffer(f"m4dummy{tag}seed", seed_bytes, create=True) as seed_buf,
+        ShmChunkBuffer(f"m4dummy{tag}out", out_bytes, create=True) as out_buf,
+    ):
+        res_run = worker._handle_run_chunk_shm(
+            make_command(
+                "matte.run_chunk_shm",
+                MatteRunChunkShmCmd(
+                    in_shm=in_buf.name,
+                    seed_shm=seed_buf.name,
+                    out_shm=out_buf.name,
+                    w=16,
+                    h=16,
+                    count=3,
+                ).to_dict(),
+            )
         )
-    )
-    assert res_run["started"] is True
-    assert worker._chunk_thread is not None
-    worker._chunk_thread.join(timeout=2.0)
+        assert res_run["started"] is True
+        assert worker._chunk_thread is not None
+        worker._chunk_thread.join(timeout=2.0)
 
-    assert len(list(out_dir.glob("*.png"))) == 3
+        out_view = np.ndarray((3, 16, 16), dtype=np.uint8, buffer=out_buf.buf)
+        assert int(np.count_nonzero(out_view)) == 3 * 16 * 16
     assert any(e.name == "progress" for e in events)
     done_evts = [e for e in events if e.name == "matte.done"]
     assert len(done_evts) == 1
@@ -301,23 +303,32 @@ def test_matting_worker_protocol_lifecycle_with_dummy_matter(tmp_path: Path) -> 
 
     # Test cooperative cancel
     events.clear()
-    out_cancel = tmp_path / "out_cancel"
-    worker._handle_run_chunk(
-        make_command(
-            "matte.run_chunk",
-            {
-                "in_dir": str(in_dir),
-                "first_mask_png": str(mask_png),
-                "out_dir": str(out_cancel),
-                "count": 20,
-            },
+    cancel_in_bytes = 20 * 16 * 16 * 3
+    cancel_out_bytes = 20 * 16 * 16
+    tag2 = uuid.uuid4().hex[:8]
+    with (
+        ShmChunkBuffer(f"m4dummy{tag2}in", cancel_in_bytes, create=True) as in_buf2,
+        ShmChunkBuffer(f"m4dummy{tag2}seed", seed_bytes, create=True) as seed_buf2,
+        ShmChunkBuffer(f"m4dummy{tag2}out", cancel_out_bytes, create=True) as out_buf2,
+    ):
+        worker._handle_run_chunk_shm(
+            make_command(
+                "matte.run_chunk_shm",
+                MatteRunChunkShmCmd(
+                    in_shm=in_buf2.name,
+                    seed_shm=seed_buf2.name,
+                    out_shm=out_buf2.name,
+                    w=16,
+                    h=16,
+                    count=20,
+                ).to_dict(),
+            )
         )
-    )
-    time.sleep(0.03)
-    res_cancel = worker._handle_cancel(make_command("matte.cancel", {}))
-    assert res_cancel["cancelled"] is True
-    done_cancel = [e for e in events if e.name == "matte.done"]
-    assert len(done_cancel) == 1
-    assert done_cancel[0].payload["cancelled"] is True
+        time.sleep(0.03)
+        res_cancel = worker._handle_cancel(make_command("matte.cancel", {}))
+        assert res_cancel["cancelled"] is True
+        done_cancel = [e for e in events if e.name == "matte.done"]
+        assert len(done_cancel) == 1
+        assert done_cancel[0].payload["cancelled"] is True
 
     assert worker._handle_unload(make_command("matte.unload", {})) == {}

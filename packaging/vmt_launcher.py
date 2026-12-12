@@ -99,12 +99,13 @@ def _run_smoke_gpu(
     prompt_x: float | None,
     prompt_y: float | None,
 ) -> int:
-    import cv2
     import numpy as np
     import pynvml  # type: ignore[import-untyped]
 
+    from vmt.core.identity import shm_block_name
+    from vmt.core.ipc_schemas import MatteRunChunkShmCmd, MediaCropChunkShmCmd
     from vmt.core.protocol import Message
-    from vmt.core.shm import FrameDescriptor, ShmSenderChannel, read_shm_frame
+    from vmt.core.shm import FrameDescriptor, ShmChunkBuffer, ShmSenderChannel, read_shm_frame
     from vmt.core.supervisor import WorkerSupervisor, build_worker_command
     from vmt.pipeline.fidelity import verify_fidelity
     from vmt.pipeline.matting import (
@@ -286,22 +287,6 @@ def _run_smoke_gpu(
                         full_alphas[fidx] = paste_alpha_to_full_frame(None, None, src_w, src_h)
                     continue
 
-                crop_in = work_dir / f"crop_in_{cidx}"
-                crop_out = work_dir / f"crop_out_{cidx}"
-                sup.send_command(
-                    "media",
-                    "media.crop_chunk",
-                    {
-                        "start": plan.start_frame,
-                        "count": plan.count,
-                        "box": plan.crop_box.to_list(),
-                        "out_w": plan.matte_w,
-                        "out_h": plan.matte_h,
-                        "dir": str(crop_in),
-                    },
-                ).result(timeout=60.0)
-
-                seed_png = work_dir / f"seed_{cidx}.png"
                 if plan.overlap_prev > 0 and plan.seed_frame in full_alphas:
                     seed = prepare_seed_alpha_crop(
                         full_alphas[plan.seed_frame], plan.crop_box, plan.matte_w, plan.matte_h
@@ -315,43 +300,84 @@ def _run_smoke_gpu(
                         src_w,
                         src_h,
                     )
-                cv2.imwrite(str(seed_png), seed)
 
-                matte_done.clear()
-                matte_err.clear()
-                sup.send_command(
-                    "matting",
-                    "matte.run_chunk",
-                    {
-                        "in_dir": str(crop_in),
-                        "first_mask_png": str(seed_png),
-                        "out_dir": str(crop_out),
-                        "count": plan.count,
-                        "warmup": 2,
-                    },
-                ).result(timeout=15.0)
-                if not matte_done.wait(timeout=180.0):
-                    raise RuntimeError("Matting chunk timed out")
-                if matte_err:
-                    raise RuntimeError(f"Matting error: {matte_err}")
+                in_bytes = plan.count * plan.matte_w * plan.matte_h * 3
+                seed_bytes = plan.matte_w * plan.matte_h
+                out_bytes = plan.count * plan.matte_w * plan.matte_h
+                with (
+                    ShmChunkBuffer(
+                        shm_block_name("m6fmat", f"mi{cidx}", plan.chunk_index),
+                        in_bytes,
+                        create=True,
+                    ) as in_buf,
+                    ShmChunkBuffer(
+                        shm_block_name("m6fmat", f"ms{cidx}", plan.chunk_index),
+                        seed_bytes,
+                        create=True,
+                    ) as seed_buf,
+                    ShmChunkBuffer(
+                        shm_block_name("m6fmat", f"mo{cidx}", plan.chunk_index),
+                        out_bytes,
+                        create=True,
+                    ) as out_buf,
+                ):
+                    np.ndarray((plan.matte_h, plan.matte_w), dtype=np.uint8, buffer=seed_buf.buf)[
+                        :
+                    ] = seed
+                    sup.send_command(
+                        "media",
+                        "media.crop_chunk_shm",
+                        MediaCropChunkShmCmd(
+                            start=plan.start_frame,
+                            count=plan.count,
+                            box=(
+                                plan.crop_box.x0,
+                                plan.crop_box.y0,
+                                plan.crop_box.x1,
+                                plan.crop_box.y1,
+                            ),
+                            out_w=plan.matte_w,
+                            out_h=plan.matte_h,
+                            shm_name=in_buf.name,
+                        ).to_dict(),
+                    ).result(timeout=180.0)
 
-                alpha_files = sorted(crop_out.glob("*.png"))
-                for local_i, af in enumerate(alpha_files):
-                    g_idx = plan.start_frame + local_i
-                    crop_a = cv2.imread(str(af), cv2.IMREAD_GRAYSCALE)
-                    if crop_a is None:
-                        raise RuntimeError(f"Failed to read alpha {af}")
-                    pasted = paste_alpha_to_full_frame(
-                        np.ascontiguousarray(crop_a, dtype=np.uint8),
-                        plan.crop_box,
-                        src_w,
-                        src_h,
+                    matte_done.clear()
+                    matte_err.clear()
+                    sup.send_command(
+                        "matting",
+                        "matte.run_chunk_shm",
+                        MatteRunChunkShmCmd(
+                            in_shm=in_buf.name,
+                            seed_shm=seed_buf.name,
+                            out_shm=out_buf.name,
+                            w=plan.matte_w,
+                            h=plan.matte_h,
+                            count=plan.count,
+                            warmup=2,
+                        ).to_dict(),
+                    ).result(timeout=15.0)
+                    if not matte_done.wait(timeout=180.0):
+                        raise RuntimeError("Matting chunk timed out")
+                    if matte_err:
+                        raise RuntimeError(f"Matting error: {matte_err}")
+
+                    out_view = np.ndarray(
+                        (plan.count, plan.matte_h, plan.matte_w), dtype=np.uint8, buffer=out_buf.buf
                     )
-                    if local_i < plan.overlap_prev and g_idx in full_alphas:
-                        pasted = blend_overlap_alpha(
-                            full_alphas[g_idx], pasted, local_i, plan.overlap_prev
+                    for local_i in range(plan.count):
+                        g_idx = plan.start_frame + local_i
+                        pasted = paste_alpha_to_full_frame(
+                            np.ascontiguousarray(out_view[local_i], dtype=np.uint8),
+                            plan.crop_box,
+                            src_w,
+                            src_h,
                         )
-                    full_alphas[g_idx] = pasted
+                        if local_i < plan.overlap_prev and g_idx in full_alphas:
+                            pasted = blend_overlap_alpha(
+                                full_alphas[g_idx], pasted, local_i, plan.overlap_prev
+                            )
+                        full_alphas[g_idx] = pasted
 
             matte_s = time.perf_counter() - t_matte
             sup.stop_worker("matting")
@@ -404,9 +430,7 @@ def _run_smoke_gpu(
             export_path,
             expected_frame_count=total_frames,
         )
-        semi_counts = [
-            int(np.count_nonzero((a > 0) & (a < 255))) for a in full_alphas.values()
-        ]
+        semi_counts = [int(np.count_nonzero((a > 0) & (a < 255))) for a in full_alphas.values()]
         total_s = time.perf_counter() - t_total
         report = {
             "ok": (

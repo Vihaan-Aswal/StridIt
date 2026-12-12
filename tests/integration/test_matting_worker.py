@@ -12,14 +12,15 @@ import time
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
 import pytest
 
 from vmt.core.errors import GpuOomError, ModelMissingError
+from vmt.core.identity import shm_block_name
+from vmt.core.ipc_schemas import MatteRunChunkShmCmd, MediaCropChunkShmCmd
 from vmt.core.models import DEV_EDGETAM_DEFAULT, verify_model_weights
 from vmt.core.protocol import Message
-from vmt.core.shm import FrameDescriptor, ShmSenderChannel, read_shm_frame
+from vmt.core.shm import FrameDescriptor, ShmChunkBuffer, ShmSenderChannel, read_shm_frame
 from vmt.core.supervisor import GpuWorkerConflictError, WorkerSupervisor
 from vmt.pipeline.fidelity import verify_fidelity
 from vmt.pipeline.mask_store import MaskStore
@@ -176,11 +177,6 @@ def test_sequential_pipeline_c1_hair_vram_seams_cancel_and_oom(
         load_res = sup.send_command("matting", "matte.load", {}).result(timeout=120.0).payload
         assert load_res["vram_bytes"] > 0
 
-        matte_in = session_dir / "matte_0" / "in"
-        matte_out = session_dir / "matte_0" / "out"
-        first_mask_png = session_dir / "matte_0" / "first_mask.png"
-        matte_in.parent.mkdir(parents=True, exist_ok=True)
-
         seed_crop = prepare_first_mask_crop(
             tracked_masks[plan.seed_frame],
             plan.crop_box,
@@ -189,60 +185,80 @@ def test_sequential_pipeline_c1_hair_vram_seams_cancel_and_oom(
             full_w,
             full_h,
         )
-        assert cv2.imwrite(str(first_mask_png), seed_crop)
 
-        sup.send_command(
-            "media",
-            "media.crop_chunk",
-            {
-                "start": plan.start_frame,
-                "count": plan.count,
-                "box": plan.crop_box.to_list(),
-                "out_w": plan.matte_w,
-                "out_h": plan.matte_h,
-                "dir": str(matte_in),
-            },
-        ).result(timeout=60.0)
+        in_bytes = plan.count * plan.matte_w * plan.matte_h * 3
+        seed_bytes = plan.matte_w * plan.matte_h
+        out_bytes = plan.count * plan.matte_w * plan.matte_h
+        with (
+            ShmChunkBuffer(
+                shm_block_name("m4c1", "mi0", plan.chunk_index), in_bytes, create=True
+            ) as in_buf,
+            ShmChunkBuffer(
+                shm_block_name("m4c1", "ms0", plan.chunk_index), seed_bytes, create=True
+            ) as seed_buf,
+            ShmChunkBuffer(
+                shm_block_name("m4c1", "mo0", plan.chunk_index), out_bytes, create=True
+            ) as out_buf,
+        ):
+            np.ndarray((plan.matte_h, plan.matte_w), dtype=np.uint8, buffer=seed_buf.buf)[:] = (
+                seed_crop
+            )
+            sup.send_command(
+                "media",
+                "media.crop_chunk_shm",
+                MediaCropChunkShmCmd(
+                    start=plan.start_frame,
+                    count=plan.count,
+                    box=(plan.crop_box.x0, plan.crop_box.y0, plan.crop_box.x1, plan.crop_box.y1),
+                    out_w=plan.matte_w,
+                    out_h=plan.matte_h,
+                    shm_name=in_buf.name,
+                ).to_dict(),
+            ).result(timeout=60.0)
 
-        sup.send_command(
-            "matting",
-            "matte.run_chunk",
-            {
-                "in_dir": str(matte_in),
-                "first_mask_png": str(first_mask_png),
-                "out_dir": str(matte_out),
-                "count": plan.count,
-                "warmup": 2,
-            },
-        ).result(timeout=10.0)
-        assert matte_done.wait(timeout=90.0), "Matting timed out"
-        assert not matte_err, f"Matting error: {matte_err}"
-        assert matte_done_payload["cancelled"] is False
+            sup.send_command(
+                "matting",
+                "matte.run_chunk_shm",
+                MatteRunChunkShmCmd(
+                    in_shm=in_buf.name,
+                    seed_shm=seed_buf.name,
+                    out_shm=out_buf.name,
+                    w=plan.matte_w,
+                    h=plan.matte_h,
+                    count=plan.count,
+                    warmup=2,
+                ).to_dict(),
+            ).result(timeout=10.0)
+            assert matte_done.wait(timeout=90.0), "Matting timed out"
+            assert not matte_err, f"Matting error: {matte_err}"
+            assert matte_done_payload["cancelled"] is False
 
-        vram_cap_bytes = int(3.2 * (1024**3))
-        assert matte_done_payload["peak_vram_bytes"] <= vram_cap_bytes
-        assert matte_done_payload["nvml_used_bytes"] <= vram_cap_bytes
+            vram_cap_bytes = int(3.2 * (1024**3))
+            assert matte_done_payload["peak_vram_bytes"] <= vram_cap_bytes
+            assert matte_done_payload["nvml_used_bytes"] <= vram_cap_bytes
 
-        # Verify soft alpha, semi-transparent hair pixels, and zero interior seams
+            # Verify soft alpha, semi-transparent hair pixels, and zero interior seams
+            semi_counts: list[int] = []
+            full_mattes: list[np.ndarray[Any, np.dtype[np.uint8]]] = []
+            out_view = np.ndarray(
+                (plan.count, plan.matte_h, plan.matte_w), dtype=np.uint8, buffer=out_buf.buf
+            )
+            for idx in range(num_frames):
+                alpha_crop = np.ascontiguousarray(out_view[idx], dtype=np.uint8)
+                full_alpha = paste_alpha_to_full_frame(alpha_crop, plan.crop_box, full_w, full_h)
+                semi_counts.append(int(np.count_nonzero((full_alpha > 0) & (full_alpha < 255))))
+                # Interior crop borders must be 0 so no visible seam exists
+                if plan.crop_box.x0 > 0:
+                    assert int(np.max(full_alpha[:, plan.crop_box.x0])) == 0
+                if plan.crop_box.x1 < full_w:
+                    assert int(np.max(full_alpha[:, plan.crop_box.x1 - 1])) == 0
+                if plan.crop_box.y0 > 0:
+                    assert int(np.max(full_alpha[plan.crop_box.y0, :])) == 0
+                if plan.crop_box.y1 < full_h:
+                    assert int(np.max(full_alpha[plan.crop_box.y1 - 1, :])) == 0
+                full_mattes.append(full_alpha)
+
         store = MaskStore(session_dir, width=full_w, height=full_h, chunk_size=32)
-        semi_counts: list[int] = []
-        full_mattes: list[np.ndarray[Any, np.dtype[np.uint8]]] = []
-        for idx in range(num_frames):
-            alpha_crop_raw = cv2.imread(str(matte_out / f"{idx:05d}.png"), cv2.IMREAD_GRAYSCALE)
-            assert alpha_crop_raw is not None
-            alpha_crop = np.ascontiguousarray(alpha_crop_raw, dtype=np.uint8)
-            full_alpha = paste_alpha_to_full_frame(alpha_crop, plan.crop_box, full_w, full_h)
-            semi_counts.append(int(np.count_nonzero((full_alpha > 0) & (full_alpha < 255))))
-            # Interior crop borders must be 0 so no visible seam exists
-            if plan.crop_box.x0 > 0:
-                assert int(np.max(full_alpha[:, plan.crop_box.x0])) == 0
-            if plan.crop_box.x1 < full_w:
-                assert int(np.max(full_alpha[:, plan.crop_box.x1 - 1])) == 0
-            if plan.crop_box.y0 > 0:
-                assert int(np.max(full_alpha[plan.crop_box.y0, :])) == 0
-            if plan.crop_box.y1 < full_h:
-                assert int(np.max(full_alpha[plan.crop_box.y1 - 1, :])) == 0
-            full_mattes.append(full_alpha)
         store.put_alpha(0, full_mattes[0])
         loaded_0 = store.get_alpha(0)
         assert loaded_0 is not None and np.array_equal(loaded_0, full_mattes[0])
@@ -253,27 +269,54 @@ def test_sequential_pipeline_c1_hair_vram_seams_cancel_and_oom(
             sup.send_command("matting", "matte.test_oom", {"mb": 4096}).result(timeout=15.0)
         assert sup.is_running("matting")
 
-        # 4. Cooperative matte.cancel <= 2.0 s
+        # 4. Cooperative matte.cancel <= 2.0 s (SHM chunk)
         matte_done.clear()
-        matte_out_cancel = session_dir / "matte_cancel"
-        sup.send_command(
-            "matting",
-            "matte.run_chunk",
-            {
-                "in_dir": str(matte_in),
-                "first_mask_png": str(first_mask_png),
-                "out_dir": str(matte_out_cancel),
-                "count": plan.count,
-                "warmup": 2,
-            },
-        ).result(timeout=10.0)
-        time.sleep(0.35)
-        t_c0 = time.perf_counter()
-        sup.send_command("matting", "matte.cancel", {}).result(timeout=5.0)
-        cancel_s = time.perf_counter() - t_c0
-        assert cancel_s <= 2.0, f"Cancel took {cancel_s:.2f}s"
-        assert matte_done.wait(timeout=5.0)
-        assert bool(matte_done_payload.get("cancelled")) is True
+        with (
+            ShmChunkBuffer(
+                shm_block_name("m4c1", "mi1", plan.chunk_index), in_bytes, create=True
+            ) as in_buf,
+            ShmChunkBuffer(
+                shm_block_name("m4c1", "ms1", plan.chunk_index), seed_bytes, create=True
+            ) as seed_buf,
+            ShmChunkBuffer(
+                shm_block_name("m4c1", "mo1", plan.chunk_index), out_bytes, create=True
+            ) as out_buf,
+        ):
+            np.ndarray((plan.matte_h, plan.matte_w), dtype=np.uint8, buffer=seed_buf.buf)[:] = (
+                seed_crop
+            )
+            sup.send_command(
+                "media",
+                "media.crop_chunk_shm",
+                MediaCropChunkShmCmd(
+                    start=plan.start_frame,
+                    count=plan.count,
+                    box=(plan.crop_box.x0, plan.crop_box.y0, plan.crop_box.x1, plan.crop_box.y1),
+                    out_w=plan.matte_w,
+                    out_h=plan.matte_h,
+                    shm_name=in_buf.name,
+                ).to_dict(),
+            ).result(timeout=60.0)
+            sup.send_command(
+                "matting",
+                "matte.run_chunk_shm",
+                MatteRunChunkShmCmd(
+                    in_shm=in_buf.name,
+                    seed_shm=seed_buf.name,
+                    out_shm=out_buf.name,
+                    w=plan.matte_w,
+                    h=plan.matte_h,
+                    count=plan.count,
+                    warmup=2,
+                ).to_dict(),
+            ).result(timeout=10.0)
+            time.sleep(0.35)
+            t_c0 = time.perf_counter()
+            sup.send_command("matting", "matte.cancel", {}).result(timeout=5.0)
+            cancel_s = time.perf_counter() - t_c0
+            assert cancel_s <= 2.0, f"Cancel took {cancel_s:.2f}s"
+            assert matte_done.wait(timeout=5.0)
+            assert bool(matte_done_payload.get("cancelled")) is True
 
         sup.stop_worker("matting")
 

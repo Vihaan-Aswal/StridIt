@@ -18,7 +18,6 @@ from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
 import pytest
 from PySide6.QtCore import QEventLoop
@@ -167,50 +166,6 @@ class _FakeMatteSupervisor:
 
             threading.Thread(target=_bg_shm, daemon=True).start()
             fut.set_result(make_result(name, "1", {"started": True, "count": cnt}))
-        elif name == "media.crop_chunk":
-            out_dir = Path(str(p["dir"]))
-            out_dir.mkdir(parents=True, exist_ok=True)
-            for i in range(int(p["count"])):
-                cv2.imwrite(
-                    str(out_dir / f"{i:05d}.jpg"),
-                    np.full((int(p["out_h"]), int(p["out_w"]), 3), 120, dtype=np.uint8),
-                )
-            fut.set_result(make_result(name, "1", {"dir": str(out_dir), "count": p["count"]}))
-        elif name == "matte.run_chunk":
-            self._cancel_matte.clear()
-            out_dir = Path(str(p["out_dir"]))
-            out_dir.mkdir(parents=True, exist_ok=True)
-            cnt = int(p["count"])
-
-            def _bg() -> None:
-                for i in range(cnt):
-                    if self._cancel_matte.is_set():
-                        break
-                    if self.slow_matte:
-                        time.sleep(0.08)
-                    # Write soft alpha gradient (contains 0 < alpha < 255)
-                    grad = np.tile(np.linspace(0, 255, 32, dtype=np.uint8), (24, 1))
-                    cv2.imwrite(str(out_dir / f"{i:05d}.png"), grad)
-                    if self.on_event is not None:
-                        self.on_event(
-                            "matting",
-                            make_event("progress", {"done": i + 1, "total": cnt, "eta_s": 0.1}),
-                        )
-                if self.on_event is not None:
-                    self.on_event(
-                        "matting",
-                        make_event(
-                            "matte.done",
-                            {
-                                "out_dir": str(out_dir),
-                                "count": cnt,
-                                "cancelled": self._cancel_matte.is_set(),
-                            },
-                        ),
-                    )
-
-            threading.Thread(target=_bg, daemon=True).start()
-            fut.set_result(make_result(name, "1", {"started": True}))
         elif name == "matte.cancel":
             self._cancel_matte.set()
             fut.set_result(make_result(name, "1", {"cancelled": True}))

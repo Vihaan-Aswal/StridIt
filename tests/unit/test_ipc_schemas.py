@@ -9,8 +9,8 @@ from vmt.core.ipc_schemas import (
     ExportStartCmd,
     MatteDoneEvent,
     MatteLoadCmd,
-    MatteRunChunkCmd,
-    MediaCropChunkCmd,
+    MatteRunChunkShmCmd,
+    MediaCropChunkShmCmd,
     MediaFullFrameCmd,
     MediaOpenCmd,
     MediaProxySegmentCmd,
@@ -32,10 +32,16 @@ def test_media_schemas_round_trip() -> None:
     seg_cmd = MediaProxySegmentCmd(start=0, count=24, dir="D:/seg", max_h=720)
     assert MediaProxySegmentCmd.from_dict(seg_cmd.to_dict()) == seg_cmd
 
-    crop_cmd = MediaCropChunkCmd(
-        start=4, count=8, box=(10, 20, 210, 320), out_w=200, out_h=300, dir="D:/in", file_offset=4
+    crop_cmd = MediaCropChunkShmCmd(
+        start=4,
+        count=8,
+        box=(10, 20, 210, 320),
+        out_w=200,
+        out_h=300,
+        shm_name="vmt_chunk_in",
+        frame_offset=4,
     )
-    assert MediaCropChunkCmd.from_dict(crop_cmd.to_dict()) == crop_cmd
+    assert MediaCropChunkShmCmd.from_dict(crop_cmd.to_dict()) == crop_cmd
 
 
 def test_tracker_matting_export_and_progress_round_trip() -> None:
@@ -54,10 +60,10 @@ def test_tracker_matting_export_and_progress_round_trip() -> None:
     m_load = MatteLoadCmd(vram_cap_gb=3.2, budget_mp=0.94)
     assert MatteLoadCmd.from_dict(m_load.to_dict()) == m_load
 
-    m_chunk = MatteRunChunkCmd(
-        in_dir="D:/in", first_mask_png="D:/m.png", out_dir="D:/out", count=24, warmup=2
+    m_chunk = MatteRunChunkShmCmd(
+        in_shm="vmt_in", seed_shm="vmt_seed", out_shm="vmt_out", w=640, h=480, count=24, warmup=2
     )
-    assert MatteRunChunkCmd.from_dict(m_chunk.to_dict()) == m_chunk
+    assert MatteRunChunkShmCmd.from_dict(m_chunk.to_dict()) == m_chunk
 
     m_done = MatteDoneEvent(count=24, cancelled=True, med_ms=120.5, nvml_used_bytes=1024)
     assert MatteDoneEvent.from_dict(m_done.to_dict()) == m_done
@@ -84,12 +90,26 @@ def test_ipc_schema_validation_rejects_bad_inputs() -> None:
     with pytest.raises(BadInputError):
         MediaFullFrameCmd.from_dict({"index": -1})
     with pytest.raises(BadInputError):
-        MediaCropChunkCmd.from_dict(
-            {"start": 0, "count": 4, "box": [0, 0, 10], "out_w": 10, "out_h": 10, "dir": "D:/in"}
+        MediaCropChunkShmCmd.from_dict(
+            {
+                "start": 0,
+                "count": 4,
+                "box": [0, 0, 10],
+                "out_w": 10,
+                "out_h": 10,
+                "shm_name": "vmt_chunk_in",
+            }
         )
     with pytest.raises(BadInputError):
         TrackPropagateCmd.from_dict({"from": 0, "to": 10, "direction": "sideways"})
     with pytest.raises(BadInputError):
-        MatteRunChunkCmd.from_dict(
-            {"in_dir": "D:/in", "first_mask_png": "D:/m.png", "out_dir": "D:/out", "count": 0}
+        MatteRunChunkShmCmd.from_dict(
+            {
+                "in_shm": "vmt_in",
+                "seed_shm": "vmt_seed",
+                "out_shm": "vmt_out",
+                "w": 640,
+                "h": 480,
+                "count": 0,
+            }
         )

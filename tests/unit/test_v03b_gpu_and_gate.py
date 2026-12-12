@@ -12,7 +12,11 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from vmt.core.errors import BadInputError
 from vmt.core.protocol import Message, make_command, read_message, write_message
+from vmt.core.shm import MAX_SHM_CHUNK_BYTES, plan_shm_frame_count
 from vmt.core.supervisor import GPU_ROLES
 from vmt.pipeline.memory_gate import MemoryGateState, should_admit_to_memory
 
@@ -316,3 +320,22 @@ def test_gpu_worker_run_reads_matte_cancel_while_chunk_blocked() -> None:
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=10.0)
+
+
+def test_plan_shm_frame_count_caps_huge_crop_and_preserves_ultra_fit() -> None:
+    # Huge crop: 4000x3000 -> per-frame in+out = 48,000,000 B, seed = 12,000,000 B.
+    capped = plan_shm_frame_count(4000, 3000, 48)
+    assert 1 <= capped < 48
+    assert capped == (MAX_SHM_CHUNK_BYTES - 4000 * 3000) // (4000 * 3000 * 4)
+    seed_bytes = 4000 * 3000
+    assert seed_bytes + capped * (4000 * 3000 * 3 + 4000 * 3000) <= MAX_SHM_CHUNK_BYTES
+    # Ultra tier (~2.07 MP): desired 48 fits unadapted under the 512 MiB cap.
+    assert plan_shm_frame_count(1440, 1438, 48) == 48
+    # Single-frame desire is always honoured.
+    assert plan_shm_frame_count(4000, 3000, 1) == 1
+    with pytest.raises(BadInputError):
+        plan_shm_frame_count(0, 100, 48)
+    with pytest.raises(BadInputError):
+        plan_shm_frame_count(100, 0, 48)
+    with pytest.raises(BadInputError):
+        plan_shm_frame_count(100, 100, 0)

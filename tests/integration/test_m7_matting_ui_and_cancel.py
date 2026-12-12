@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import threading
@@ -11,7 +12,6 @@ from typing import Any
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-import cv2
 import numpy as np
 import pynvml  # type: ignore[import-untyped]
 import pytest
@@ -22,7 +22,10 @@ from tests.conftest import UIStallWatchdog
 from vmt.app.main_window import MainWindow
 from vmt.core.config import AppConfig
 from vmt.core.hardware import probe_hardware
+from vmt.core.identity import shm_block_name
+from vmt.core.ipc_schemas import MatteRunChunkShmCmd, MediaCropChunkShmCmd
 from vmt.core.protocol import Message
+from vmt.core.shm import ShmChunkBuffer
 from vmt.core.supervisor import WorkerSupervisor
 from vmt.pipeline.matting import plan_matting_chunks, prepare_first_mask_crop
 
@@ -130,9 +133,7 @@ def test_tu02_matting_cancel_10x(tmp_path: Path) -> None:
     cancel_times: list[float] = []
     work_dir = tmp_path / "tu02_work"
     work_dir.mkdir(parents=True, exist_ok=True)
-    in_dir = work_dir / "in"
-    out_dir = work_dir / "out"
-    first_mask_png = work_dir / "first_mask.png"
+    tu02_in_buf = tu02_seed_buf = tu02_out_buf = None
 
     try:
         with WorkerSupervisor(on_event=_on_event) as sup:
@@ -154,43 +155,55 @@ def test_tu02_matting_cancel_10x(tmp_path: Path) -> None:
                 0, 47, lambda _i: seed, pw, ph, full_w, full_h, budget_mp=0.42
             )[0]
             assert plan.crop_box is not None
-            cv2.imwrite(
-                str(first_mask_png),
-                prepare_first_mask_crop(
-                    seed, plan.crop_box, plan.matte_w, plan.matte_h, full_w, full_h
-                ),
+            seed_crop = prepare_first_mask_crop(
+                seed, plan.crop_box, plan.matte_w, plan.matte_h, full_w, full_h
             )
+            tu02_in_bytes = plan.count * plan.matte_w * plan.matte_h * 3
+            tu02_seed_bytes = plan.matte_w * plan.matte_h
+            tu02_out_bytes = plan.count * plan.matte_w * plan.matte_h
+            tu02_in_buf = ShmChunkBuffer(
+                shm_block_name("tu02sess", "mi0", plan.chunk_index), tu02_in_bytes, create=True
+            )
+            tu02_seed_buf = ShmChunkBuffer(
+                shm_block_name("tu02sess", "ms0", plan.chunk_index), tu02_seed_bytes, create=True
+            )
+            tu02_out_buf = ShmChunkBuffer(
+                shm_block_name("tu02sess", "mo0", plan.chunk_index), tu02_out_bytes, create=True
+            )
+            np.ndarray((plan.matte_h, plan.matte_w), dtype=np.uint8, buffer=tu02_seed_buf.buf)[
+                :
+            ] = seed_crop
             sup.send_command(
                 "media",
-                "media.crop_chunk",
-                {
-                    "start": 0,
-                    "count": 48,
-                    "box": plan.crop_box.to_list(),
-                    "out_w": plan.matte_w,
-                    "out_h": plan.matte_h,
-                    "dir": str(in_dir),
-                },
-            ).result(timeout=120.0)
+                "media.crop_chunk_shm",
+                MediaCropChunkShmCmd(
+                    start=0,
+                    count=plan.count,
+                    box=(plan.crop_box.x0, plan.crop_box.y0, plan.crop_box.x1, plan.crop_box.y1),
+                    out_w=plan.matte_w,
+                    out_h=plan.matte_h,
+                    shm_name=tu02_in_buf.name,
+                ).to_dict(),
+            ).result(timeout=180.0)
 
             sup.start_worker("matting", handshake_timeout=20.0)
             sup.send_command("matting", "matte.load", {"budget_mp": 0.42}).result(timeout=120.0)
 
             for i in range(10):
-                if out_dir.exists():
-                    shutil.rmtree(out_dir, ignore_errors=True)
                 progress_seen.clear()
                 matte_done.clear()
                 sup.send_command(
                     "matting",
-                    "matte.run_chunk",
-                    {
-                        "in_dir": str(in_dir),
-                        "first_mask_png": str(first_mask_png),
-                        "out_dir": str(out_dir),
-                        "count": 48,
-                        "warmup": 2,
-                    },
+                    "matte.run_chunk_shm",
+                    MatteRunChunkShmCmd(
+                        in_shm=tu02_in_buf.name,
+                        seed_shm=tu02_seed_buf.name,
+                        out_shm=tu02_out_buf.name,
+                        w=plan.matte_w,
+                        h=plan.matte_h,
+                        count=plan.count,
+                        warmup=2,
+                    ).to_dict(),
                 ).result(timeout=15.0)
                 progress_seen.wait(timeout=5.0)
                 t0 = time.perf_counter()
@@ -204,6 +217,10 @@ def test_tu02_matting_cancel_10x(tmp_path: Path) -> None:
             sup.stop_worker("matting")
             sup.stop_worker("media")
     finally:
+        for _buf in (tu02_in_buf, tu02_seed_buf, tu02_out_buf):
+            if _buf is not None:
+                with contextlib.suppress(Exception):
+                    _buf.close()
         shutil.rmtree(work_dir, ignore_errors=True)
 
     time.sleep(0.5)

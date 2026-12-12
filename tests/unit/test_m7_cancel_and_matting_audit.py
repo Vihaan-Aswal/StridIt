@@ -9,7 +9,6 @@ from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
 import pytest
 from PySide6.QtWidgets import QApplication
@@ -134,26 +133,6 @@ class _FakeSupervisor:
             threading.Thread(target=_do_load, daemon=True).start()
             return fut
 
-        if role == "media" and name == "media.crop_chunk":
-            self.crop_calls.append(data)
-
-            def _do_crop() -> None:
-                if self.crop_delay_s > 0.0:
-                    time.sleep(self.crop_delay_s)
-                out_dir = Path(str(data["dir"]))
-                out_dir.mkdir(parents=True, exist_ok=True)
-                count = int(data["count"])
-                file_offset = int(data.get("file_offset", 0))
-                out_w = int(data["out_w"])
-                out_h = int(data["out_h"])
-                img = np.full((out_h, out_w, 3), 128, dtype=np.uint8)
-                for i in range(count):
-                    cv2.imwrite(str(out_dir / f"{file_offset + i:05d}.jpg"), img)
-                fut.set_result(make_result(name, "1", {"dir": str(out_dir), "count": count}))
-
-            threading.Thread(target=_do_crop, daemon=True).start()
-            return fut
-
         if role == "media" and name == "media.crop_chunk_shm":
             count = int(data["count"])
 
@@ -186,31 +165,6 @@ class _FakeSupervisor:
                     )
 
             threading.Thread(target=_do_chunk_shm, daemon=True).start()
-            return fut
-
-        if role in ("matting", "gpu") and name == "matte.run_chunk":
-            self._chunk_cancel.clear()
-            out_dir = Path(str(data["out_dir"]))
-            out_dir.mkdir(parents=True, exist_ok=True)
-            count = int(data["count"])
-            fut.set_result(make_result(name, "1", {"started": True, "count": count}))
-
-            def _do_chunk() -> None:
-                alpha = np.full((32, 32), 200, dtype=np.uint8)
-                for i in range(count):
-                    if self._chunk_cancel.wait(timeout=self.chunk_delay_s):
-                        break
-                    cv2.imwrite(str(out_dir / f"{i:05d}.png"), alpha)
-                if self._on_event is not None:
-                    self._on_event(
-                        "matting",
-                        make_event(
-                            "matte.done",
-                            {"count": count, "cancelled": self._chunk_cancel.is_set()},
-                        ),
-                    )
-
-            threading.Thread(target=_do_chunk, daemon=True).start()
             return fut
 
         if role in ("matting", "gpu") and name == "matte.cancel":

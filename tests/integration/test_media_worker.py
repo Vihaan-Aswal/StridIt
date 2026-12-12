@@ -7,10 +7,13 @@ from collections.abc import Callable
 from pathlib import Path
 
 import cv2
+import numpy as np
 import pytest
 
 from vmt.core.errors import BadInputError
-from vmt.core.shm import FrameDescriptor, read_shm_frame
+from vmt.core.identity import shm_block_name
+from vmt.core.ipc_schemas import MediaCropChunkShmCmd
+from vmt.core.shm import FrameDescriptor, ShmChunkBuffer, read_shm_frame
 from vmt.core.supervisor import WorkerSupervisor
 
 
@@ -40,7 +43,6 @@ def test_media_worker_full_lifecycle_and_errors(
     )
     session_dir = vmt_data_dir / "sessions" / "sess_mw"
     seg_dir = session_dir / "track_seg_0"
-    crop_dir = session_dir / "matte_0" / "in"
 
     with WorkerSupervisor() as sup:
         hs = sup.start_worker("media")
@@ -94,40 +96,48 @@ def test_media_worker_full_lifecycle_and_errors(
         img0 = cv2.imread(str(jpegs[0]))
         assert img0 is not None and img0.shape == (480, 854, 3)
 
-        # media.crop_chunk (cropped/resized q95 JPEGs into dir)
-        crop_res = sup.send_command(
-            "media",
-            "media.crop_chunk",
-            {
-                "start": 0,
-                "count": 3,
-                "box": [100, 50, 700, 450],
-                "out_w": 300,
-                "out_h": 200,
-                "dir": str(crop_dir),
-            },
-        ).result(timeout=15.0)
-        assert crop_res.payload["count"] == 3
-        crop_jpegs = sorted(crop_dir.glob("*.jpg"))
-        assert [p.name for p in crop_jpegs] == ["00000.jpg", "00001.jpg", "00002.jpg"]
-        c0 = cv2.imread(str(crop_jpegs[0]))
-        assert c0 is not None and c0.shape == (200, 300, 3)
+        # media.crop_chunk_shm (cropped/resized frames into caller-owned SHM buffer)
+        crop_bytes = 3 * 300 * 200 * 3
+        with ShmChunkBuffer(
+            shm_block_name("sessmw", "ci0", 0), crop_bytes, create=True
+        ) as crop_buf:
+            crop_res = sup.send_command(
+                "media",
+                "media.crop_chunk_shm",
+                MediaCropChunkShmCmd(
+                    start=0,
+                    count=3,
+                    box=(100, 50, 700, 450),
+                    out_w=300,
+                    out_h=200,
+                    shm_name=crop_buf.name,
+                ).to_dict(),
+            ).result(timeout=15.0)
+            assert crop_res.payload["count"] == 3
+            crop_view = np.ndarray((3, 200, 300, 3), dtype=np.uint8, buffer=crop_buf.buf)
+            assert crop_view.shape == (3, 200, 300, 3)
+            assert int(np.count_nonzero(crop_view[0])) > 0
 
         # Invalid index and invalid crop box -> BadInputError
         with pytest.raises(BadInputError, match="out of range"):
             sup.send_command("media", "media.frame", {"index": 999}).result(timeout=5.0)
-        with pytest.raises(BadInputError, match="out of bounds"):
+        with (
+            pytest.raises(BadInputError, match="out of bounds"),
+            ShmChunkBuffer(
+                shm_block_name("sessmw", "ci1", 0), 100 * 100 * 3, create=True
+            ) as bad_buf,
+        ):
             sup.send_command(
                 "media",
-                "media.crop_chunk",
-                {
-                    "start": 0,
-                    "count": 1,
-                    "box": [0, 0, 9999, 100],
-                    "out_w": 100,
-                    "out_h": 100,
-                    "dir": str(tmp_path / "bad_crop"),
-                },
+                "media.crop_chunk_shm",
+                MediaCropChunkShmCmd(
+                    start=0,
+                    count=1,
+                    box=(0, 0, 9999, 100),
+                    out_w=100,
+                    out_h=100,
+                    shm_name=bad_buf.name,
+                ).to_dict(),
             ).result(timeout=5.0)
 
         # media.close
@@ -173,24 +183,27 @@ def test_tf04_source_file_and_folder_untouched(
         _ = read_shm_frame(ff_desc)
         sup.send_command("media", "shm.ack", {"shm": ff_desc.shm}).result(timeout=5.0)
 
-        # Proxy segment & crop chunk written strictly into session_dir
+        # Proxy segment & SHM crop chunk written strictly into session-scoped buffers
         sup.send_command(
             "media",
             "media.proxy_segment",
             {"start": 0, "count": 4, "dir": str(session_dir / "seg")},
         ).result(timeout=15.0)
-        sup.send_command(
-            "media",
-            "media.crop_chunk",
-            {
-                "start": 0,
-                "count": 2,
-                "box": [10, 10, 310, 210],
-                "out_w": 150,
-                "out_h": 100,
-                "dir": str(session_dir / "crop"),
-            },
-        ).result(timeout=15.0)
+        with ShmChunkBuffer(
+            shm_block_name("tf04", "ci0", 0), 2 * 150 * 100 * 3, create=True
+        ) as crop_buf:
+            sup.send_command(
+                "media",
+                "media.crop_chunk_shm",
+                MediaCropChunkShmCmd(
+                    start=0,
+                    count=2,
+                    box=(10, 10, 310, 210),
+                    out_w=150,
+                    out_h=100,
+                    shm_name=crop_buf.name,
+                ).to_dict(),
+            ).result(timeout=15.0)
 
         sup.send_command("media", "media.close", {}).result(timeout=5.0)
 
