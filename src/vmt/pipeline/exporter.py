@@ -137,11 +137,14 @@ def build_ffmpeg_command(
 ) -> list[str]:
     """Construct an explicit FFmpeg argument list (never a shell string)."""
     exe = find_executable("ffmpeg")
-    raw_fmt = (
-        "gray16le"
-        if (cfg.mode == "matte" and cfg.preset == "png16_sequence")
-        else _RAW_PIX_FMT[cfg.mode]
-    )
+    if cfg.mode == "matte" and cfg.preset == "png16_sequence":
+        raw_fmt = "gray16le"
+    elif cfg.mode == "matte" and cfg.preset == "exr_sequence":
+        raw_fmt = "grayf32le"
+    elif cfg.mode == "matte" and cfg.preset == "exr_rgba_sequence":
+        raw_fmt = "gbrapf32le"
+    else:
+        raw_fmt = _RAW_PIX_FMT[cfg.mode]
     fps_str = f"{cfg.fps_num}/{cfg.fps_den}"
 
     cmd: list[str] = [
@@ -200,6 +203,36 @@ def build_ffmpeg_command(
                 cmd.extend(["-vf", sar_f])
             escaped_dir = ffmpeg_path_arg(partial_path).replace("%", "%%")
             cmd.extend(["-pix_fmt", "gray16be", f"{escaped_dir}/%05d.png"])
+        elif spec.preset_id == "exr_sequence":
+            if sar_f:
+                cmd.extend(["-vf", sar_f])
+            escaped_dir = ffmpeg_path_arg(partial_path).replace("%", "%%")
+            cmd.extend(
+                [
+                    "-c:v",
+                    "exr",
+                    "-pix_fmt",
+                    "grayf32le",
+                    "-compression",
+                    "zip16",
+                    f"{escaped_dir}/frame_%06d.exr",
+                ]
+            )
+        elif spec.preset_id == "exr_rgba_sequence":
+            if sar_f:
+                cmd.extend(["-vf", sar_f])
+            escaped_dir = ffmpeg_path_arg(partial_path).replace("%", "%%")
+            cmd.extend(
+                [
+                    "-c:v",
+                    "exr",
+                    "-pix_fmt",
+                    "gbrapf32le",
+                    "-compression",
+                    "zip16",
+                    f"{escaped_dir}/frame_%06d.exr",
+                ]
+            )
         elif spec.preset_id == "prores4444_alpha":
             tail = f"{sar_f},format=yuva444p10le" if sar_f else "format=yuva444p10le"
             fc = f"[0:v]format=gray,split[a][b];[a]lut=y=255[w];[w][b]alphamerge,{tail}"
@@ -299,11 +332,14 @@ class ExportSession:
         self.config = config
         self.is_sequence = config.mode == "matte" and get_preset_spec(config.preset).is_sequence
         self.partial_path = compute_partial_path(config.dest, is_sequence=self.is_sequence)
-        bpp = (
-            2
-            if (config.mode == "matte" and config.preset == "png16_sequence")
-            else _BYTES_PER_PIXEL[config.mode]
-        )
+        if config.mode == "matte" and config.preset == "png16_sequence":
+            bpp = 2
+        elif config.mode == "matte" and config.preset == "exr_sequence":
+            bpp = 4
+        elif config.mode == "matte" and config.preset == "exr_rgba_sequence":
+            bpp = 16
+        else:
+            bpp = _BYTES_PER_PIXEL[config.mode]
         self.expected_frame_bytes = config.w * config.h * bpp
 
         self._proc: subprocess.Popen[bytes] | None = None
@@ -417,7 +453,10 @@ class ExportSession:
             if self.config.dest.exists() and self.config.overwrite:
                 shutil.rmtree(self.config.dest)
             _replace_with_retry(self.partial_path, self.config.dest)
-            total_bytes = sum(p.stat().st_size for p in self.config.dest.glob("*.png"))
+            suffix = (
+                ".exr" if self.config.preset in {"exr_sequence", "exr_rgba_sequence"} else ".png"
+            )
+            total_bytes = sum(p.stat().st_size for p in self.config.dest.glob(f"*{suffix}"))
         else:
             with self.partial_path.open("r+b") as fh:
                 os.fsync(fh.fileno())

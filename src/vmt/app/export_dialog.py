@@ -247,6 +247,24 @@ class ExportDialog(QDialog):
                 "ProRes 4444 RGBA with embedded alpha and source audio stream-copied."
             )
 
+        preset = self.selected_preset()
+        if mode == "matte" and preset == "exr_rgba_sequence":
+            # EXR stores associated alpha (ffmpeg premultiplies on encode):
+            # default to Premultiplied on every entry to this preset, but let
+            # the user toggle to Straight afterwards.
+            premult_idx = self.alpha_mode_combo.findData("premultiplied")
+            if premult_idx >= 0:
+                self.alpha_mode_combo.setCurrentIndex(premult_idx)
+            self.alpha_mode_combo.setEnabled(True)
+            self.defringe_check.setEnabled(True)
+        elif mode == "matte" and preset == "exr_sequence":
+            # Grayscale float matte: no RGB alpha mode, nothing to decontaminate.
+            self.alpha_mode_combo.setEnabled(False)
+            self.defringe_check.setEnabled(False)
+        else:
+            self.alpha_mode_combo.setEnabled(True)
+            self.defringe_check.setEnabled(True)
+
         cur_dest = Path(self.dest_edit.text().strip() or ".")
         parent = (
             cur_dest.parent if str(cur_dest.parent) != "." else self._source_path.parent / "exports"

@@ -31,6 +31,9 @@ from vmt.pipeline.compositing import (
     apply_edge_finishing_u8,
     apply_edge_finishing_u16,
     estimate_foreground_rgb,
+    estimate_foreground_rgb_f32,
+    pack_gbrapf32le,
+    srgb_to_linear_f32,
 )
 from vmt.pipeline.matting import CropBox, paste_alpha_to_full_frame
 from vmt.pipeline.presets import select_export_frame_rate
@@ -79,8 +82,14 @@ class ExportController:
         h = int(info["display_h"])
         fps_num, fps_den = select_export_frame_rate(info)
         is_png16 = request.mode == "matte" and request.preset == "png16_sequence"
+        is_exr_gray = request.mode == "matte" and request.preset == "exr_sequence"
+        is_exr_rgba = request.mode == "matte" and request.preset == "exr_rgba_sequence"
         fmt: PixelFormat = (
-            "gray16"
+            "grayf32"
+            if is_exr_gray
+            else "gbrapf32"
+            if is_exr_rgba
+            else "gray16"
             if is_png16
             else (
                 "gray8"
@@ -123,6 +132,17 @@ class ExportController:
 
         def _default_provider(idx: int, fw: int, fh: int, pfmt: str) -> bytes:
             alpha_u8 = _load_full_alpha_u8(idx, fw, fh)
+            if pfmt == "grayf32":
+                return (
+                    apply_edge_finishing_f32(
+                        alpha_u8,
+                        feather_px=edge_full.feather_px,
+                        choke_px=edge_full.choke_px,
+                        gamma=edge_full.matte_gamma,
+                    )
+                    .astype("<f4")
+                    .tobytes()
+                )
             if pfmt == "gray16":
                 return apply_edge_finishing_u16(
                     alpha_u8,
@@ -156,6 +176,25 @@ class ExportController:
             f_raw = read_shm_frame(f_desc)
             self._win.supervisor.send_command("media", "shm.ack", {"shm": f_desc.shm})
             rgb_u8 = np.frombuffer(f_raw, dtype=np.uint8).reshape((f_desc.h, f_desc.w, 3)).copy()
+            if pfmt == "gbrapf32":
+                # Float EXR: decontaminate in float sRGB (crop-local), then EOTF
+                # to linear and pack with ffmpeg-premultiply compensation.
+                if do_defringe:
+                    fg_srgb_f32 = rgb_u8.astype(np.float32) * (1.0 / 255.0)
+                    ys, xs = np.nonzero(alpha_f32 > 0.004)
+                    if ys.size > 0:
+                        pad = 24
+                        y0 = max(0, int(np.min(ys)) - pad)
+                        y1 = min(fh, int(np.max(ys)) + pad + 1)
+                        x0 = max(0, int(np.min(xs)) - pad)
+                        x1 = min(fw, int(np.max(xs)) + pad + 1)
+                        fg_srgb_f32[y0:y1, x0:x1] = estimate_foreground_rgb_f32(
+                            rgb_u8[y0:y1, x0:x1], alpha_f32[y0:y1, x0:x1]
+                        )
+                    rgb_lin = srgb_to_linear_f32(fg_srgb_f32)
+                else:
+                    rgb_lin = srgb_to_linear_f32(rgb_u8)
+                return pack_gbrapf32le(rgb_lin, alpha_f32, request.alpha_mode)
             if do_defringe:
                 # Crop-local foreground color decontamination on un-multiplied RGB first
                 ys, xs = np.nonzero(alpha_f32 > 0.004)

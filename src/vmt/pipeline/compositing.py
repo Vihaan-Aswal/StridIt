@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import functools
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 import cv2
 import numpy as np
 from numpy.typing import NDArray
+
+from vmt.core.errors import BadInputError
 
 AlphaMode = Literal["straight", "premultiplied"]
 
@@ -142,6 +144,28 @@ def apply_edge_finishing_u16(
     return np.ascontiguousarray(np.round(a_f32 * 65535.0), dtype=np.uint16)
 
 
+def srgb_to_linear_f32(rgb: NDArray[Any]) -> NDArray[np.float32]:
+    """Convert sRGB values to linear-light float32 in ``[0.0, 1.0]`` (exact EOTF).
+
+    Accepts ``uint8`` arrays (values divided by 255) or float arrays (assumed
+    sRGB-encoded ``0..1``, clamped to ``0..1`` first). Piecewise sRGB EOTF:
+    ``c / 12.92`` for ``c <= 0.04045`` else ``((c + 0.055) / 1.055) ** 2.4``.
+    Output shape matches input; alpha must never pass through here (callers
+    convert RGB only and carry alpha separately).
+    """
+    arr = np.asarray(rgb)
+    if arr.dtype == np.uint8:
+        c = arr.astype(np.float32) * (1.0 / 255.0)
+    else:
+        c = np.clip(arr.astype(np.float32), 0.0, 1.0)
+    linear = np.where(
+        c <= 0.04045,
+        c / 12.92,
+        np.power((c + 0.055) / 1.055, 2.4),
+    )
+    return np.ascontiguousarray(np.clip(linear, 0.0, 1.0), dtype=np.float32)
+
+
 def _blur_fusion_step(
     img_f: NDArray[np.float32],
     alpha_f: NDArray[np.float32],
@@ -232,6 +256,70 @@ def estimate_foreground_rgb(
     return out
 
 
+def estimate_foreground_rgb_f32(
+    rgb_u8: NDArray[np.uint8],
+    alpha_f32: NDArray[np.float32],
+    *,
+    coarse_radius: int = 90,
+    fine_radius: int = 6,
+    ref_dim: int = 1080,
+) -> NDArray[np.float32]:
+    """Float32 (sRGB ``0..1``) variant of :func:`estimate_foreground_rgb`.
+
+    Shares the exact same ``_blur_fusion_step`` core math (same radii, same
+    semi-transparent mask, same bounded-grid strategy) but returns float32
+    ``(H, W, 3)`` without uint8 quantization, for float pipelines (EXR).
+    Non-edge pixels are the input scaled by ``1/255``; only semi-transparent
+    pixels are replaced by the estimated foreground (interior stays exact
+    up to the ``/255`` scale).
+    """
+    h, w = rgb_u8.shape[:2]
+    img_f = rgb_u8.astype(np.float32) * (1.0 / 255.0)
+    if h < 2 or w < 2:
+        return img_f
+
+    a_f = alpha_f32 if alpha_f32.dtype == np.float32 else alpha_f32.astype(np.float32)
+    semi = (a_f > 0.004) & (a_f < 0.995)
+    if not np.any(semi):
+        return img_f
+
+    scale = max(h, w) / float(max(1, ref_dim))
+    r_coarse = max(3, int(round(coarse_radius * scale)))
+    r_fine = max(1, int(round(fine_radius * scale)))
+
+    max_dim = max(h, w)
+    work_max = 480
+    if max_dim > work_max:
+        s = work_max / float(max_dim)
+        sw, sh = max(2, int(round(w * s))), max(2, int(round(h * s)))
+        rgb_s = np.asarray(
+            cv2.resize(rgb_u8, (sw, sh), interpolation=cv2.INTER_LINEAR), dtype=np.uint8
+        )
+        img_s = rgb_s.astype(np.float32) * (1.0 / 255.0)
+        a_s = np.clip(
+            np.asarray(cv2.resize(a_f, (sw, sh), interpolation=cv2.INTER_LINEAR), dtype=np.float32),
+            0.0,
+            1.0,
+        )
+        r_c = max(3, int(round(r_coarse * s)))
+        r_f = max(1, int(round(r_fine * s)))
+        fg_c, bg_c = _blur_fusion_step(img_s, a_s, img_s, img_s, r_c)
+        fg_s, _ = _blur_fusion_step(img_s, a_s, fg_c, bg_c, r_f)
+        fg_up = np.asarray(
+            cv2.resize(fg_s, (w, h), interpolation=cv2.INTER_LINEAR), dtype=np.float32
+        )
+        out = img_f.copy()
+        out[semi] = fg_up[semi]
+        return np.ascontiguousarray(np.clip(out, 0.0, 1.0), dtype=np.float32)
+
+    a_clamped = np.clip(a_f, 0.0, 1.0)
+    fg_c, bg_c = _blur_fusion_step(img_f, a_clamped, img_f, img_f, r_coarse)
+    fg_fine, _ = _blur_fusion_step(img_f, a_clamped, fg_c, bg_c, r_fine)
+    out = img_f.copy()
+    out[semi] = fg_fine[semi]
+    return np.ascontiguousarray(np.clip(out, 0.0, 1.0), dtype=np.float32)
+
+
 def apply_alpha_mode_rgba(
     rgb_u8: NDArray[np.uint8],
     alpha_f32: NDArray[np.float32],
@@ -268,3 +356,47 @@ def apply_alpha_mode_rgba16(
         rgba[:, :, :3] = np.clip(np.round(rgb16), 0.0, 65535.0).astype(np.uint16)
     rgba[:, :, 3] = np.clip(np.round(a * 65535.0), 0.0, 65535.0).astype(np.uint16)
     return rgba
+
+
+def pack_gbrapf32le(
+    rgb_linear_f32: NDArray[np.float32],
+    alpha_f32: NDArray[np.float32],
+    alpha_mode: AlphaMode = "straight",
+) -> bytes:
+    """Pack linear-light RGB + alpha as planar ``gbrapf32le`` bytes for FFmpeg EXR.
+
+    Layout: four contiguous little-endian float32 planes in G, B, R, A order.
+
+    FFmpeg's EXR encoder premultiplies RGB by alpha on encode (verified by
+    probe: feeding straight RGB 0.11/0.22/0.33 with A=0.5 stores
+    0.055/0.11/0.165), so to store the *intended* EXR values this helper
+    feeds ``stored / alpha`` (0 where ``alpha <= 1e-6``), where ``stored`` is
+    ``rgb * alpha`` for premultiplied mode and ``rgb`` for straight mode.
+    The encoder then re-multiplies and the file holds exactly ``stored``
+    (EXR associated-alpha convention). Caveat: pixels with ``alpha ~= 0``
+    lose their RGB entirely (feed 0), which is inherent to associated alpha.
+    No upper clamp is applied to the feed (probe confirmed >1 stored values
+    pass through; linear inputs from :func:`srgb_to_linear_f32` are <= 1 and
+    ``stored / alpha`` can legitimately exceed 1 for straight mode).
+    Alpha is clipped to ``[0, 1]`` and never EOTF-converted.
+    """
+    if alpha_mode not in ("straight", "premultiplied"):
+        raise BadInputError(f"alpha_mode must be 'straight' or 'premultiplied', got {alpha_mode!r}")
+    rgb = np.asarray(rgb_linear_f32)
+    alpha = np.asarray(alpha_f32)
+    if rgb.ndim != 3 or rgb.shape[2] != 3:
+        raise BadInputError(f"rgb_linear_f32 must have shape (H, W, 3), got {rgb.shape}")
+    if alpha.shape != rgb.shape[:2]:
+        raise BadInputError(
+            f"alpha_f32 shape {alpha.shape} must match rgb spatial shape {rgb.shape[:2]}"
+        )
+    rgb_f = rgb.astype(np.float32, copy=False)
+    a_c = np.clip(alpha.astype(np.float32, copy=False), 0.0, 1.0)
+    stored = rgb_f * a_c[:, :, None] if alpha_mode == "premultiplied" else rgb_f
+    feed = np.zeros_like(stored)
+    mask = a_c > 1e-6
+    if np.any(mask):
+        feed[mask] = stored[mask] / a_c[mask][:, None]
+    feed = np.maximum(feed, np.float32(0.0)).astype(np.float32, copy=False)
+    planes = np.stack([feed[:, :, 1], feed[:, :, 2], feed[:, :, 0], a_c]).astype("<f4")
+    return np.ascontiguousarray(planes).tobytes()

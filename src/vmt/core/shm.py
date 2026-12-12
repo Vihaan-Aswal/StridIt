@@ -53,12 +53,14 @@ def plan_shm_frame_count(
     return max(1, min(desired_frames, available // per_frame))
 
 
-PixelFormat = Literal["rgb24", "gray8", "gray16", "rgba32"]
+PixelFormat = Literal["rgb24", "gray8", "gray16", "rgba32", "grayf32", "gbrapf32"]
 BYTES_PER_PIXEL: dict[str, int] = {
     "gray8": 1,
     "gray16": 2,
     "rgb24": 3,
     "rgba32": 4,
+    "grayf32": 4,
+    "gbrapf32": 16,
 }
 
 

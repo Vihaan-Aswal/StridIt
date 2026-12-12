@@ -21,6 +21,11 @@ from vmt.core.errors import (
     format_error_for_user,
     format_user_message,
 )
+from vmt.pipeline.compositing import (
+    apply_edge_finishing_f32,
+    pack_gbrapf32le,
+    srgb_to_linear_f32,
+)
 from vmt.pipeline.exporter import ExportConfig, ExportSession
 from vmt.pipeline.fidelity import verify_fidelity
 from vmt.pipeline.presets import MATTE_PRESETS, select_export_frame_rate
@@ -93,11 +98,19 @@ def test_tf01_all_five_presets_on_c1_and_full_range_levels(tmp_path: Path) -> No
             frame_count=n_frames,
             timecode=info.timecode,
         )
-        frame_bytes = (
-            (np.frombuffer(gray_bytes, dtype=np.uint8).astype(np.uint16) * np.uint16(257)).tobytes()
-            if pid == "png16_sequence"
-            else gray_bytes
-        )
+        if pid == "png16_sequence":
+            frame_bytes = (
+                np.frombuffer(gray_bytes, dtype=np.uint8).astype(np.uint16) * np.uint16(257)
+            ).tobytes()
+        elif pid == "exr_sequence":
+            frame_bytes = (
+                np.frombuffer(gray_bytes, dtype=np.uint8).astype("<f4") * np.float32(1.0 / 255.0)
+            ).tobytes()
+        elif pid == "exr_rgba_sequence":
+            # 16 bytes/px = 4 float32 elements/px.
+            frame_bytes = np.zeros(info.display_w * info.display_h * 4, dtype="<f4").tobytes()
+        else:
+            frame_bytes = gray_bytes
         with ExportSession(cfg) as sess:
             for _ in range(n_frames):
                 sess.write_frame(frame_bytes)
@@ -105,6 +118,8 @@ def test_tf01_all_five_presets_on_c1_and_full_range_levels(tmp_path: Path) -> No
 
         assert written == n_frames
         assert total_bytes > 0
+        if pid in {"exr_sequence", "exr_rgba_sequence"}:
+            assert len(list(out_path.glob("*.exr"))) == n_frames
         report = verify_fidelity(
             info,
             out_path,
@@ -410,3 +425,133 @@ def test_td03_mid_export_disk_full_cleans_partial(tmp_path: Path) -> None:
         assert not dest.exists()
     finally:
         sess.abort()
+
+
+def _ffprobe_exr(path: Path) -> dict[str, str]:
+    res = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_name,width,height,pix_fmt",
+            "-of",
+            "default=noprint_wrappers=1",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    fields: dict[str, str] = {}
+    for line in res.stdout.splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            fields[key.strip()] = value.strip()
+    return fields
+
+
+def _decode_exr_first_frame(path: Path, pix_fmt: str, w: int, h: int) -> np.ndarray:
+    res = subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(path),
+            "-frames:v",
+            "1",
+            "-pix_fmt",
+            pix_fmt,
+            "-f",
+            "rawvideo",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+        timeout=60,
+    )
+    return np.frombuffer(res.stdout, dtype="<f4")
+
+
+def _exr_session(preset: str, dest: Path) -> ExportSession:
+    return ExportSession(
+        ExportConfig(
+            mode="matte",
+            preset=preset,
+            dest=dest,
+            w=16,
+            h=8,
+            fps_num=24,
+            fps_den=1,
+            frame_count=3,
+        )
+    )
+
+
+def test_exr_sequence_round_trip_float_values(tmp_path: Path) -> None:
+    _require_ffmpeg()
+    # Controller-equivalent finishing params on uniform alpha 128: identity
+    # feather/choke/gamma, so expected center alpha is exactly 128/255 in f32.
+    alpha_u8 = np.full((8, 16), 128, dtype=np.uint8)
+    alpha_f32 = apply_edge_finishing_f32(alpha_u8, feather_px=0.0, choke_px=0.0, gamma=1.0)
+    expected_alpha = float(alpha_f32[4, 8])
+    linear_128 = float(srgb_to_linear_f32(np.array([128], dtype=np.uint8))[0])
+    rgb_u8 = np.full((8, 16, 3), 128, dtype=np.uint8)
+    rgb_lin = srgb_to_linear_f32(rgb_u8)
+
+    cases: list[tuple[str, str, bytes, str]] = [
+        (
+            "exr_sequence",
+            "grayf32le",
+            alpha_f32.astype("<f4").tobytes(),
+            "gray",
+        ),
+        (
+            "exr_rgba_sequence",
+            "gbrapf32le",
+            pack_gbrapf32le(rgb_lin, alpha_f32, "straight"),
+            "straight",
+        ),
+        (
+            "exr_rgba_sequence",
+            "gbrapf32le",
+            pack_gbrapf32le(rgb_lin, alpha_f32, "premultiplied"),
+            "premultiplied",
+        ),
+    ]
+
+    for preset, pix_fmt, frame_bytes, label in cases:
+        dest = tmp_path / f"out_{label}"
+        with _exr_session(preset, dest) as sess:
+            for _ in range(3):
+                sess.write_frame(frame_bytes)
+            out_path, total_bytes, written = sess.finish()
+        assert written == 3
+        assert total_bytes > 0
+        exrs = sorted(out_path.glob("*.exr"))
+        assert len(exrs) == 3, f"{label}: expected 3 exr files, got {exrs}"
+
+        probe = _ffprobe_exr(exrs[0])
+        assert probe["codec_name"] == "exr", f"{label}: {probe}"
+        assert probe["width"] == "16" and probe["height"] == "8", f"{label}: {probe}"
+        assert probe["pix_fmt"] == pix_fmt, f"{label}: {probe}"
+
+        raw = _decode_exr_first_frame(exrs[0], pix_fmt, 16, 8)
+        if label == "gray":
+            plane = raw.reshape((8, 16))
+            center = float(plane[4, 8])
+            assert abs(center - expected_alpha) < 0.01, f"gray center {center} vs {expected_alpha}"
+        else:
+            planes = raw.reshape((4, 8, 16))
+            g_c, b_c, r_c, a_c = (float(planes[i, 4, 8]) for i in range(4))
+            expected_rgb = linear_128 if label == "straight" else linear_128 * expected_alpha
+            for name, val in (("G", g_c), ("B", b_c), ("R", r_c)):
+                assert abs(val - expected_rgb) < 0.01, (
+                    f"{label} {name} center {val} vs expected {expected_rgb}"
+                )
+            assert abs(a_c - expected_alpha) < 0.01, (
+                f"{label} alpha center {a_c} vs {expected_alpha}"
+            )
