@@ -3,6 +3,11 @@
 All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0] - 2026-12-12 (pre-audit RC draft)
+
+### Added
+- `v0.3-C` (branch `v0.3-v0.4-ember`, pre-audit RC draft — not tagged; see `docs/RELEASE_NOTES_v0.3.0.md`): Windows GitHub Actions CI workflow + `serial_watchdog` marker isolating T-U01 (threshold unchanged); cooperative `GpuWorker` matte cancel via reader-thread fast-path (real-GPU T-U02: matte `0.166 s` same-PID, ping OK); `APP_VERSION` bumped to `0.3.0` with packaging polish (launcher/installer); frozen portable build verified empty-cache (`E-M51`: ok, 0 leaks, C:\ untouched, cold `1.147 s`); 10/10 M7 regression (max NVML `1652.0 MB`, C10 lost `50`); full split pytest PASS (`234` parallel + `1` serial watchdog).
+
 ## [Unreleased]
 
 ### Added
