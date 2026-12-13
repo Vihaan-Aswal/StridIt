@@ -323,10 +323,10 @@ class MaskStore:
             if entry is None:
                 return None
             _kflag, compressed = entry
-            packed = np.frombuffer(zlib.decompress(compressed), dtype=np.uint8)
-            n_px = self.width * self.height
-            bits = np.unpackbits(packed)[:n_px]
-            return (bits.reshape((self.height, self.width)) * np.uint8(255)).astype(np.uint8)
+        packed = np.frombuffer(zlib.decompress(compressed), dtype=np.uint8)
+        n_px = self.width * self.height
+        bits = np.unpackbits(packed)[:n_px]
+        return (bits.reshape((self.height, self.width)) * np.uint8(255)).astype(np.uint8)
 
     def get_key_flag(self, frame_idx: int) -> KeyFlag | None:
         with self._lock:
@@ -381,7 +381,7 @@ class MaskStore:
         """Store multiple 720p proxy soft alphas in one atomic write per touched chunk."""
         if not items:
             return 0
-        by_chunk: dict[int, list[tuple[int, NDArray[np.uint8]]]] = {}
+        encoded_by_chunk: dict[int, list[tuple[int, bytes]]] = {}
         for fidx, alpha_u8 in items.items():
             if fidx < 0:
                 raise BadInputError(f"frame_idx must be >= 0, got {fidx}")
@@ -390,20 +390,22 @@ class MaskStore:
                     f"Alpha shape mismatch: expected {(self.height, self.width)}, "
                     f"got {alpha_u8.shape}"
                 )
-            by_chunk.setdefault(self._chunk_id(fidx), []).append((fidx, alpha_u8))
+            ok, buf = cv2.imencode(
+                ".png",
+                np.ascontiguousarray(alpha_u8, dtype=np.uint8),
+                [cv2.IMWRITE_PNG_COMPRESSION, 3],
+            )
+            if not ok:
+                raise BadInputError("Failed to encode soft alpha PNG")
+            encoded_by_chunk.setdefault(self._chunk_id(fidx), []).append(
+                (fidx, bytes(buf.tobytes()))
+            )
         with self._lock:
             written = 0
-            for cid, entries in by_chunk.items():
+            for cid, entries in encoded_by_chunk.items():
                 frames = self._read_chunk_map(cid, alpha=True)
-                for fidx, alpha_u8 in entries:
-                    ok, buf = cv2.imencode(
-                        ".png",
-                        np.ascontiguousarray(alpha_u8, dtype=np.uint8),
-                        [cv2.IMWRITE_PNG_COMPRESSION, 3],
-                    )
-                    if not ok:
-                        raise BadInputError("Failed to encode soft alpha PNG")
-                    frames[fidx] = ("ai", bytes(buf.tobytes()))
+                for fidx, blob in entries:
+                    frames[fidx] = ("ai", blob)
                     self._alpha_frames.add(fidx)
                     written += 1
                 self._write_chunk_map(cid, frames, alpha=True, save_index=False)
@@ -461,17 +463,19 @@ class MaskStore:
         """Store multiple native crop-resolution soft alphas in one atomic write per chunk."""
         if not items:
             return 0
-        by_chunk: dict[int, list[tuple[int, CropAlphaEntry]]] = {}
+        encoded_by_chunk: dict[int, list[tuple[int, bytes]]] = {}
         for fidx, entry in items.items():
             if fidx < 0:
                 raise BadInputError(f"frame_idx must be >= 0, got {fidx}")
-            by_chunk.setdefault(self._chunk_id(fidx), []).append((fidx, entry))
+            encoded_by_chunk.setdefault(self._chunk_id(fidx), []).append(
+                (fidx, self._encode_crop_alpha_blob(entry))
+            )
         with self._lock:
             written = 0
-            for cid, entries in by_chunk.items():
+            for cid, entries in encoded_by_chunk.items():
                 frames = self._read_chunk_map(cid, crop_alpha=True)
-                for fidx, entry in entries:
-                    frames[fidx] = ("ai", self._encode_crop_alpha_blob(entry))
+                for fidx, blob in entries:
+                    frames[fidx] = ("ai", blob)
                     self._crop_alpha_frames.add(fidx)
                     written += 1
                 self._write_chunk_map(cid, frames, crop_alpha=True, save_index=False)
@@ -621,7 +625,8 @@ class MaskStore:
         """Store multiple binary masks in one batched write per touched chunk."""
         if not items:
             return 0
-        for fidx, (mask_u8, _kflag) in items.items():
+        compressed_items: list[tuple[int, bytes, KeyFlag]] = []
+        for fidx, (mask_u8, kflag) in items.items():
             if fidx < 0:
                 raise BadInputError(f"frame_idx must be >= 0, got {fidx}")
             if mask_u8.shape != (self.height, self.width):
@@ -629,12 +634,14 @@ class MaskStore:
                     f"Mask shape mismatch: expected {(self.height, self.width)}, "
                     f"got {mask_u8.shape}"
                 )
+            packed = np.packbits((mask_u8 > 127).astype(np.uint8).ravel()).tobytes()
+            compressed_items.append((fidx, zlib.compress(packed, level=6), kflag))
         with self._lock:
-            by_chunk: dict[int, list[tuple[int, NDArray[np.uint8], KeyFlag]]] = {}
-            for fidx, (mask_u8, kflag) in items.items():
+            by_chunk: dict[int, list[tuple[int, bytes, KeyFlag]]] = {}
+            for fidx, compressed, kflag in compressed_items:
                 if not force and kflag == "ai" and self._states.get(fidx) == "locked":
                     continue
-                by_chunk.setdefault(self._chunk_id(fidx), []).append((fidx, mask_u8, kflag))
+                by_chunk.setdefault(self._chunk_id(fidx), []).append((fidx, compressed, kflag))
             if not by_chunk:
                 return 0
 
@@ -642,9 +649,7 @@ class MaskStore:
             alpha_to_delete: dict[int, list[int]] = {}
             for cid, entries in by_chunk.items():
                 frames = self._read_chunk_map(cid, alpha=False)
-                for fidx, mask_u8, kflag in entries:
-                    packed = np.packbits((mask_u8 > 127).astype(np.uint8).ravel()).tobytes()
-                    compressed = zlib.compress(packed, level=6)
+                for fidx, compressed, kflag in entries:
                     frames[fidx] = (kflag, compressed)
                     self._states[fidx] = kflag
                     written += 1

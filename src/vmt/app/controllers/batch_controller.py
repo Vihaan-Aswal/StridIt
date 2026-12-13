@@ -60,6 +60,7 @@ class BatchController(QObject):
         self._load_polls = 0
         self._last_progress = 0.0
         self._prev_show_error_dialogs: bool | None = None
+        self._connected_phases: set[str] = set()
         self.project_ctrl = getattr(win, "project_ctrl", None) if win is not None else None
         self.matte_ctrl = getattr(win, "matte_ctrl", None) if win is not None else None
         self.export_ctrl = getattr(win, "export_ctrl", None) if win is not None else None
@@ -244,7 +245,8 @@ class BatchController(QObject):
     # -- signal wiring -------------------------------------------------------
 
     def _connect_load_signals(self) -> None:
-        self._disconnect_load_signals()
+        if "load" in self._connected_phases:
+            self._disconnect_load_signals()
         win = self._win
         if win is None:
             return
@@ -256,8 +258,12 @@ class BatchController(QObject):
         failed_sig = getattr(win, "_project_load_failed_sig", None)
         if failed_sig is not None:
             failed_sig.connect(self._on_load_failed)
+        self._connected_phases.add("load")
 
     def _disconnect_load_signals(self) -> None:
+        if "load" not in self._connected_phases:
+            return
+        self._connected_phases.discard("load")
         win = self._win
         if win is None:
             return
@@ -271,15 +277,20 @@ class BatchController(QObject):
             self._disconnect(failed_sig, self._on_load_failed)
 
     def _connect_matte_signals(self) -> None:
-        self._disconnect_matte_signals()
+        if "matte" in self._connected_phases:
+            self._disconnect_matte_signals()
         win = self._win
         if win is None:
             return
         win._matte_done_sig.connect(self._on_matte_done)
         win._matte_failed_sig.connect(self._on_matte_failed)
         win._matte_progress_sig.connect(self._on_matte_progress)
+        self._connected_phases.add("matte")
 
     def _disconnect_matte_signals(self) -> None:
+        if "matte" not in self._connected_phases:
+            return
+        self._connected_phases.discard("matte")
         win = self._win
         if win is None:
             return
@@ -291,7 +302,8 @@ class BatchController(QObject):
             self._disconnect(sig, self._on_matte_progress)
 
     def _connect_export_signals(self) -> None:
-        self._disconnect_export_signals()
+        if "export" in self._connected_phases:
+            self._disconnect_export_signals()
         win = self._win
         if win is None:
             return
@@ -299,8 +311,12 @@ class BatchController(QObject):
         win._export_failed_sig.connect(self._on_export_failed)
         win._export_cancelled_sig.connect(self._on_export_cancelled)
         win._export_progress_sig.connect(self._on_export_progress)
+        self._connected_phases.add("export")
 
     def _disconnect_export_signals(self) -> None:
+        if "export" not in self._connected_phases:
+            return
+        self._connected_phases.discard("export")
         win = self._win
         if win is None:
             return
