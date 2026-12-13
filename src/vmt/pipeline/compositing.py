@@ -157,7 +157,11 @@ def srgb_to_linear_f32(rgb: NDArray[Any]) -> NDArray[np.float32]:
     if arr.dtype == np.uint8:
         c = arr.astype(np.float32) * (1.0 / 255.0)
     else:
-        c = np.clip(arr.astype(np.float32), 0.0, 1.0)
+        c = np.clip(
+            np.nan_to_num(arr.astype(np.float32), nan=0.0, posinf=1.0, neginf=0.0),
+            0.0,
+            1.0,
+        )
     linear = np.where(
         c <= 0.04045,
         c / 12.92,
@@ -358,6 +362,9 @@ def apply_alpha_mode_rgba16(
     return rgba
 
 
+_STRAIGHT_EXR_ALPHA_FLOOR = np.float32(1e-4)
+
+
 def pack_gbrapf32le(
     rgb_linear_f32: NDArray[np.float32],
     alpha_f32: NDArray[np.float32],
@@ -369,15 +376,15 @@ def pack_gbrapf32le(
 
     FFmpeg's EXR encoder premultiplies RGB by alpha on encode (verified by
     probe: feeding straight RGB 0.11/0.22/0.33 with A=0.5 stores
-    0.055/0.11/0.165), so to store the *intended* EXR values this helper
-    feeds ``stored / alpha`` (0 where ``alpha <= 1e-6``), where ``stored`` is
-    ``rgb * alpha`` for premultiplied mode and ``rgb`` for straight mode.
-    The encoder then re-multiplies and the file holds exactly ``stored``
-    (EXR associated-alpha convention). Caveat: pixels with ``alpha ~= 0``
-    lose their RGB entirely (feed 0), which is inherent to associated alpha.
-    No upper clamp is applied to the feed (probe confirmed >1 stored values
-    pass through; linear inputs from :func:`srgb_to_linear_f32` are <= 1 and
-    ``stored / alpha`` can legitimately exceed 1 for straight mode).
+    0.055/0.11/0.165):
+    - In ``premultiplied`` mode, feeding ``rgb`` directly (zeroed where
+      ``alpha == 0``) lets FFmpeg produce ``rgb * alpha`` without unnecessary
+      multiply-then-divide rounding loss.
+    - In ``straight`` mode, feeding ``rgb / alpha`` compensates for the
+      encoder's premultiplication so the file stores ``rgb``. A floor of
+      ``1e-4`` (below ``1/255 ≈ 3.9e-3``) zeroes effectively transparent
+      Gaussian tails to prevent extreme highlight amplification.
+    Non-finite values in RGB or alpha are sanitized to finite ``0.0``/``1.0``.
     Alpha is clipped to ``[0, 1]`` and never EOTF-converted.
     """
     if alpha_mode not in ("straight", "premultiplied"):
@@ -390,13 +397,23 @@ def pack_gbrapf32le(
         raise BadInputError(
             f"alpha_f32 shape {alpha.shape} must match rgb spatial shape {rgb.shape[:2]}"
         )
-    rgb_f = rgb.astype(np.float32, copy=False)
-    a_c = np.clip(alpha.astype(np.float32, copy=False), 0.0, 1.0)
-    stored = rgb_f * a_c[:, :, None] if alpha_mode == "premultiplied" else rgb_f
-    feed = np.zeros_like(stored)
-    mask = a_c > 1e-6
-    if np.any(mask):
-        feed[mask] = stored[mask] / a_c[mask][:, None]
-    feed = np.maximum(feed, np.float32(0.0)).astype(np.float32, copy=False)
+    rgb_f = np.maximum(
+        np.nan_to_num(rgb.astype(np.float32, copy=False), nan=0.0, posinf=0.0, neginf=0.0),
+        np.float32(0.0),
+    )
+    a_c = np.clip(
+        np.nan_to_num(alpha.astype(np.float32, copy=False), nan=0.0, posinf=1.0, neginf=0.0),
+        0.0,
+        1.0,
+    )
+    if alpha_mode == "premultiplied":
+        feed = np.where(a_c[:, :, None] > 0.0, rgb_f, np.float32(0.0)).astype(
+            np.float32, copy=False
+        )
+    else:
+        feed = np.zeros_like(rgb_f)
+        mask = a_c >= _STRAIGHT_EXR_ALPHA_FLOOR
+        if np.any(mask):
+            feed[mask] = rgb_f[mask] / a_c[mask][:, None]
     planes = np.stack([feed[:, :, 1], feed[:, :, 2], feed[:, :, 0], a_c]).astype("<f4")
     return np.ascontiguousarray(planes).tobytes()

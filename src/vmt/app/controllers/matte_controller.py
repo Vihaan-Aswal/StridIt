@@ -378,7 +378,7 @@ class MatteController:
 
                 self._win._matte_done_event.clear()
                 self._win._matte_error_msg = None
-                _run_fut = self._win.supervisor.send_command(
+                run_fut = self._win.supervisor.send_command(
                     "gpu",
                     "matte.run_chunk_shm",
                     MatteRunChunkShmCmd(
@@ -393,6 +393,8 @@ class MatteController:
                 )
 
                 while not self._win._matte_done_event.wait(timeout=0.05):
+                    if run_fut.done() and run_fut.exception() is not None:
+                        run_fut.result()
                     if ctx.cancelled:
                         self._win._force_stop_matting_worker()
                         was_cancelled = True

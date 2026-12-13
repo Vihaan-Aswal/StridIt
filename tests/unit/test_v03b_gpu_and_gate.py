@@ -338,6 +338,12 @@ def test_plan_shm_frame_count_caps_huge_crop_and_preserves_ultra_fit() -> None:
     assert seed_bytes + capped * (4000 * 3000 * 3 + 4000 * 3000) <= MAX_SHM_CHUNK_BYTES
     # Ultra tier (~2.07 MP): desired 48 fits unadapted under the 512 MiB cap.
     assert plan_shm_frame_count(1440, 1438, 48) == 48
+    # Odd dimensions: 1921x1081 still obeys in+out+seed <= MAX_SHM_CHUNK_BYTES.
+    odd_cap = plan_shm_frame_count(1921, 1081, 128)
+    assert odd_cap >= 1
+    assert (1921 * 1081) + odd_cap * (1921 * 1081 * 4) <= MAX_SHM_CHUNK_BYTES
+    # When max_bytes is smaller than a single frame, still returns 1 cleanly.
+    assert plan_shm_frame_count(1920, 1080, 32, max_bytes=1024) == 1
     # Single-frame desire is always honoured.
     assert plan_shm_frame_count(4000, 3000, 1) == 1
     with pytest.raises(BadInputError):

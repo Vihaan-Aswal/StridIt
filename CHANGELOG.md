@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- `v0.4-dev` (branch `v0.3-v0.4-ember`, post-`v0.3` pre-release):
+  - Retired legacy disk-based matting IPC (`media.crop_chunk`, `matte.run_chunk`) and enforced dynamic `512 MiB` SHM chunk sizing (`plan_shm_frame_count`) with immediate IPC error detection in `MatteController`.
+  - Added 32-bit float OpenEXR matte (`exr_sequence`, `grayf32le`) and linear-light RGBA (`exr_rgba_sequence`, `gbrapf32le`) sequence export via bundled FFmpeg (`-c:v exr -compression zip16`), with exact sRGB EOTF, `NaN`/`Inf` sanitization, near-zero straight-alpha floor (`1e-4`), and probe-grounded 4K estimator baselines.
+  - Added persistent Batch Render Queue (`src/vmt/pipeline/batch_queue.py`, atomic JSON store + crash recovery + `BatchQueueRunner`) and non-blocking Qt UI (`BatchController`, `QueueDialog`, `ExportDialog` "Add to Queue...").
+
 ## [0.3.0] - 2026-12-12 (pre-audit RC draft)
 
 ### Added

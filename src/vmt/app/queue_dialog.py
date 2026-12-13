@@ -87,8 +87,10 @@ class QueueDialog(QDialog):
         if selection_model is not None:
             selection_model.currentRowChanged.connect(self._refresh_buttons)
         self._ctrl.queue_changed.connect(self.refresh)
-        self._ctrl.job_updated.connect(lambda _jid: self.refresh())
-        self._ctrl.batch_state_changed.connect(lambda _running: self.refresh())
+        self._ctrl.batch_state_changed.connect(self._on_batch_state_changed)
+        self.refresh()
+
+    def _on_batch_state_changed(self, _running: bool) -> None:
         self.refresh()
 
     # -- data ---------------------------------------------------------------
@@ -141,11 +143,11 @@ class QueueDialog(QDialog):
 
     def _refresh_buttons(self, *_args: object) -> None:
         running = self._ctrl.is_running
-        self.start_btn.setEnabled(not running)
+        jobs = self._store.list_jobs()
+        self.start_btn.setEnabled(not running and any(j.status == "pending" for j in jobs))
         self.cancel_current_btn.setEnabled(running)
         self.cancel_queue_btn.setEnabled(running)
 
-        jobs = self._store.list_jobs()
         row = self.table.currentRow()
         job = jobs[row] if 0 <= row < len(jobs) else None
         self.move_up_btn.setEnabled(job is not None and job.status == "pending" and row > 0)

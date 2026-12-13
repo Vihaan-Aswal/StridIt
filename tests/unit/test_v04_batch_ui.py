@@ -388,3 +388,58 @@ def test_export_dialog_add_to_queue_disabled_without_project(tmp_path: Path) -> 
     dlg = _make_export_dialog(tmp_path, project_path=None, add_to_queue_handler=lambda _p: True)
     assert dlg.add_to_queue_btn.isEnabled() is False
     dlg.close()
+
+
+def test_batch_controller_double_start_and_load_exception_restores_modal_flag(
+    tmp_path: Path,
+) -> None:
+    _ensure_app()
+    store = BatchQueueStore(tmp_path / "q.json")
+    j1 = store.add_job(_job(tmp_path, "boom_load", mode="composite"))
+    win = _fake_win()
+    ctrl = BatchController(win=win, store=store)  # type: ignore[arg-type]
+    finished: list[bool] = []
+    ctrl.batch_state_changed.connect(finished.append)
+
+    def exploding_load(job: BatchJob) -> bool:
+        del job
+        raise RuntimeError("bad json")
+
+    ctrl._start_load = exploding_load  # type: ignore[method-assign]
+
+    assert ctrl.start_queue() is True
+    # Double-start before QTimer fires is rejected and never corrupts _prev_show_error_dialogs.
+    assert ctrl.start_queue() is False
+    assert _pump_until(lambda: finished == [True, False], timeout_s=10.0)
+
+    loaded = store.get_job(j1.job_id)
+    assert loaded is not None and loaded.status == "failed" and "bad json" in loaded.error_message
+    assert win._show_error_dialogs is True
+
+    # shutdown() also restores _show_error_dialogs cleanly if called mid-run.
+    ctrl.shutdown()
+    assert win._show_error_dialogs is True
+    assert ctrl.is_running is False
+
+
+def test_queue_dialog_start_disabled_when_no_pending_and_destroy_safe(tmp_path: Path) -> None:
+    _ensure_app()
+    from PySide6.QtWidgets import QApplication
+
+    from vmt.app.queue_dialog import QueueDialog
+
+    store = BatchQueueStore(tmp_path / "q.json")
+    j1 = store.add_job(_job(tmp_path, "done_job", mode="composite"))
+    store.mark_completed(j1.job_id, [str(tmp_path / "done_job.mov")])
+    ctrl = BatchController(win=None, store=store)
+    dlg = QueueDialog(None, ctrl)
+    assert dlg.start_btn.isEnabled() is False
+
+    dlg.close()
+    dlg.deleteLater()
+    app = QApplication.instance()
+    assert app is not None
+    app.processEvents()
+    # Emitting controller signals after QueueDialog destruction must not crash.
+    ctrl.queue_changed.emit()
+    ctrl.batch_state_changed.emit(False)

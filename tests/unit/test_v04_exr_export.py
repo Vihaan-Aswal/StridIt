@@ -39,13 +39,17 @@ def test_srgb_to_linear_f32_values_and_clamping() -> None:
     assert abs(float(out_u8[0, 1]) - _srgb_eotf(128 / 255.0)) < 1e-6
     assert abs(float(out_u8[0, 1]) - 0.2159) < 1e-4
 
-    floats = np.array([[0.5, 0.02, 1.5, -0.5]], dtype=np.float32)
+    floats = np.array([[0.5, 0.02, 1.5, -0.5, np.nan, np.inf, -np.inf]], dtype=np.float32)
     out_f = srgb_to_linear_f32(floats)
     assert out_f.dtype == np.float32
+    assert np.all(np.isfinite(out_f))
     assert abs(float(out_f[0, 0]) - 0.21404114) < 1e-6
     assert abs(float(out_f[0, 1]) - (0.02 / 12.92)) < 1e-7
     assert float(out_f[0, 2]) == 1.0  # clamped from above 1.0
     assert float(out_f[0, 3]) == 0.0  # clamped from below 0.0
+    assert float(out_f[0, 4]) == 0.0  # NaN sanitized
+    assert float(out_f[0, 5]) == 1.0  # +Inf sanitized
+    assert float(out_f[0, 6]) == 0.0  # -Inf sanitized
 
 
 def _unpack_gbra(data: bytes) -> tuple[list[float], list[float], list[float], list[float]]:
@@ -96,6 +100,30 @@ def test_pack_gbrapf32le_validation() -> None:
         pack_gbrapf32le(np.zeros((1, 2), dtype=np.float32), alpha, alpha_mode="straight")
 
 
+def test_pack_gbrapf32le_near_zero_alpha_and_nonfinite_stability() -> None:
+    # px0: tiny Gaussian tail alpha=1e-5 (< 1e-4 floor) -> zeroed feed (no 100000x spike).
+    # px1: valid 8-bit 1/255 alpha -> exact finite straight compensation.
+    # px2: NaN/Inf in RGB and alpha -> sanitized to finite 0.0.
+    rgb = np.array(
+        [[[0.5, 0.5, 0.5], [0.5, 0.25, 0.125], [np.nan, np.inf, -np.inf]]],
+        dtype=np.float32,
+    )
+    alpha = np.array([[1e-5, 1.0 / 255.0, np.nan]], dtype=np.float32)
+    g, b, r, a = _unpack_gbra(pack_gbrapf32le(rgb, alpha, alpha_mode="straight"))
+    assert all(np.isfinite(v) for v in (*g, *b, *r, *a))
+    assert (g[0], b[0], r[0]) == (0.0, 0.0, 0.0)
+    assert r[1] == pytest.approx(0.5 * 255.0, rel=1e-4)
+    assert g[1] == pytest.approx(0.25 * 255.0, rel=1e-4)
+    assert b[1] == pytest.approx(0.125 * 255.0, rel=1e-4)
+    assert (g[2], b[2], r[2], a[2]) == (0.0, 0.0, 0.0, 0.0)
+
+    # Premultiplied mode also sanitizes NaN/Inf and never divides by tiny alpha.
+    g_p, b_p, r_p, a_p = _unpack_gbra(pack_gbrapf32le(rgb, alpha, alpha_mode="premultiplied"))
+    assert all(np.isfinite(v) for v in (*g_p, *b_p, *r_p, *a_p))
+    assert r_p[0] == pytest.approx(0.5, abs=1e-6)
+    assert (g_p[2], b_p[2], r_p[2], a_p[2]) == (0.0, 0.0, 0.0, 0.0)
+
+
 def test_estimate_foreground_rgb_f32_smoke() -> None:
     h, w = 120, 120
     fg_true = np.zeros((h, w, 3), dtype=np.float32)
@@ -136,14 +164,11 @@ def test_exr_presets_registered_and_existing_presets_unchanged() -> None:
         assert MATTE_PRESETS[pid].supports_timecode is False
     assert MATTE_PRESETS["exr_sequence"].label == "OpenEXR Sequence (32-bit Float Gray)"
     assert MATTE_PRESETS["exr_rgba_sequence"].label == "OpenEXR Sequence (32-bit Float Linear RGBA)"
-    # Estimator baselines are borrowed class estimates (png16 / prores4444), not measured.
-    assert (
-        MATTE_PRESETS["exr_sequence"].mb_per_min_4k == MATTE_PRESETS["png16_sequence"].mb_per_min_4k
-    )
-    assert (
-        MATTE_PRESETS["exr_rgba_sequence"].mb_per_min_4k
-        == MATTE_PRESETS["prores4444_alpha"].mb_per_min_4k
-    )
+    # Estimator baselines are grounded in 1080p ZIP16 FFmpeg probes scaled to 4K.
+    assert MATTE_PRESETS["exr_sequence"].mb_per_min_4k == 350.0
+    assert MATTE_PRESETS["exr_sequence"].ms_per_frame_4k == 180.0
+    assert MATTE_PRESETS["exr_rgba_sequence"].mb_per_min_4k == 18000.0
+    assert MATTE_PRESETS["exr_rgba_sequence"].ms_per_frame_4k == 420.0
     # Existing presets untouched.
     assert MATTE_PRESETS["png16_sequence"].mb_per_min_4k == 110.0
     assert MATTE_PRESETS["png16_sequence"].ms_per_frame_4k == 85.0

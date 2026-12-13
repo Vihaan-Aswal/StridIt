@@ -78,8 +78,9 @@ MATTE_PRESETS: dict[str, PresetSpec] = {
         description=(
             "Folder of 32-bit float grayscale OpenEXR matte frames (frame_%06d.exr, ZIP16)."
         ),
-        mb_per_min_4k=110.0,
-        ms_per_frame_4k=85.0,
+        # Grounded in 1080p ZIP16 matte probe scaled to 4K (varies with edge complexity).
+        mb_per_min_4k=350.0,
+        ms_per_frame_4k=180.0,
     ),
     "exr_rgba_sequence": PresetSpec(
         preset_id="exr_rgba_sequence",
@@ -91,8 +92,9 @@ MATTE_PRESETS: dict[str, PresetSpec] = {
             "Folder of 32-bit float linear-light RGBA OpenEXR frames "
             "(frame_%06d.exr, ZIP16, associated alpha)."
         ),
-        mb_per_min_4k=2070.0,
-        ms_per_frame_4k=318.6,
+        # Grounded in 1080p ZIP16 float32 RGBA probe scaled to 4K for photographic footage.
+        mb_per_min_4k=18000.0,
+        ms_per_frame_4k=420.0,
     ),
     "prores4444_alpha": PresetSpec(
         preset_id="prores4444_alpha",

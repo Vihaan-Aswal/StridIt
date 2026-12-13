@@ -1115,6 +1115,7 @@ class MainWindow(QMainWindow):
             save_config(self.config)
         except Exception:
             logger.exception("Failed to persist config on exit")
+        self.batch_ctrl.shutdown()
         self.jobs.shutdown()
         self.supervisor.shutdown_all()
         self._mask_store = None

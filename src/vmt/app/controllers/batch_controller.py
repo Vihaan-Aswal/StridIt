@@ -1,4 +1,4 @@
-"""Batch render queue controller: drives BatchQueueRunner jobs via MainWindow phases (v0.4).
+"""Batch render queue controller: drives BatchQueueStore jobs via MainWindow phases (v0.4).
 
 Owns the Qt-side state machine only: a ``BatchController`` lives on the Qt
 main thread, starts project-load / matting / export phases through the
@@ -52,6 +52,7 @@ class BatchController(QObject):
         self._win = win
         self._store = store if store is not None else BatchQueueStore()
         self._phase = _Phase.IDLE
+        self._queue_active = False
         self._active_job_id: str | None = None
         self._active_run_id: int | None = None
         self._stop_requested = False
@@ -72,18 +73,23 @@ class BatchController(QObject):
 
     @property
     def is_running(self) -> bool:
-        return self._phase is not _Phase.IDLE
+        return self._queue_active or self._phase is not _Phase.IDLE
 
     @property
     def phase(self) -> _Phase:
         return self._phase
 
     def start_queue(self) -> bool:
-        if self._phase is not _Phase.IDLE:
+        if self.is_running:
             return False
         if self._win is not None and getattr(self.job_state, "is_busy", False):
             return False
-        if self._win is not None and hasattr(self._win, "_show_error_dialogs"):
+        self._queue_active = True
+        if (
+            self._win is not None
+            and hasattr(self._win, "_show_error_dialogs")
+            and self._prev_show_error_dialogs is None
+        ):
             self._prev_show_error_dialogs = bool(self._win._show_error_dialogs)
             self._win._show_error_dialogs = False
         self._stop_requested = False
@@ -91,6 +97,23 @@ class BatchController(QObject):
         self.batch_state_changed.emit(True)
         QTimer.singleShot(0, self._advance)
         return True
+
+    def shutdown(self) -> None:
+        """Stop any in-flight batch run, disconnect signals, and restore modal flag."""
+        self._stop_requested = True
+        if self.is_running:
+            self._cancel_requested_current = True
+            self._cancel_active()
+        self._disconnect_all_phase_signals()
+        self._queue_active = False
+        self._clear_active()
+        if (
+            self._win is not None
+            and hasattr(self._win, "_show_error_dialogs")
+            and self._prev_show_error_dialogs is not None
+        ):
+            self._win._show_error_dialogs = self._prev_show_error_dialogs
+        self._prev_show_error_dialogs = None
 
     def cancel_current(self) -> None:
         if self._phase is _Phase.IDLE:
@@ -212,7 +235,6 @@ class BatchController(QObject):
             start_frame=0,
             frame_count=int(info.get("frame_count") or 0),
             overwrite=True,
-            reserve_bytes=0,
             quality=quality,
             matting_budget_mp=budget_mp,
             alpha_mode=job.alpha_mode,
@@ -222,6 +244,7 @@ class BatchController(QObject):
     # -- signal wiring -------------------------------------------------------
 
     def _connect_load_signals(self) -> None:
+        self._disconnect_load_signals()
         win = self._win
         if win is None:
             return
@@ -248,6 +271,7 @@ class BatchController(QObject):
             self._disconnect(failed_sig, self._on_load_failed)
 
     def _connect_matte_signals(self) -> None:
+        self._disconnect_matte_signals()
         win = self._win
         if win is None:
             return
@@ -267,6 +291,7 @@ class BatchController(QObject):
             self._disconnect(sig, self._on_matte_progress)
 
     def _connect_export_signals(self) -> None:
+        self._disconnect_export_signals()
         win = self._win
         if win is None:
             return
@@ -287,6 +312,11 @@ class BatchController(QObject):
             self._disconnect(sig, self._on_export_cancelled)
         if (sig := getattr(win, "_export_progress_sig", None)) is not None:
             self._disconnect(sig, self._on_export_progress)
+
+    def _disconnect_all_phase_signals(self) -> None:
+        self._disconnect_load_signals()
+        self._disconnect_matte_signals()
+        self._disconnect_export_signals()
 
     @staticmethod
     def _disconnect(signal: Any, slot: Any) -> None:
@@ -348,7 +378,8 @@ class BatchController(QObject):
             self._disconnect_load_signals()
             job = self._store.get_job(self._active_job_id)
             if job is None:
-                self._advance()
+                self._clear_active()
+                QTimer.singleShot(0, self._advance)
                 return
             self._store.update_progress(job.job_id, 0.05)
             self._emit_job(job.job_id)
@@ -431,7 +462,8 @@ class BatchController(QObject):
             return
         job = self._active_job()
         if job is None:
-            self._advance()
+            self._clear_active()
+            QTimer.singleShot(0, self._advance)
             return
         self._begin_export(job)
 
@@ -524,10 +556,8 @@ class BatchController(QObject):
         disconnect_matte: bool = False,
         disconnect_export: bool = False,
     ) -> None:
-        if disconnect_matte:
-            self._disconnect_matte_signals()
-        if disconnect_export:
-            self._disconnect_export_signals()
+        del disconnect_matte, disconnect_export
+        self._disconnect_all_phase_signals()
         job_id = self._active_job_id
         if job_id is not None:
             updated = self._store.mark_failed(job_id, message)
@@ -536,6 +566,7 @@ class BatchController(QObject):
         QTimer.singleShot(0, self._advance)
 
     def _cancel_current_job(self) -> None:
+        self._disconnect_all_phase_signals()
         job_id = self._active_job_id
         if job_id is not None:
             updated = self._store.mark_cancelled(job_id)
@@ -544,6 +575,8 @@ class BatchController(QObject):
         QTimer.singleShot(0, self._advance)
 
     def _finish_queue(self) -> None:
+        self._disconnect_all_phase_signals()
+        self._queue_active = False
         self._clear_active()
         if self._win is not None and hasattr(self._win, "_show_error_dialogs"):
             restore = (
