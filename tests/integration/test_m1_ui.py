@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
 from PySide6.QtCore import QEventLoop
 from PySide6.QtWidgets import QApplication
 
@@ -42,6 +43,7 @@ def _spin_until(
     return False
 
 
+@pytest.mark.serial_watchdog
 def test_ui_open_scrub_coalesce_playback_range_inspector_and_close(
     vmt_data_dir: Path,
     synthetic_clip_factory: Callable[..., Path],

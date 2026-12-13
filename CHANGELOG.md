@@ -3,16 +3,14 @@
 All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
 ## [0.3.0] - 2026-12-12 (pre-audit RC draft)
 
 ### Added
-- `v0.3-C` (branch `v0.3-v0.4-ember`, pre-audit RC draft — not tagged; see `docs/RELEASE_NOTES_v0.3.0.md`): Windows GitHub Actions CI workflow + `serial_watchdog` marker isolating T-U01 (threshold unchanged); cooperative `GpuWorker` matte cancel via reader-thread fast-path (real-GPU T-U02: matte `0.166 s` same-PID, ping OK); `APP_VERSION` bumped to `0.3.0` with packaging polish (launcher/installer); frozen portable build verified empty-cache (`E-M51`: ok, 0 leaks, C:\ untouched, cold `1.147 s`); 10/10 M7 regression (max NVML `1652.0 MB`, C10 lost `50`); full split pytest PASS (`234` parallel + `1` serial watchdog).
-
-## [Unreleased]
-
-### Added
-- `v0.3-B` (branch `v0.3`, uncommitted for review; `CR-10`, `E-M50`): Added unified persistent `GpuWorker` (`role='gpu'`, `src/vmt/workers/gpu.py`) keeping PyTorch/CUDA warm across `Track <-> Matte` switches with strict `D-07` in-place model unload (`T-P06` pre-warmed 24f `C9` cut from `17.71 s` -> **`10.59 s`**, `matte_load 1.67 s` vs `7.86 s`); added clean-room EdgeTAM black-frame/collapse memory gating (`src/vmt/pipeline/memory_gate.py`), cutting `C10` lost frames from **`166` -> `10`** at `5.94 fps`.
-- `v0.3-A` (committed `b0fcd23` on branch `v0.3`; `E-M49`): Added `src/vmt/pipeline/compositing.py` (clean-room 2-pass blur-fusion Foreground Color Decontamination, non-destructive `Feather`/`Choke`/`Matte Gamma`, Straight vs Premultiplied RGBA); added live Edge Finishing sliders + `De-fringe Preview` in `InspectorPanel` & `ViewerWidget` (`1.37 ms` p95) with `.vmt.json` persistence; wired export baking, `-alpha_bits 16` ProRes 4444, Straight/Premultiplied option, and `png16_sequence` (`gray16be`) preset; added `"Lock & Re-Track Span"` (`Shift+R`), `Box (R)` shortcut, and `MaskStore` `RLock` thread-safety.
+- `v0.3-C` (branch `v0.3-v0.4-ember`, pre-audit RC draft — not tagged; see `docs/RELEASE_NOTES_v0.3.0.md`): Windows GitHub Actions CI workflow + `serial_watchdog` marker isolating `100 ms` UI watchdog tests (threshold unchanged); cooperative `GpuWorker` matte cancel via reader-thread fast-path with immediate `started` ack and cancel-before-dispatch protection (real-GPU T-U02: matte `0.166 s` same-PID, ping OK); `APP_VERSION` bumped to `0.3.0` with packaging polish (unified `gpu` role in `--smoke-gpu`, installer version); frozen portable build verified empty-cache (`E-M51`: ok, 0 leaks, C:\ untouched, cold `1.147 s`); 10/10 M7 regression (max NVML `1652.0 MB`, C10 lost `50`).
+- `v0.3-B` (`CR-10`, `CR-11`, `E-M50`): Added unified persistent `GpuWorker` (`role='gpu'`, `src/vmt/workers/gpu.py`) keeping PyTorch/CUDA warm across `Track <-> Matte` switches with strict `D-07` in-place model unload (`T-P06` pre-warmed 24f `C9` cut from `17.71 s` -> **`10.59 s`**, `matte_load 1.67 s` vs `7.86 s`); added clean-room EdgeTAM black-frame/collapse memory gating (`src/vmt/pipeline/memory_gate.py`) with true-luma + SAM2 `output_dict` eviction, cutting canonical `C10` lost frames from **`166` -> `50`** (`-70%`, `< 15` deferred via `CR-11`).
+- `v0.3-A` (committed `b0fcd23` on branch `v0.3`; `E-M49`): Added `src/vmt/pipeline/compositing.py` (clean-room 2-pass blur-fusion Foreground Color Decontamination, non-destructive `Feather`/`Choke`/`Matte Gamma`, Straight vs Premultiplied RGBA); added live Edge Finishing sliders + `De-fringe Preview` in `InspectorPanel` & `ViewerWidget` (`1.37 ms` p95) with `.vmt.json` persistence; wired export baking, `-alpha_bits 16` ProRes 4444, Straight/Premultiplied option, and `png16_sequence` (`gray16be`) preset; added `"Lock & Re-Track Span"` (`Shift+R`), `Box (R)` shortcut, and full `MaskStore` `RLock` thread-safety.
 
 ## [0.2.0] - 2026-12-11
 

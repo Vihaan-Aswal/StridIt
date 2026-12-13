@@ -50,14 +50,13 @@
 
 ## Known caveats
 
-- **C10 `< 15` stretch target PARTIAL / DEFERRED TO CR**: canonical lost is 50, not <15.
-  Frame f97 collapses even on a fresh-init session at f72 (SAM2-internal, proven by
+- **C10 `< 15` stretch target deferred via `CR-11`**: canonical lost is 50 (`166 -> 50`, -70%),
+  not <15. Frame f97 collapses even on a fresh-init session at f72 (SAM2-internal, proven by
   no-eviction control), so gating alone cannot reach <15 on this clip.
 - **Size-gate units**: 4.40 GiB / 2.75 GiB gates pass under the project's binary-GiB
   convention (build-script reporting); under a decimal-GB reading the same bytes are
   4.6866 GB / 2.9453 GB. Bundle composition is essentially unchanged from v0.2.0 (+26,317 B).
 - **ISCC.exe not installed**: the Inno Setup installer was not built; only the portable
   onedir bundle + ZIP were produced and verified.
-- **`--smoke-gpu` uses separate tracker/matting roles** (launcher frozen smoke path),
-  so the frozen smoke does not exercise the unified `gpu` dispatch; the app itself
-  routes through `role="gpu"`.
+- **`--smoke-gpu` unified `role="gpu"`**: updated post-build to exercise the unified `gpu`
+  worker role (requires a fresh frozen `VMT.exe` build before tagging `v0.3.0`).

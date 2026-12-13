@@ -105,7 +105,13 @@ def _run_smoke_gpu(
     from vmt.core.identity import shm_block_name
     from vmt.core.ipc_schemas import MatteRunChunkShmCmd, MediaCropChunkShmCmd
     from vmt.core.protocol import Message
-    from vmt.core.shm import FrameDescriptor, ShmChunkBuffer, ShmSenderChannel, read_shm_frame
+    from vmt.core.shm import (
+        FrameDescriptor,
+        ShmChunkBuffer,
+        ShmSenderChannel,
+        plan_shm_frame_count,
+        read_shm_frame,
+    )
     from vmt.core.supervisor import WorkerSupervisor, build_worker_command
     from vmt.pipeline.fidelity import verify_fidelity
     from vmt.pipeline.matting import (
@@ -154,12 +160,12 @@ def _run_smoke_gpu(
     active_sup: list[WorkerSupervisor] = []
 
     def _on_event(role: str, msg: Message) -> None:
-        if role == "tracker":
+        if role == "gpu":
             if msg.name == "track.mask":
                 desc = FrameDescriptor.from_dict(msg.payload["mask"])
                 raw = read_shm_frame(desc)
                 if active_sup:
-                    active_sup[0].send_command("tracker", "shm.ack", {"shm": desc.shm})
+                    active_sup[0].send_command("gpu", "shm.ack", {"shm": desc.shm})
                 arr = np.frombuffer(raw, dtype=np.uint8).reshape((desc.h, desc.w)).copy()
                 with mask_lock:
                     tracked_masks[int(msg.payload["frame"])] = arr
@@ -168,8 +174,7 @@ def _run_smoke_gpu(
             elif msg.name == "track.error":
                 track_err.update(msg.payload)
                 track_done.set()
-        elif role == "matting":
-            if msg.name == "matte.done":
+            elif msg.name == "matte.done":
                 matte_done.set()
             elif msg.name == "matte.error":
                 matte_err.update(msg.payload)
@@ -200,16 +205,14 @@ def _run_smoke_gpu(
                 {"start": 0, "count": total_frames, "dir": str(seg_dir)},
             ).result(timeout=60.0)
 
-            # Tracker (D-07: sole GPU worker)
+            # Unified persistent GPU worker (CR-10 / D-07: single model loaded at a time)
             t_track = time.perf_counter()
-            sup.start_worker("tracker", handshake_timeout=30.0)
-            worker_pids["tracker"] = sup.get_pid("tracker")
-            sup.send_command("tracker", "track.load", {"session_id": "m6ftrk"}).result(
-                timeout=120.0
-            )
+            sup.start_worker("gpu", handshake_timeout=30.0)
+            worker_pids["gpu"] = sup.get_pid("gpu")
+            sup.send_command("gpu", "track.load", {"session_id": "m6ftrk"}).result(timeout=120.0)
             open_seg = (
                 sup.send_command(
-                    "tracker",
+                    "gpu",
                     "track.open_segment",
                     {"dir": str(seg_dir), "start": 0, "count": total_frames},
                 )
@@ -231,7 +234,7 @@ def _run_smoke_gpu(
             )
             p_res = (
                 sup.send_command(
-                    "tracker",
+                    "gpu",
                     "track.prompt",
                     {"frame": 0, "points": [{"x": px, "y": py, "label": 1}]},
                 )
@@ -240,14 +243,14 @@ def _run_smoke_gpu(
             )
             p_desc = FrameDescriptor.from_dict(p_res["mask"])
             p_raw = read_shm_frame(p_desc)
-            sup.send_command("tracker", "shm.ack", {"shm": p_desc.shm}).result(timeout=5.0)
+            sup.send_command("gpu", "shm.ack", {"shm": p_desc.shm}).result(timeout=5.0)
             tracked_masks[0] = (
                 np.frombuffer(p_raw, dtype=np.uint8).reshape((p_desc.h, p_desc.w)).copy()
             )
 
             track_done.clear()
             sup.send_command(
-                "tracker",
+                "gpu",
                 "track.propagate",
                 {"from": 0, "to": total_frames - 1, "direction": "forward"},
             ).result(timeout=15.0)
@@ -255,13 +258,10 @@ def _run_smoke_gpu(
                 raise RuntimeError("Tracker propagation timed out")
             if track_err:
                 raise RuntimeError(f"Tracker error: {track_err}")
-            sup.send_command("tracker", "track.close_segment", {}).result(timeout=10.0)
+            sup.send_command("gpu", "track.close_segment", {}).result(timeout=10.0)
             track_s = time.perf_counter() - t_track
 
-            # Stop tracker before starting matting (D-07)
-            sup.stop_worker("tracker")
-
-            # Plan matting chunks
+            # Plan matting chunks with dynamic 512 MiB SHM cap
             plans = plan_matting_chunks(
                 0,
                 total_frames - 1,
@@ -271,14 +271,31 @@ def _run_smoke_gpu(
                 src_w,
                 src_h,
                 budget_mp=0.42,
-                chunk_length=48,
+                chunk_length=32,
             )
+            worst = max(
+                (c for c in plans if not c.empty and c.crop_box is not None),
+                key=lambda c: c.matte_w * c.matte_h,
+                default=None,
+            )
+            if worst is not None:
+                capped = plan_shm_frame_count(worst.matte_w, worst.matte_h, 32)
+                if capped < 32:
+                    plans = plan_matting_chunks(
+                        0,
+                        total_frames - 1,
+                        tracked_masks.get,
+                        proxy_w,
+                        proxy_h,
+                        src_w,
+                        src_h,
+                        budget_mp=0.42,
+                        chunk_length=capped,
+                    )
 
-            # Matting (D-07: sole GPU worker)
+            # Matting on the SAME persistent GPU worker (CR-10 in-place EdgeTAM unload)
             t_matte = time.perf_counter()
-            sup.start_worker("matting", handshake_timeout=30.0)
-            worker_pids["matting"] = sup.get_pid("matting")
-            sup.send_command("matting", "matte.load", {"budget_mp": 0.42}).result(timeout=120.0)
+            sup.send_command("gpu", "matte.load", {"budget_mp": 0.42}).result(timeout=120.0)
 
             full_alphas: dict[int, np.ndarray[Any, np.dtype[np.uint8]]] = {}
             for cidx, plan in enumerate(plans):
@@ -345,7 +362,7 @@ def _run_smoke_gpu(
                     matte_done.clear()
                     matte_err.clear()
                     sup.send_command(
-                        "matting",
+                        "gpu",
                         "matte.run_chunk_shm",
                         MatteRunChunkShmCmd(
                             in_shm=in_buf.name,
@@ -380,7 +397,7 @@ def _run_smoke_gpu(
                         full_alphas[g_idx] = pasted
 
             matte_s = time.perf_counter() - t_matte
-            sup.stop_worker("matting")
+            sup.stop_worker("gpu")
 
             # Export ProRes 422 HQ gray
             t_exp = time.perf_counter()
@@ -421,9 +438,7 @@ def _run_smoke_gpu(
             sup.stop_worker("export")
             sup.stop_worker("media")
 
-            still_running = [
-                r for r in ("media", "tracker", "matting", "export") if sup.is_running(r)
-            ]
+            still_running = [r for r in ("media", "gpu", "export") if sup.is_running(r)]
 
         fidelity = verify_fidelity(
             info,
@@ -440,7 +455,7 @@ def _run_smoke_gpu(
                 and min(semi_counts) > 0
             ),
             "frozen": bool(getattr(sys, "frozen", False)),
-            "worker_cmd_sample": build_worker_command("tracker"),
+            "worker_cmd_sample": build_worker_command("gpu"),
             "worker_pids": worker_pids,
             "still_running_workers": still_running,
             "frames": total_frames,

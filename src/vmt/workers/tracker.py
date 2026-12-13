@@ -255,8 +255,8 @@ class TrackerWorker(WorkerBase):
         from hydra.core.global_hydra import GlobalHydra
         from sam2.build_sam import build_sam2_video_predictor  # type: ignore[import-not-found]
 
-        if not GlobalHydra.instance().is_initialized():
-            initialize_config_module("sam2", version_base="1.2")
+        GlobalHydra.instance().clear()
+        initialize_config_module("sam2", version_base="1.2")
 
         with guard.guard_cuda_oom(), _offline_timm_backbone():
             try:

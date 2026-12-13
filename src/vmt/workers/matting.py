@@ -58,13 +58,6 @@ def _req_int(payload: dict[str, Any], key: str) -> int:
     return val
 
 
-def _req_str(payload: dict[str, Any], key: str) -> str:
-    val = payload.get(key)
-    if not isinstance(val, str) or not val.strip():
-        raise BadInputError(f"'{key}' must be a non-empty string")
-    return val
-
-
 def _percentile(values: list[float], pct: float) -> float:
     if not values:
         return 0.0
@@ -330,35 +323,59 @@ class MattingWorker(WorkerBase):
     def run(self) -> int:
         """Run IPC reader on a background thread so all CUDA matting runs on main thread."""
         self._logger.info("Worker %s started (pid=%d)", self.role, os.getpid())
-        cmd_queue: queue.Queue[Message | None] = queue.Queue()
+        cmd_queue: queue.Queue[tuple[Message, int] | None] = queue.Queue()
+        seq_lock = threading.Lock()
+        cancel_seq = 0
+
+        def _safe_send(reply: Message) -> bool:
+            try:
+                self.send(reply)
+            except (BrokenPipeError, OSError):
+                self._stop = True
+                self._cancel_event.set()
+                return False
+            return True
 
         def _reader() -> None:
+            nonlocal cancel_seq
             try:
                 while not self._stop:
                     try:
                         msg = read_message(self._stdin)
                     except BadInputError as exc:
                         self._logger.warning("Malformed IPC message: %s", exc.detail)
-                        self.send(make_error_from_exception("sys.protocol", None, exc))
+                        _safe_send(make_error_from_exception("sys.protocol", None, exc))
                         break
                     if msg is None:
                         self._logger.info("stdin closed; exiting worker %s cleanly", self.role)
+                        self._stop = True
                         self._cancel_event.set()
                         break
 
                     if msg.name == "matte.cancel":
-                        self._cancel_event.set()
-                        self.send(make_result(msg.name, msg.id, {"cancelled": True}))
+                        with seq_lock:
+                            cancel_seq += 1
+                            self._cancel_event.set()
+                        if not _safe_send(make_result(msg.name, msg.id, {"cancelled": True})):
+                            break
                         continue
                     if msg.name == "sys.heartbeat":
-                        self.send(make_result(msg.name, msg.id, {"ok": True, "pid": os.getpid()}))
+                        if not _safe_send(
+                            make_result(msg.name, msg.id, {"ok": True, "pid": os.getpid()})
+                        ):
+                            break
                         continue
                     if msg.name == "sys.shutdown":
                         self._cancel_event.set()
                         self._stop = True
-                        self.send(make_result(msg.name, msg.id, {"ok": True}))
+                        _safe_send(make_result(msg.name, msg.id, {"ok": True}))
                         break
-                    cmd_queue.put(msg)
+                    if msg.name == "matte.run_chunk_shm":
+                        with seq_lock:
+                            snap_seq = cancel_seq
+                        cmd_queue.put((msg, snap_seq))
+                    else:
+                        cmd_queue.put((msg, 0))
             finally:
                 cmd_queue.put(None)
 
@@ -367,9 +384,10 @@ class MattingWorker(WorkerBase):
 
         try:
             while True:
-                msg = cmd_queue.get()
-                if msg is None:
+                item = cmd_queue.get()
+                if item is None or self._stop:
                     break
+                msg, enqueued_seq = item
                 handler = self._handlers.get(msg.name)
                 if handler is None:
                     self.send(
@@ -401,7 +419,9 @@ class MattingWorker(WorkerBase):
                             {"started": True, "out_shm": shm_cmd.out_shm, "count": shm_cmd.count},
                         )
                     )
-                    self._run_chunk_shm_sync(shm_cmd)
+                    with seq_lock:
+                        should_clear = cancel_seq == enqueued_seq
+                    self._run_chunk_shm_sync(shm_cmd, clear_cancel=should_clear)
                     continue
 
                 try:
@@ -466,9 +486,10 @@ class MattingWorker(WorkerBase):
         self._chunk_thread.start()
         return {"started": True, "out_shm": cmd.out_shm, "count": cmd.count}
 
-    def _run_chunk_shm_sync(self, cmd: MatteRunChunkShmCmd) -> None:
+    def _run_chunk_shm_sync(self, cmd: MatteRunChunkShmCmd, *, clear_cancel: bool = True) -> None:
         assert self._matter is not None and self._guard is not None
-        self._cancel_event.clear()
+        if clear_cancel:
+            self._cancel_event.clear()
         self._chunk_running.set()
         frame_times_ms: list[float] = []
         t_start = time.perf_counter()
@@ -527,7 +548,11 @@ class MattingWorker(WorkerBase):
             "matte.done",
             {
                 "out_shm": cmd.out_shm,
-                "count": len(frame_times_ms) if frame_times_ms else cmd.count,
+                "count": (
+                    0
+                    if (self._cancel_event.is_set() and not frame_times_ms)
+                    else (len(frame_times_ms) if frame_times_ms else cmd.count)
+                ),
                 "cancelled": self._cancel_event.is_set(),
                 "med_ms": med_ms,
                 "p95_ms": p95_ms,

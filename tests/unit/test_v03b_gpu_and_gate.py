@@ -183,21 +183,28 @@ import time
 from vmt.workers.gpu import GpuWorker
 
 gw = GpuWorker()
+gw._matting._matter = object()
+gw._matting._guard = object()
 
 
-def fake_sync(cmd):
+def fake_sync(cmd, *, clear_cancel=True):
+    if clear_cancel:
+        gw._matting._cancel_event.clear()
     sys.stderr.write("FAKE_LOOP_STARTED\\n")
     sys.stderr.flush()
-    deadline = time.time() + 30.0
-    while time.time() < deadline:
-        if gw._matting._cancel_event.is_set():
-            break
-        time.sleep(0.01)
+    ran = 0
+    if not gw._matting._cancel_event.is_set():
+        deadline = time.time() + 30.0
+        while time.time() < deadline:
+            if gw._matting._cancel_event.is_set():
+                break
+            ran += 1
+            time.sleep(0.01)
     gw.emit_event(
         "matte.done",
         {
             "out_shm": cmd.out_shm,
-            "count": cmd.count,
+            "count": 0 if (gw._matting._cancel_event.is_set() and ran == 0) else cmd.count,
             "cancelled": bool(gw._matting._cancel_event.is_set()),
             "med_ms": 0.0,
             "p95_ms": 0.0,
@@ -294,6 +301,10 @@ def test_gpu_worker_run_reads_matte_cancel_while_chunk_blocked() -> None:
                 "warmup": 0,
             },
         )
+        run_reply = _wait_for("res", "matte.run_chunk_shm")
+        assert run_reply.reply_to == run_cmd.id
+        assert run_reply.payload.get("started") is True
+
         assert loop_started.wait(timeout=15.0), (
             f"fake loop never started; stderr={stderr_lines[-5:]}"
         )
@@ -304,10 +315,6 @@ def test_gpu_worker_run_reads_matte_cancel_while_chunk_blocked() -> None:
 
         done = _wait_for("evt", "matte.done")
         assert done.payload.get("cancelled") is True
-
-        run_reply = _wait_for("res", "matte.run_chunk_shm")
-        assert run_reply.reply_to == run_cmd.id
-        assert run_reply.payload.get("started") is True
 
         _send("sys.heartbeat", {})
         pong = _wait_for("res", "sys.heartbeat")
@@ -339,3 +346,181 @@ def test_plan_shm_frame_count_caps_huge_crop_and_preserves_ultra_fit() -> None:
         plan_shm_frame_count(100, 0, 48)
     with pytest.raises(BadInputError):
         plan_shm_frame_count(100, 100, 0)
+
+
+_GPU_CANCEL_BEFORE_DISPATCH_SNIPPET = """
+import sys
+import time
+
+from vmt.workers.gpu import GpuWorker
+
+gw = GpuWorker()
+gw._matting._matter = object()
+gw._matting._guard = object()
+
+
+def slow_ping(_msg):
+    sys.stderr.write("BLOCKING_HANDLER\\n")
+    sys.stderr.flush()
+    time.sleep(0.25)
+    return {"ok": True}
+
+
+def fake_sync(cmd, *, clear_cancel=True):
+    if clear_cancel:
+        gw._matting._cancel_event.clear()
+    cancelled = bool(gw._matting._cancel_event.is_set())
+    gw.emit_event(
+        "matte.done",
+        {
+            "out_shm": cmd.out_shm,
+            "count": 0 if cancelled else cmd.count,
+            "cancelled": cancelled,
+            "med_ms": 0.0,
+            "p95_ms": 0.0,
+            "peak_vram_bytes": 0,
+            "nvml_used_bytes": 0,
+        },
+    )
+
+
+gw.register("test.block", slow_ping)
+gw._matting._run_chunk_shm_sync = fake_sync
+raise SystemExit(gw.run())
+"""
+
+
+def test_gpu_worker_cancel_before_dispatch_and_shutdown_drops_queued() -> None:
+    """Cancel arriving while matte.run_chunk_shm is queued is never cleared on dispatch,
+    and sys.shutdown exits cleanly without executing trailing queued commands."""
+    src_dir = Path(__file__).resolve().parents[2] / "src"
+    env = dict(os.environ)
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = str(src_dir) + (os.pathsep + existing if existing else "")
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _GPU_CANCEL_BEFORE_DISPATCH_SNIPPET],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    inbox: queue.Queue[Message] = queue.Queue()
+    blocked_started = threading.Event()
+
+    def _reader() -> None:
+        while True:
+            try:
+                msg = read_message(proc.stdout)  # type: ignore[arg-type]
+            except Exception:
+                return
+            if msg is None:
+                return
+            inbox.put(msg)
+
+    def _stderr_reader() -> None:
+        assert proc.stderr is not None
+        for raw in proc.stderr:
+            if "BLOCKING_HANDLER" in raw.decode("utf-8", errors="replace"):
+                blocked_started.set()
+
+    threading.Thread(target=_reader, daemon=True).start()
+    threading.Thread(target=_stderr_reader, daemon=True).start()
+
+    def _send(name: str, payload: dict[str, Any]) -> Message:
+        cmd = make_command(name, payload)
+        write_message(proc.stdin, cmd)  # type: ignore[arg-type]
+        return cmd
+
+    def _wait_for(kind: str, name: str, timeout_s: float = 15.0) -> Message:
+        deadline = time.monotonic() + timeout_s
+        while True:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, f"timed out waiting {kind}/{name}"
+            msg = inbox.get(timeout=remaining)
+            if msg.kind == kind and msg.name == name:
+                return msg
+
+    try:
+        _send("test.block", {})
+        assert blocked_started.wait(timeout=15.0)
+        # Queue matte.run_chunk_shm and immediately cancel it BEFORE main thread pops it.
+        _send(
+            "matte.run_chunk_shm",
+            {
+                "in_shm": "in",
+                "seed_shm": "seed",
+                "out_shm": "out",
+                "w": 8,
+                "h": 8,
+                "count": 4,
+                "warmup": 0,
+            },
+        )
+        _send("matte.cancel", {})
+        cancel_reply = _wait_for("res", "matte.cancel")
+        assert cancel_reply.payload.get("cancelled") is True
+
+        done = _wait_for("evt", "matte.done")
+        assert done.payload.get("cancelled") is True
+        assert done.payload.get("count") == 0
+
+        # Queue another command then immediately sys.shutdown -> exits 0 promptly.
+        _send("sys.shutdown", {})
+        sd = _wait_for("res", "sys.shutdown")
+        assert sd.payload.get("ok") is True
+        assert proc.wait(timeout=15.0) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10.0)
+
+
+def test_mask_store_concurrent_rlock_safety(tmp_path: Path) -> None:
+    """Concurrent alpha/crop_alpha/delete/clear calls on MaskStore stay thread-safe."""
+    import numpy as np
+
+    from vmt.pipeline.mask_store import CropAlphaEntry, MaskStore
+
+    store = MaskStore(tmp_path / "sess", width=16, height=16)
+    alpha = np.full((16, 16), 128, dtype=np.uint8)
+    crop_entry = CropAlphaEntry(
+        alpha_u8=np.full((8, 8), 200, dtype=np.uint8),
+        crop_box=(0, 0, 8, 8),
+        full_w=16,
+        full_h=16,
+    )
+    errors: list[BaseException] = []
+
+    def _writer() -> None:
+        try:
+            for i in range(25):
+                f = i % 6
+                store.put_alpha(f, alpha)
+                store.put_crop_alphas_batch({f: crop_entry})
+                if i % 5 == 0:
+                    store.delete_frames_batch((f,))
+        except BaseException as exc:
+            errors.append(exc)
+
+    def _reader() -> None:
+        try:
+            for i in range(40):
+                f = i % 6
+                _ = store.has_alpha(f)
+                _ = store.get_alpha(f)
+                _ = store.has_crop_alpha(f)
+                _ = store.get_crop_alpha(f)
+                _ = store.disk_usage_bytes()
+        except BaseException as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=_writer)
+    t2 = threading.Thread(target=_reader)
+    t1.start()
+    t2.start()
+    t1.join(timeout=15.0)
+    t2.join(timeout=15.0)
+    assert errors == []
+    store.clear_alpha()
+    assert store.has_alpha(0) is False
