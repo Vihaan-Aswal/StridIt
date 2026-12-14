@@ -42,6 +42,14 @@ _MIN_FREE_BYTES = 4096
 _SILENCE_SLACK_BYTES = 8192
 
 
+def _sanitize_time_s(value: float) -> float:
+    """Clamp non-finite or negative media times to ``0.0``."""
+    val = float(value)
+    if not math.isfinite(val) or val <= 0.0:
+        return 0.0
+    return val
+
+
 def compute_audio_time_s(
     anchor_media_time_s: float, processed_usecs: int, playing: bool
 ) -> float | None:
@@ -89,13 +97,17 @@ class _PcmRingBuffer:
             return accepted
 
     def pop(self, max_bytes: int) -> bytes:
+        data, _ = self.pop_or_eof(max_bytes)
+        return data
+
+    def pop_or_eof(self, max_bytes: int) -> tuple[bytes, bool]:
         with self._lock:
             count = min(max_bytes, len(self._buf))
             if count <= 0:
-                return b""
+                return b"", self._eof
             out = bytes(self._buf[:count])
             del self._buf[:count]
-            return out
+            return out, self._eof
 
     def clear(self) -> None:
         with self._lock:
@@ -132,15 +144,12 @@ class _RingIODevice(QIODevice):
     def readData(self, maxlen: int) -> bytes:
         if maxlen <= 0:
             return b""
-        data = self._ring.pop(maxlen)
-        if len(data) < maxlen and not self._ring.is_eof:
+        data, is_eof = self._ring.pop_or_eof(maxlen)
+        if len(data) < maxlen and not is_eof:
             # Producer is still filling (or seek gap): feed silence so the
             # sink clock keeps advancing in real time instead of stalling.
             data += b"\x00" * (maxlen - len(data))
         return data
-
-    def open(self, mode: QIODevice.OpenModeFlag) -> bool:
-        return super().open(mode)
 
 
 class AudioPlayer(QObject):
@@ -178,6 +187,8 @@ class AudioPlayer(QObject):
         # every generation check fails, so it discards work and exits).
         self._producer_generation = 0
         self._producer_stop: threading.Event | None = None
+        self._producer_wake: threading.Event | None = None
+        self._seek_epoch = 0
         self._playing = False
         self._sink_was_active = False
         self._anchor_media_time_s = 0.0
@@ -196,7 +207,7 @@ class AudioPlayer(QObject):
             fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
             if not fmt.isValid():
                 return
-            sink = QAudioSink(fmt, self)
+            sink = QAudioSink(output, fmt, self)
             sink.setVolume(self.effective_volume)
             self._sink = sink
         except Exception:  # headless/CI: silent no-op, never crash, no spam
@@ -289,6 +300,7 @@ class AudioPlayer(QObject):
         self._ring.clear()
         src = Path(path)
         stop_event = threading.Event()
+        wake_event = threading.Event()
         with self._state_lock:
             self._producer_generation += 1
             generation = self._producer_generation
@@ -296,10 +308,11 @@ class AudioPlayer(QObject):
             self._pending_seek_s = None
             self._has_audio_known = None
             self._producer_stop = stop_event
+            self._producer_wake = wake_event
         self._anchor_media_time_s = 0.0
         thread = threading.Thread(
             target=self._producer_loop,
-            args=(src, generation, stop_event),
+            args=(src, generation, stop_event, wake_event),
             name="vmt-audio-producer",
             daemon=True,
         )
@@ -330,20 +343,26 @@ class AudioPlayer(QObject):
         """Alias for :meth:`close` (window-shutdown teardown)."""
         self.close()
 
-    def _invalidate_producer(self) -> tuple[threading.Thread | None, threading.Event | None]:
-        """Bump the generation and detach the current producer's stop event."""
+    def _invalidate_producer(
+        self,
+    ) -> tuple[threading.Thread | None, threading.Event | None, threading.Event | None]:
+        """Bump the generation and detach the current producer's stop/wake events."""
         with self._state_lock:
             self._producer_generation += 1
             thread = self._producer_thread
             stop_event = self._producer_stop
+            wake_event = self._producer_wake
             self._producer_thread = None
             self._producer_stop = None
-            return thread, stop_event
+            self._producer_wake = None
+            return thread, stop_event, wake_event
 
     def _stop_producer(self) -> None:
-        thread, stop_event = self._invalidate_producer()
+        thread, stop_event, wake_event = self._invalidate_producer()
         if stop_event is not None:
             stop_event.set()
+        if wake_event is not None:
+            wake_event.set()
         if thread is not None:
             # Bounded join (<= 0.5 s): on timeout the generation token has
             # already invalidated that producer, so it exits on its next
@@ -376,12 +395,16 @@ class AudioPlayer(QObject):
         with self._state_lock:
             if self._has_audio_known is False:
                 return False
-        start = max(0.0, float(start_time_s))
+        start = _sanitize_time_s(start_time_s)
         self._anchor_media_time_s = start
         self._sink_was_active = False
         self._ring.clear()
         with self._state_lock:
+            self._seek_epoch += 1
             self._pending_seek_s = start
+            wake = self._producer_wake
+        if wake is not None:
+            wake.set()
         try:
             self._sink.stop()
             if not self._device.isOpen():
@@ -407,12 +430,19 @@ class AudioPlayer(QObject):
 
     def seek(self, time_s: float) -> float:
         """Flush stale ring PCM, re-anchor, and restart the sink if playing."""
-        target = max(0.0, float(time_s))
+        target = _sanitize_time_s(time_s)
         self._anchor_media_time_s = target
-        self._ring.clear()
         with self._state_lock:
-            if self._source_path is not None:
-                self._pending_seek_s = target
+            no_audio = self._has_audio_known is False
+            if not no_audio:
+                self._seek_epoch += 1
+                if self._source_path is not None:
+                    self._pending_seek_s = target
+            wake = self._producer_wake
+        if not no_audio:
+            self._ring.clear()
+            if wake is not None:
+                wake.set()
         if self._playing and self._sink is not None:
             try:
                 self._sink.stop()
@@ -470,7 +500,13 @@ class AudioPlayer(QObject):
 
     # -- producer thread (exclusively owns the reader; never touches Qt) ---
 
-    def _producer_loop(self, path: Path, generation: int, stop_event: threading.Event) -> None:
+    def _producer_loop(
+        self,
+        path: Path,
+        generation: int,
+        stop_event: threading.Event,
+        wake_event: threading.Event,
+    ) -> None:
         reader: AudioTrackReader | None = None
         try:
             reader = AudioTrackReader(path)
@@ -481,23 +517,15 @@ class AudioPlayer(QObject):
                     self._has_audio_known = reader.has_audio
             if not reader.has_audio:
                 self._ring.set_eof()
-                while not stop_event.wait(0.05):
-                    if not self._producer_is_current(generation, stop_event):
-                        return
-                    with self._state_lock:
-                        if generation != self._producer_generation:
-                            return
-                        pending = self._pending_seek_s
-                        self._pending_seek_s = None
-                    if pending is not None:
-                        self._ring.set_eof()
                 return
             while self._producer_is_current(generation, stop_event):
+                wake_event.clear()
                 with self._state_lock:
                     if generation != self._producer_generation:
                         return
                     pending = self._pending_seek_s
                     self._pending_seek_s = None
+                    epoch = self._seek_epoch
                 if pending is not None:
                     if not self._producer_is_current(generation, stop_event):
                         return
@@ -506,26 +534,29 @@ class AudioPlayer(QObject):
                 cap = MAX_RING_BYTES if self._playing else _PAUSED_RING_BYTES
                 free = cap - self._ring.size
                 if free < _MIN_FREE_BYTES:
-                    stop_event.wait(0.05)
+                    wake_event.wait(0.05)
                     continue
                 frames = min(_CHUNK_FRAMES, free // _BYTES_PER_FRAME)
                 pcm = reader.read_pcm(frames)
                 if not self._producer_is_current(generation, stop_event):
                     return  # superseded mid-read: discard, never push
+                with self._state_lock:
+                    if epoch != self._seek_epoch:
+                        continue  # seek arrived mid-read: discard stale PCM
                 if pcm.shape[0] == 0:
                     self._ring.set_eof()
-                    stop_event.wait(0.05)
+                    wake_event.wait(0.05)
                     continue
                 self._ring.push(pcm.tobytes())
         except Exception:
             # The reader already degrades corrupt input to no-audio; any
             # residual failure simply ends the producer (silent fallback).
             logger.debug("audio: producer stopped", exc_info=True)
+            with self._state_lock:
+                if generation == self._producer_generation and self._source_path == path:
+                    self._has_audio_known = False
         finally:
             with self._state_lock:
                 self._producer_threads.discard(threading.current_thread())
             if reader is not None:
                 reader.close()
-                with self._state_lock:
-                    if generation == self._producer_generation and self._source_path == path:
-                        self._has_audio_known = reader.has_audio

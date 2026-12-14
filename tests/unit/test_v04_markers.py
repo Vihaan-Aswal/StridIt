@@ -15,8 +15,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from vmt.pipeline.markers import (
     TimelineMarker,
     build_markers,
-    export_markers_edl,
-    export_markers_xml,
     filter_markers,
     frames_to_timecode,
     nominal_fps,
@@ -210,15 +208,6 @@ def test_atomic_write_xml_no_partial_leftovers(tmp_path: Path) -> None:
     assert list(tmp_path.rglob("*.partial")) == []
 
 
-def test_export_helpers_write_only_when_dest_given(tmp_path: Path) -> None:
-    dest = tmp_path / "out.edl"
-    text = export_markers_edl(_sample_markers(), 24.0, dest=dest)
-    assert dest.read_text(encoding="utf-8") == text
-    xml_text = export_markers_xml(_sample_markers(), 24.0)
-    assert ET.fromstring(xml_text).tag == "xmeml"
-    assert list(tmp_path.rglob("*.partial")) == []
-
-
 # -- module boundaries ------------------------------------------------------
 
 
@@ -255,6 +244,9 @@ def test_marker_export_dialog_counts_and_empty_guard() -> None:
     assert dialog.selected_format() == "edl"
     assert dialog.marker_count() == 3
     assert dialog.count_label.text() == "3 marker(s) selected"
+    assert "(1)" in dialog.scene_cuts_check.text()
+    assert "(1)" in dialog.flicker_check.text()
+    assert "(1)" in dialog.locked_check.text()
 
     dialog.flicker_check.setChecked(False)
     assert dialog.marker_count() == 2

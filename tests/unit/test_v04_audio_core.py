@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import math
 import subprocess
 from pathlib import Path
 from typing import cast
@@ -225,6 +226,20 @@ def test_seek_accuracy_by_tone_frequency(tone_clip: Path) -> None:
         reader.seek(0.1)
         again = _read_seconds(reader, 0.3)
         assert _estimate_freq(again) == pytest.approx(440.0, abs=40.0)
+
+
+def test_seek_non_finite_and_negative_clamps_safely(tone_clip: Path) -> None:
+    with AudioTrackReader(tone_clip) as reader:
+        assert reader.seek(math.nan) == 0.0
+        assert reader.seek(-math.inf) == 0.0
+        assert reader.seek(-5.0) == 0.0
+        pcm = _read_seconds(reader, 0.2)
+        assert pcm.shape[0] > 0
+        assert _estimate_freq(pcm) == pytest.approx(440.0, abs=40.0)
+        end_target = reader.seek(math.inf)
+        assert end_target == pytest.approx(reader.info.duration_s)
+        assert reader.seek(0.0) == 0.0
+        assert reader.read_pcm(4800).shape[0] > 0
 
 
 def test_nonzero_start_time_shifted_clip(shifted_clip: Path) -> None:

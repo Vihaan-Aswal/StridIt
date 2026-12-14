@@ -189,7 +189,7 @@ def render_markers_edl(
     nominal = nominal_fps(fps)
     start_frames = _parse_start_timecode(start_tc, nominal)
     heading = _edl_safe(title or "") or f"{APP_NAME} Markers"
-    reel = APP_NAME.ljust(8)[:8]
+    reel = _edl_safe(APP_NAME).replace(" ", "")[:8].ljust(8)
     lines = [
         f"TITLE: {heading}",
         "FCM: NON-DROP FRAME",
@@ -265,50 +265,6 @@ def render_markers_xml(
     return ET.tostring(xmeml, encoding="unicode", xml_declaration=True) + "\n"
 
 
-def format_markers_edl(
-    markers: Sequence[TimelineMarker],
-    fps: float,
-    start_tc: str | None = None,
-) -> str:
-    """Alias for :func:`render_markers_edl` returning EDL text only."""
-    return render_markers_edl(markers, fps, start_tc)
-
-
-def format_markers_xml(
-    markers: Sequence[TimelineMarker],
-    fps: float,
-    start_tc: str | None = None,
-) -> str:
-    """Alias for :func:`render_markers_xml` returning XML text only."""
-    return render_markers_xml(markers, fps, start_tc)
-
-
-def export_markers_edl(
-    markers: Sequence[TimelineMarker],
-    fps: float,
-    start_tc: str | None = None,
-    dest: Path | None = None,
-) -> str:
-    """Render EDL text; atomically write it to ``dest`` when given."""
-    text = render_markers_edl(markers, fps, start_tc)
-    if dest is not None:
-        atomic_write_text(Path(dest), text, encoding="utf-8")
-    return text
-
-
-def export_markers_xml(
-    markers: Sequence[TimelineMarker],
-    fps: float,
-    start_tc: str | None = None,
-    dest: Path | None = None,
-) -> str:
-    """Render XML text; atomically write it to ``dest`` when given."""
-    text = render_markers_xml(markers, fps, start_tc)
-    if dest is not None:
-        atomic_write_text(Path(dest), text, encoding="utf-8")
-    return text
-
-
 def write_markers_edl(
     dest: Path,
     markers: Sequence[TimelineMarker],
@@ -316,8 +272,9 @@ def write_markers_edl(
     start_tc: str | None = None,
 ) -> Path:
     """Atomically write CMX 3600 EDL for ``markers`` to ``dest``."""
-    export_markers_edl(markers, fps, start_tc, dest=Path(dest))
-    return Path(dest)
+    target = Path(dest)
+    atomic_write_text(target, render_markers_edl(markers, fps, start_tc), encoding="utf-8")
+    return target
 
 
 def write_markers_xml(
@@ -327,5 +284,6 @@ def write_markers_xml(
     start_tc: str | None = None,
 ) -> Path:
     """Atomically write Resolve/FCP XML for ``markers`` to ``dest``."""
-    export_markers_xml(markers, fps, start_tc, dest=Path(dest))
-    return Path(dest)
+    target = Path(dest)
+    atomic_write_text(target, render_markers_xml(markers, fps, start_tc), encoding="utf-8")
+    return target

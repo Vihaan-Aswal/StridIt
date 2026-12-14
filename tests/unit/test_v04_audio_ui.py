@@ -206,6 +206,8 @@ def test_audio_clock_math_boundaries() -> None:
 
 
 def test_ring_buffer_bounded_push_pop_clear_eof() -> None:
+    assert MAX_RING_BYTES == 8 * 1024 * 1024
+    assert _PcmRingBuffer().capacity == MAX_RING_BYTES
     ring = _PcmRingBuffer(capacity=16)
     assert ring.push(b"0123456789") == 10
     assert ring.size == 10
@@ -213,19 +215,15 @@ def test_ring_buffer_bounded_push_pop_clear_eof() -> None:
     assert ring.size == 16
     assert ring.free_bytes == 0
     assert ring.pop(4) == b"0123"
-    assert ring.pop(100) == b"456789abcdef"
+    assert ring.pop_or_eof(100) == (b"456789abcdef", False)
     assert ring.pop(1) == b""
     ring.set_eof()
+    assert ring.pop_or_eof(4) == (b"", True)
     assert ring.is_eof is True
     ring.push(b"xy")
     ring.clear()
     assert ring.size == 0
     assert ring.is_eof is False
-
-
-def test_ring_capacity_is_8mib() -> None:
-    assert MAX_RING_BYTES == 8 * 1024 * 1024
-    assert _PcmRingBuffer().capacity == MAX_RING_BYTES
 
 
 # -- AudioPlayer: headless, producer, transport -------------------------------
@@ -310,9 +308,48 @@ def test_player_video_only_source_is_noop(video_only_clip: Path) -> None:
         assert player.has_audio is False
         assert player.play(0.0) is False
         assert player.current_audio_time_s() is None
+        # Video-only producer exits immediately instead of idling.
+        assert _wait_until(lambda: not player.producer_alive)
     finally:
         player.close()
     assert player.producer_alive is False
+
+
+def test_player_seek_non_finite_and_epoch_discards_stale_pcm(
+    monkeypatch: pytest.MonkeyPatch, tone_clip: Path
+) -> None:
+    _ensure_app()
+    entered = threading.Event()
+    release = threading.Event()
+    blocked_once = [False]
+    stale_marker = np.full((128, 2), 12345, dtype=np.int16)
+
+    class _SlowFirstRead(AudioTrackReader):
+        def read_pcm(self, max_frames: int) -> NDArray[np.int16]:
+            if not blocked_once[0]:
+                blocked_once[0] = True
+                entered.set()
+                release.wait(timeout=5.0)
+                return stale_marker.copy()
+            result: NDArray[np.int16] = super().read_pcm(max_frames)
+            return result
+
+    monkeypatch.setattr(audio_mod, "AudioTrackReader", _SlowFirstRead)
+    player = AudioPlayer()
+    try:
+        assert player.seek(math.nan) == 0.0
+        assert player.seek(math.inf) == 0.0
+        player.load_source(tone_clip)
+        assert entered.wait(timeout=5.0)
+        # Seek while read_pcm is in flight: stale_marker must be discarded.
+        player.seek(0.5)
+        release.set()
+        assert _wait_until(lambda: player.buffered_bytes > 0)
+        raw = player._ring.pop(stale_marker.nbytes)
+        assert raw != stale_marker.tobytes()
+    finally:
+        release.set()
+        player.close()
 
 
 def test_player_volume_and_mute_clamping() -> None:
@@ -479,11 +516,9 @@ def test_stuck_producer_cannot_resurrect_into_new_source(
         # generation token invalidates A and B gets a fresh stop event.
         player.load_source(video_only_clip)
         assert player.producer_generation > old_generation
-        assert player.active_producer_count == 2
         release.set()
-        assert _wait_until(lambda: player.active_producer_count == 1)
-        assert old_thread is not None and not old_thread.is_alive()
-        assert _wait_until(lambda: player.has_audio_known)
+        assert _wait_until(lambda: old_thread is not None and not old_thread.is_alive())
+        assert _wait_until(lambda: player.has_audio_known and player.active_producer_count == 0)
         assert player.has_audio is False  # B owns state; A never overwrote it
         assert player.source_path == video_only_clip
     finally:

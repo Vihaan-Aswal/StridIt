@@ -48,15 +48,19 @@ class MarkerExportDialog(QDialog):
         form.addRow("Format:", self.format_combo)
         layout.addLayout(form)
 
-        self.scene_cuts_check = QCheckBox("Scene Cuts", self)
+        n_cuts = sum(1 for m in self._markers if m.kind == "scene_cut")
+        n_flicker = sum(1 for m in self._markers if m.kind == "flicker")
+        n_locked = sum(1 for m in self._markers if m.kind == "locked")
+
+        self.scene_cuts_check = QCheckBox(f"Scene Cuts ({n_cuts})", self)
         self.scene_cuts_check.setChecked(True)
         layout.addWidget(self.scene_cuts_check)
 
-        self.flicker_check = QCheckBox("Flagged Flicker", self)
+        self.flicker_check = QCheckBox(f"Flagged Flicker ({n_flicker})", self)
         self.flicker_check.setChecked(True)
         layout.addWidget(self.flicker_check)
 
-        self.locked_check = QCheckBox("Locked Keyframes", self)
+        self.locked_check = QCheckBox(f"Locked Keyframes ({n_locked})", self)
         self.locked_check.setChecked(True)
         layout.addWidget(self.locked_check)
 

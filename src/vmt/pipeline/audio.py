@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -185,9 +186,13 @@ class AudioTrackReader:
         """
         if not self._info.has_audio or self._container is None or self._stream is None:
             return 0.0
-        target = max(float(time_s), 0.0)
-        if self._info.duration_s > 0.0:
-            target = min(target, self._info.duration_s)
+        val = float(time_s)
+        if math.isnan(val) or val <= 0.0:
+            target = 0.0
+        elif math.isinf(val):
+            target = self._info.duration_s if self._info.duration_s > 0.0 else 0.0
+        else:
+            target = min(val, self._info.duration_s) if self._info.duration_s > 0.0 else val
         self._pending = _EMPTY_PCM.copy()
         self._eof = False
         self._discard_until_s = target
