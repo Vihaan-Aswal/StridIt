@@ -1,5 +1,16 @@
 # Ember Audit Log
 
+## v0.4-ember Quarantine Log
+
+- Quarantine branch `v0.4-ember`, base `main` @ `e7b567f` (`v0.3.0`) untouched, awaiting Gemini audit. Never push to origin, never tag `v0.4.0`.
+- Recon contract: `D:\Video Masking Project Downloads\reports\v04_recon_contract.md`
+- Visual checks: `D:\Video Masking Project Downloads\reports\v04_visual_checks\`
+- Per-stage rows appended below as stages complete (Risk LOW|MED|HIGH + Gemini notes). Resolved v0.3 history preserved below.
+
+| Commit SHA | Risk | Files Touched | Gates Run | Audit Notes for Gemini |
+| --- | --- | --- | --- | --- |
+| pending (v0.4 Stage 0) | LOW | docs/EMBER_AUDIT_LOG.md | TBD by CodeReviewer | v0.4 quarantine init, base e7b567f |
+
 ## Gemini Audit Briefing
 
 - Quarantine branch `v0.3-v0.4-ember`, base `v0.3` b0fcd23 untouched, awaiting one-pass Gemini audit before merge/release tags.
