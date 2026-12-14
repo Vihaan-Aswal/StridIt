@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
+### Added
+- **Multi-Subject Layers (`P6`, `E-M53`):** Upgraded `MaskStore` (schema v2 with transparent v1 read compatibility and off-lock PNG/zlib encode/decode), `MaskUndoStack` (per-`obj_id` tagging + layer-delete purge), and `.vmt.json` (v2 with automatic v1 migration + crash-safe autosave); added multi-`obj_id` EdgeTAM tracking (`PerceiverResampler.forward_2d` `.reshape()` fallback for `B > 1`, 300-frame overlap `collect_handoff_seeds`, `PerObjectMemoryGate`), sequential multi-layer matting (`Refine All Layers`), `active` / `combined` / `separate` export scopes (with cumulative `FR-E04` disk-space preflight, Windows reserved-name guards, and Batch Render Queue routing), `LayersPanel`, active-layer timeline badge, per-`obj_id` dirty-matte isolation, cached inactive-layer Viewer overlays, and bit-identical LUT fill compositing.
+- **Synchronized Audio Playback (`P12`, `E-M53`):** Added bounded-RAM PyAV `AudioTrackReader` (`src/vmt/pipeline/audio.py`, read-only `FR-M04`, 48000 Hz stereo `int16`) and `AudioPlayer` (`src/vmt/app/audio_player.py`, `QAudioSink`, `<= 8 MiB` PCM ring, `_seek_epoch` stale-PCM discard, instant wakeup, immediate exit on video-only clips, `<= 0.5 s` teardown); wired 1x forward audio-clock sync in `PlaybackController`, Mute (`Ctrl+M`) + Volume controls in `TimelineWidget` persisted via `core/config.py`, and `QT_MEDIA_BACKEND=windows` packaging (`windowsmediaplugin.dll` kept; `ffmpegmediaplugin.dll` + 5 orphaned Qt FFmpeg DLLs excluded).
+- **EDL & XML Timeline Marker Export (`P12`):** Added `src/vmt/pipeline/markers.py` and `File -> Export Markers...` (`MarkerExportDialog`) for atomic CMX 3600 EDL (`ResolveColor` lines) and Resolve/FCP `xmeml` XML export of Scene Cuts, Flagged Flicker, and Locked Keyframes.
+- **Verification (`E-M53`):** `ruff`, `mypy --strict` (155 files), `373` parallel + `3` serial watchdog (`3x` consecutive quiet runs PASS, `0` stalls `> 100 ms`), 10/10 SHM M7 regression (max NVML `1557.3 MB`), real-GPU 2-subject `C8` (`IoU 0.0`, `1551.0 MB`), and empty-cache frozen `VMT.exe` (`4.3672 GiB` unpacked / `2.7442 GiB` ZIP, `ok=true`, `0` leaks, `C:\` untouched, `1450.4 MB` NVML).
+
 ## [0.3.0] - 2026-12-13
 
 ### Added

@@ -11,13 +11,13 @@
 [Setup]
 AppId=VMT
 AppName=VMT
-AppVersion=0.3.0
+AppVersion=0.4.0
 AppPublisher=VMT (Non-commercial use only)
 DefaultDirName={localappdata}\Programs\VMT
 DefaultGroupName=VMT
 PrivilegesRequired=lowest
 OutputDir=D:\Video Masking Project Downloads\build\installer
-OutputBaseFilename=VMT-0.3.0-win64-setup
+OutputBaseFilename=VMT-0.4.0-win64-setup
 Compression=lzma2/fast
 SolidCompression=no
 WizardStyle=modern

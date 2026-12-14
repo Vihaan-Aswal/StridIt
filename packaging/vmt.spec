@@ -126,6 +126,14 @@ def _keep_bundle_entry(dest_name: str) -> bool:
         return False
     if "pyside6/translations/" in norm:
         return False
+    # Drop orphaned Qt FFmpeg DLLs pulled in via ffmpegmediaplugin.dll
+    # (never touches PyAV's av.libs/ or _internal/bin/ffmpeg.exe).
+    if (
+        norm.startswith("pyside6/")
+        and base.startswith(("avcodec-", "avformat-", "avutil-", "swresample-", "swscale-"))
+        and base.endswith(".dll")
+    ):
+        return False
     return True
 
 
