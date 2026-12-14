@@ -94,8 +94,8 @@ class ExportController:
         has_mattes = False
         mask_store = self._win._mask_store
         if mask_store is not None:
-            for fidx in mask_store.list_states():
-                m = mask_store.get_mask(fidx)
+            for fidx in mask_store.list_states(obj_id=self._active_obj_id()):
+                m = mask_store.get_mask(fidx, obj_id=self._active_obj_id())
                 if m is not None and int(np.count_nonzero(m)) > 0:
                     has_mattes = True
                     break
@@ -110,6 +110,10 @@ class ExportController:
             project_path=self._win._project_path,
             has_mattes=has_mattes,
             add_to_queue_handler=self._win._add_to_batch_queue,
+            default_layer_scope="active",
+            active_obj_id=self._active_obj_id(),
+            visible_obj_ids=visible_layer_obj_ids(self._win_layers()),
+            refine_all_layers_handler=self._win.refine_all_layers,
         )
         if dlg.exec() == ExportDialog.DialogCode.Accepted and dlg.request is not None:
             self._win.start_export(dlg.request)

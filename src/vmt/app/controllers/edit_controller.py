@@ -42,12 +42,38 @@ class EditController:
     def __init__(self, win: MainWindow) -> None:
         self._win = win
 
+    def _active_obj_id(self) -> int:
+        return parse_obj_id(getattr(self._win, "_active_obj_id", 1))
+
+    def _active_layer_name(self) -> str:
+        for layer in self._win._subject_layers:
+            if layer.obj_id == self._active_obj_id():
+                return str(layer.name)
+        return "Active layer"
+
+    def _active_layer_locked(self) -> bool:
+        for layer in self._win._subject_layers:
+            if layer.obj_id == self._active_obj_id():
+                return bool(layer.locked)
+        return False
+
+    def _block_if_active_locked(self) -> bool:
+        """Reject prompt/brush edits on a locked active layer with status feedback."""
+        if not self._active_layer_locked():
+            return False
+        message = f"Layer '{self._active_layer_name()}' is locked. Unlock it to edit."
+        self._win.statusBar().showMessage(message, 4000)
+        self._win.viewer_panel.last_locked_block_message = message
+        return True
+
     def _on_tool_selected(self, mode_str: str) -> None:
         mode: ToolMode = mode_str  # type: ignore[assignment]
         self._win.viewer_panel.set_tool_mode(mode)
         self._win.tools_panel.set_tool_mode(mode)
 
     def _on_point_prompted(self, px: float, py: float, label: int) -> None:
+        if self._block_if_active_locked():
+            return
         if not self._win.hardware.ai_ready:
             self._win._show_error(
                 "AI Unavailable", self._win.ai_disabled_reason or "GPU unavailable."
@@ -56,9 +82,10 @@ class EditController:
         if self._win.current_source_info is None or self._win._mask_store is None:
             return
         idx = self._win.playback.current_frame
+        active_obj_id = self._active_obj_id()
         pts, box = self._win._frame_prompts.get(idx, ([], None))
         if not pts and box is None and idx not in self._win._frame_seed_masks:
-            existing = self._win._mask_store.get_mask(idx)
+            existing = self._win._mask_store.get_mask(idx, obj_id=active_obj_id)
             if existing is not None and int(np.count_nonzero(existing)) > 0:
                 self._win._frame_seed_masks[idx] = existing.copy()
         new_pts = [*pts, (px, py, label)]
@@ -69,6 +96,7 @@ class EditController:
                 before_box=box,
                 after_points=tuple(new_pts),
                 after_box=box,
+                obj_id=active_obj_id,
             )
         )
         self._win._frame_prompts[idx] = (new_pts, box)
@@ -76,6 +104,8 @@ class EditController:
         self._win._run_prompt_async(idx)
 
     def _on_prompt_stroke_finished(self, sampled_obj: object, label: int) -> None:
+        if self._block_if_active_locked():
+            return
         if not self._win.hardware.ai_ready:
             self._win._show_error(
                 "AI Unavailable", self._win.ai_disabled_reason or "GPU unavailable."
@@ -87,9 +117,10 @@ class EditController:
         if not sampled:
             return
         idx = self._win.playback.current_frame
+        active_obj_id = self._active_obj_id()
         pts, box = self._win._frame_prompts.get(idx, ([], None))
         if not pts and box is None and idx not in self._win._frame_seed_masks:
-            existing = self._win._mask_store.get_mask(idx)
+            existing = self._win._mask_store.get_mask(idx, obj_id=active_obj_id)
             if existing is not None and int(np.count_nonzero(existing)) > 0:
                 self._win._frame_seed_masks[idx] = existing.copy()
         new_pts = [*pts, *[(x, y, label) for x, y in sampled]]
@@ -100,6 +131,7 @@ class EditController:
                 before_box=box,
                 after_points=tuple(new_pts),
                 after_box=box,
+                obj_id=active_obj_id,
             )
         )
         self._win._frame_prompts[idx] = (new_pts, box)
@@ -107,6 +139,8 @@ class EditController:
         self._win._run_prompt_async(idx)
 
     def _on_box_prompted(self, x0: float, y0: float, x1: float, y1: float) -> None:
+        if self._block_if_active_locked():
+            return
         if not self._win.hardware.ai_ready:
             self._win._show_error(
                 "AI Unavailable", self._win.ai_disabled_reason or "GPU unavailable."
@@ -124,6 +158,7 @@ class EditController:
                 before_box=box,
                 after_points=tuple(pts),
                 after_box=new_box,
+                obj_id=self._active_obj_id(),
             )
         )
         self._win._frame_prompts[idx] = (pts, new_box)
@@ -133,14 +168,19 @@ class EditController:
     def _on_brush_stroke_started(self) -> None:
         if self._win._mask_store is None:
             return
+        if self._block_if_active_locked():
+            self._win._pre_stroke_mask = None
+            return
         idx = self._win.playback.current_frame
-        alpha = self._win._mask_store.get_alpha(idx)
+        active_obj_id = self._active_obj_id()
+        self._win._pre_stroke_obj_id = active_obj_id
+        alpha = self._win._mask_store.get_alpha(idx, obj_id=active_obj_id)
         if alpha is not None:
             self._win._pre_stroke_mask = alpha.copy()
             self._win._pre_stroke_target = "alpha"
             self._win._pre_stroke_had_alpha = True
         else:
-            existing = self._win._mask_store.get_mask(idx)
+            existing = self._win._mask_store.get_mask(idx, obj_id=active_obj_id)
             self._win._pre_stroke_mask = (
                 existing.copy()
                 if existing is not None
@@ -150,7 +190,9 @@ class EditController:
             )
             self._win._pre_stroke_target = "mask"
             self._win._pre_stroke_had_alpha = False
-        self._win._pre_stroke_key_flag = self._win._mask_store.get_key_flag(idx)
+        self._win._pre_stroke_key_flag = self._win._mask_store.get_key_flag(
+            idx, obj_id=active_obj_id
+        )
         self._win._pre_stroke_strip_state = self._win._strip_states.get(idx)
         self._win.viewer_panel.set_mask(self._win._pre_stroke_mask.copy())
 
@@ -170,6 +212,7 @@ class EditController:
                 ),
                 dtype=np.uint8,
             )
+        stroke_obj_id = parse_obj_id(getattr(self._win, "_pre_stroke_obj_id", 1))
         patch = make_mask_patch_edit(
             idx,
             self._win._pre_stroke_target,
@@ -179,50 +222,80 @@ class EditController:
             prev_key_flag=self._win._pre_stroke_key_flag,
             prev_strip_state=self._win._pre_stroke_strip_state,
             had_alpha_before=self._win._pre_stroke_had_alpha,
+            obj_id=stroke_obj_id,
         )
         self._win._undo_stack.push(patch)
         self._win._pre_stroke_mask = None
 
         if self._win._pre_stroke_target == "alpha":
-            self._win._mask_store.put_alpha(idx, edited_u8)
-            self._win._mask_store.delete_crop_alpha(idx)
+            self._win._mask_store.put_alpha(idx, edited_u8, obj_id=stroke_obj_id)
+            self._win._mask_store.delete_crop_alpha(idx, obj_id=stroke_obj_id)
             bin_u8 = np.ascontiguousarray((edited_u8 > 127).astype(np.uint8) * np.uint8(255))
-            self._win._mask_store.put_mask(idx, bin_u8, key_flag="locked", force=True)
+            self._win._mask_store.put_mask(
+                idx, bin_u8, key_flag="locked", force=True, obj_id=stroke_obj_id
+            )
         else:
-            self._win._mask_store.put_mask(idx, edited_u8, key_flag="locked", force=True)
-            self._win._mask_store.delete_alpha(idx)
+            self._win._mask_store.put_mask(
+                idx, edited_u8, key_flag="locked", force=True, obj_id=stroke_obj_id
+            )
+            self._win._mask_store.delete_alpha(idx, obj_id=stroke_obj_id)
 
         self._win._dirty_matte_frames.add(idx)
         self._win._strip_states[idx] = "locked"
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
+
+    def _prompts_for_obj(
+        self, obj_id: int
+    ) -> dict[int, tuple[list[tuple[float, float, int]], tuple[float, float, float, float] | None]]:
+        if obj_id == self._active_obj_id():
+            return self._win._frame_prompts
+        return self._win._prompts_by_obj.setdefault(obj_id, {})
+
+    def _seeds_for_obj(self, obj_id: int) -> dict[int, NDArray[np.uint8]]:
+        if obj_id == self._active_obj_id():
+            return self._win._frame_seed_masks
+        return self._win._seeds_by_obj.setdefault(obj_id, {})
 
     def _apply_prompt_state(
         self,
         idx: int,
         pts: list[tuple[float, float, int]],
         box: tuple[float, float, float, float] | None,
+        *,
+        obj_id: int | None = None,
     ) -> None:
+        target_obj_id = self._active_obj_id() if obj_id is None else parse_obj_id(obj_id)
+        is_active = target_obj_id == self._active_obj_id()
+        prompts = self._prompts_for_obj(target_obj_id)
         if pts or box is not None:
-            self._win._frame_prompts[idx] = (pts, box)
+            prompts[idx] = (pts, box)
             self._win._prompt_reset_frames.add(idx)
-            self._win.viewer_panel.set_prompts(pts, box, frame_index=idx)
-            if self._win.hardware.ai_ready:
-                self._win._run_prompt_async(idx)
+            if is_active:
+                self._win.viewer_panel.set_prompts(pts, box, frame_index=idx)
+                if self._win.hardware.ai_ready:
+                    self._win._run_prompt_async(idx)
         else:
-            self._win._frame_prompts.pop(idx, None)
+            prompts.pop(idx, None)
             self._win._prompt_reset_frames.add(idx)
-            self._win.viewer_panel.set_prompts([], None, frame_index=idx)
-            seed = self._win._frame_seed_masks.pop(idx, None)
+            if is_active:
+                self._win.viewer_panel.set_prompts([], None, frame_index=idx)
+            seed = self._seeds_for_obj(target_obj_id).pop(idx, None)
             if seed is not None and self._win._mask_store is not None:
-                self._win._mask_store.put_mask(idx, seed, key_flag="ai", force=True)
-                self._win._strip_states[idx] = "ai"
-                self._win.viewer_panel.set_mask(seed)
+                self._win._mask_store.put_mask(
+                    idx, seed, key_flag="ai", force=True, obj_id=target_obj_id
+                )
+                if is_active:
+                    self._win._strip_states[idx] = "ai"
+                    self._win.viewer_panel.set_mask(seed)
             else:
-                self._win.viewer_panel.set_mask(None)
+                if is_active:
+                    self._win.viewer_panel.set_mask(None)
                 if self._win._mask_store is not None:
-                    self._win._mask_store.delete_mask(idx)
-                self._win._strip_states.pop(idx, None)
-            self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
+                    self._win._mask_store.delete_mask(idx, obj_id=target_obj_id)
+                if is_active:
+                    self._win._strip_states.pop(idx, None)
+            if is_active:
+                self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
 
     def _apply_patch_record(
         self,
@@ -230,23 +303,26 @@ class EditController:
         *,
         reverse: bool,
     ) -> tuple[bool, NDArray[np.uint8] | None]:
-        """Apply a single patch edit; returns ``(applied, viewer_mask_or_None)``."""
+        """Apply a single patch edit to its own ``obj_id``; returns ``(applied, mask)``."""
         if self._win._mask_store is None:
             return False, None
         idx = rec.frame_idx
+        rec_obj_id = parse_obj_id(rec.obj_id)
+        is_active = rec_obj_id == self._active_obj_id()
         self._win._dirty_matte_frames.add(idx)
         target_flag_raw = rec.prev_key_flag if reverse else rec.new_key_flag
         target_state = rec.prev_strip_state if reverse else rec.new_strip_state
 
         if target_flag_raw is None:
-            self._win._mask_store.delete_mask(idx)
-            self._win._strip_states.pop(idx, None)
+            self._win._mask_store.delete_mask(idx, obj_id=rec_obj_id)
+            if is_active:
+                self._win._strip_states.pop(idx, None)
             return True, None
 
         patch_bytes = rec.before_zlib if reverse else rec.after_zlib
         kflag: KeyFlag = "locked" if target_flag_raw == "locked" else "ai"
         if rec.target == "alpha":
-            cur = self._win._mask_store.get_alpha(idx)
+            cur = self._win._mask_store.get_alpha(idx, obj_id=rec_obj_id)
             base = (
                 cur
                 if cur is not None
@@ -255,11 +331,13 @@ class EditController:
                 )
             )
             restored = apply_patch(base, rec.roi, patch_bytes)
-            self._win._mask_store.put_alpha(idx, restored)
+            self._win._mask_store.put_alpha(idx, restored, obj_id=rec_obj_id)
             bin_u8 = np.ascontiguousarray((restored > 127).astype(np.uint8) * np.uint8(255))
-            self._win._mask_store.put_mask(idx, bin_u8, key_flag=kflag, force=True)
+            self._win._mask_store.put_mask(
+                idx, bin_u8, key_flag=kflag, force=True, obj_id=rec_obj_id
+            )
         else:
-            cur = self._win._mask_store.get_mask(idx)
+            cur = self._win._mask_store.get_mask(idx, obj_id=rec_obj_id)
             base = (
                 cur
                 if cur is not None
@@ -268,13 +346,16 @@ class EditController:
                 )
             )
             restored = apply_patch(base, rec.roi, patch_bytes)
-            self._win._mask_store.put_mask(idx, restored, key_flag=kflag, force=True)
-            self._win._mask_store.delete_alpha(idx)
+            self._win._mask_store.put_mask(
+                idx, restored, key_flag=kflag, force=True, obj_id=rec_obj_id
+            )
+            self._win._mask_store.delete_alpha(idx, obj_id=rec_obj_id)
 
-        if target_state is None:
-            self._win._strip_states.pop(idx, None)
-        else:
-            self._win._strip_states[idx] = target_state
+        if is_active:
+            if target_state is None:
+                self._win._strip_states.pop(idx, None)
+            else:
+                self._win._strip_states[idx] = target_state
         return True, restored
 
     def _apply_batch_edit(self, rec: BatchMaskEdit, *, reverse: bool) -> None:
@@ -282,26 +363,30 @@ class EditController:
             return
         items = tuple(reversed(rec.edits)) if reverse else rec.edits
         cur_f = self._win.playback.current_frame
+        active_obj_id = self._active_obj_id()
         cur_touched = False
         cur_viewer_mask: NDArray[np.uint8] | None = None
-        to_delete: list[int] = []
-        to_put: dict[int, tuple[NDArray[np.uint8], KeyFlag]] = {}
+        to_delete_by_obj: dict[int, list[int]] = {}
+        to_put_by_obj: dict[int, dict[int, tuple[NDArray[np.uint8], KeyFlag]]] = {}
         h, w = self._win._mask_store.height, self._win._mask_store.width
 
         for item in items:
             idx = item.frame_idx
+            item_obj_id = parse_obj_id(item.obj_id)
+            is_active = item_obj_id == active_obj_id
             target_flag_raw = item.prev_key_flag if reverse else item.new_key_flag
             target_state = item.prev_strip_state if reverse else item.new_strip_state
             if target_flag_raw is None:
-                to_delete.append(idx)
-                self._win._strip_states.pop(idx, None)
-                if idx == cur_f:
-                    cur_touched = True
-                    cur_viewer_mask = None
+                to_delete_by_obj.setdefault(item_obj_id, []).append(idx)
+                if is_active:
+                    self._win._strip_states.pop(idx, None)
+                    if idx == cur_f:
+                        cur_touched = True
+                        cur_viewer_mask = None
                 continue
             if item.target == "alpha":
                 ok, res = self._win._apply_patch_record(item, reverse=reverse)
-                if ok and idx == cur_f:
+                if ok and is_active and idx == cur_f:
                     cur_touched = True
                     cur_viewer_mask = res
                 continue
@@ -309,19 +394,22 @@ class EditController:
             base = np.zeros((h, w), dtype=np.uint8)
             restored = apply_patch(base, item.roi, patch_bytes)
             kflag: KeyFlag = "locked" if target_flag_raw == "locked" else "ai"
-            to_put[idx] = (restored, kflag)
-            if target_state is None:
-                self._win._strip_states.pop(idx, None)
-            else:
-                self._win._strip_states[idx] = target_state
-            if idx == cur_f:
-                cur_touched = True
-                cur_viewer_mask = restored
+            to_put_by_obj.setdefault(item_obj_id, {})[idx] = (restored, kflag)
+            if is_active:
+                if target_state is None:
+                    self._win._strip_states.pop(idx, None)
+                else:
+                    self._win._strip_states[idx] = target_state
+                if idx == cur_f:
+                    cur_touched = True
+                    cur_viewer_mask = restored
 
-        if to_delete:
-            self._win._mask_store.delete_frames_batch(to_delete)
-        if to_put:
-            self._win._mask_store.put_masks_batch(to_put, force=True, delete_alpha=True)
+        for oid, frames_to_delete in to_delete_by_obj.items():
+            self._win._mask_store.delete_frames_batch(frames_to_delete, obj_id=oid)
+        for oid, masks_to_put in to_put_by_obj.items():
+            self._win._mask_store.put_masks_batch(
+                masks_to_put, force=True, delete_alpha=True, obj_id=oid
+            )
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
         if cur_touched:
             self._win.viewer_panel.set_mask(cur_viewer_mask)
@@ -334,7 +422,9 @@ class EditController:
         if isinstance(rec, PromptEdit):
             if self._win.playback.current_frame != rec.frame_idx:
                 self._win.playback.set_current_frame(rec.frame_idx, emit=True)
-            self._win._apply_prompt_state(rec.frame_idx, list(rec.before_points), rec.before_box)
+            self._win._apply_prompt_state(
+                rec.frame_idx, list(rec.before_points), rec.before_box, obj_id=rec.obj_id
+            )
             self._win._project_dirty = True
             return True
 
@@ -347,7 +437,10 @@ class EditController:
         if not ok:
             return False
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
-        if self._win.playback.current_frame == rec.frame_idx:
+        if (
+            self._win.playback.current_frame == rec.frame_idx
+            and parse_obj_id(rec.obj_id) == self._active_obj_id()
+        ):
             self._win.viewer_panel.set_mask(restored)
         self._win._project_dirty = True
         return True
@@ -360,7 +453,9 @@ class EditController:
         if isinstance(rec, PromptEdit):
             if self._win.playback.current_frame != rec.frame_idx:
                 self._win.playback.set_current_frame(rec.frame_idx, emit=True)
-            self._win._apply_prompt_state(rec.frame_idx, list(rec.after_points), rec.after_box)
+            self._win._apply_prompt_state(
+                rec.frame_idx, list(rec.after_points), rec.after_box, obj_id=rec.obj_id
+            )
             self._win._project_dirty = True
             return True
 
@@ -373,7 +468,10 @@ class EditController:
         if not ok:
             return False
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
-        if self._win.playback.current_frame == rec.frame_idx:
+        if (
+            self._win.playback.current_frame == rec.frame_idx
+            and parse_obj_id(rec.obj_id) == self._active_obj_id()
+        ):
             self._win.viewer_panel.set_mask(restored)
         self._win._project_dirty = True
         return True
@@ -398,10 +496,13 @@ class EditController:
         """Delete binary mask, soft alpha, key flag, and prompts on ``frame_idx`` (M4-05)."""
         if self._win._mask_store is None:
             return False
+        if self._block_if_active_locked():
+            return False
+        active_obj_id = self._active_obj_id()
         idx = self._win.playback.current_frame if frame_idx is None else frame_idx
         h, w = self._win._mask_store.height, self._win._mask_store.width
-        before = self._win._mask_store.get_mask(idx)
-        prev_flag = self._win._mask_store.get_key_flag(idx)
+        before = self._win._mask_store.get_mask(idx, obj_id=active_obj_id)
+        prev_flag = self._win._mask_store.get_key_flag(idx, obj_id=active_obj_id)
         prev_strip = self._win._strip_states.get(idx)
         before_u8 = before if before is not None else np.zeros((h, w), dtype=np.uint8)
         after_u8 = np.zeros((h, w), dtype=np.uint8)
@@ -415,9 +516,10 @@ class EditController:
             prev_strip_state=prev_strip,
             new_key_flag=None,
             new_strip_state=None,
+            obj_id=active_obj_id,
         )
         self._win._undo_stack.push(patch)
-        self._win._mask_store.delete_mask(idx)
+        self._win._mask_store.delete_mask(idx, obj_id=active_obj_id)
         self._win._frame_prompts.pop(idx, None)
         self._win._frame_seed_masks.pop(idx, None)
         self._win._strip_states.pop(idx, None)
@@ -432,16 +534,19 @@ class EditController:
         """Copy mask from ``current_frame + delta`` to current frame, undoable (M4-05)."""
         if self._win._mask_store is None or self._win.current_source_info is None:
             return False
+        if self._block_if_active_locked():
+            return False
+        active_obj_id = self._active_obj_id()
         total = int(self._win.current_source_info.get("frame_count", 0))
         cur = self._win.playback.current_frame
         src_idx = cur + delta
         if src_idx < 0 or src_idx >= total:
             return False
-        src_mask = self._win._mask_store.get_mask(src_idx)
+        src_mask = self._win._mask_store.get_mask(src_idx, obj_id=active_obj_id)
         if src_mask is None:
             return False
         h, w = self._win._mask_store.height, self._win._mask_store.width
-        before = self._win._mask_store.get_mask(cur)
+        before = self._win._mask_store.get_mask(cur, obj_id=active_obj_id)
         before_u8 = before if before is not None else np.zeros((h, w), dtype=np.uint8)
         after_u8 = src_mask.copy()
         patch = make_mask_patch_edit(
@@ -450,12 +555,15 @@ class EditController:
             before_u8,
             after_u8,
             (0, 0, w, h),
-            prev_key_flag=self._win._mask_store.get_key_flag(cur),
+            prev_key_flag=self._win._mask_store.get_key_flag(cur, obj_id=active_obj_id),
             prev_strip_state=self._win._strip_states.get(cur),
+            obj_id=active_obj_id,
         )
         self._win._undo_stack.push(patch)
-        self._win._mask_store.put_mask(cur, after_u8, key_flag="locked", force=True)
-        self._win._mask_store.delete_alpha(cur)
+        self._win._mask_store.put_mask(
+            cur, after_u8, key_flag="locked", force=True, obj_id=active_obj_id
+        )
+        self._win._mask_store.delete_alpha(cur, obj_id=active_obj_id)
         self._win._strip_states[cur] = "locked"
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
         self._win.viewer_panel.set_mask(after_u8)
@@ -466,6 +574,9 @@ class EditController:
         """Delete masks, alpha, and key flags in the active In/Out range in one batch (M4-05)."""
         if self._win._mask_store is None:
             return 0
+        if self._block_if_active_locked():
+            return 0
+        active_obj_id = self._active_obj_id()
         if (
             self._win.in_frame is None
             and self._win.out_frame is None
@@ -486,13 +597,13 @@ class EditController:
             return 0
         h, w = self._win._mask_store.height, self._win._mask_store.width
         after_u8 = np.zeros((h, w), dtype=np.uint8)
-        existing_map = self._win._mask_store.get_masks_in_range(lo, hi)
+        existing_map = self._win._mask_store.get_masks_in_range(lo, hi, obj_id=active_obj_id)
         edits: list[MaskPatchEdit] = []
         to_delete: list[int] = []
         for idx in range(lo, hi + 1):
             before = existing_map.get(idx)
-            prev_flag = self._win._mask_store.get_key_flag(idx)
-            has_a = self._win._mask_store.has_alpha(idx)
+            prev_flag = self._win._mask_store.get_key_flag(idx, obj_id=active_obj_id)
+            has_a = self._win._mask_store.has_alpha(idx, obj_id=active_obj_id)
             if before is None and prev_flag is None and not has_a:
                 continue
             before_u8 = before if before is not None else np.zeros((h, w), dtype=np.uint8)
@@ -507,6 +618,7 @@ class EditController:
                     prev_strip_state=self._win._strip_states.get(idx),
                     new_key_flag=None,
                     new_strip_state=None,
+                    obj_id=active_obj_id,
                 )
             )
             to_delete.append(idx)
@@ -515,7 +627,7 @@ class EditController:
             self._win._strip_states.pop(idx, None)
         if not edits:
             return 0
-        self._win._mask_store.delete_frames_batch(to_delete)
+        self._win._mask_store.delete_frames_batch(to_delete, obj_id=active_obj_id)
         self._win._undo_stack.push(BatchMaskEdit(tuple(edits)))
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
         cur = self._win.playback.current_frame
@@ -591,6 +703,6 @@ class EditController:
         self._win.viewer_panel.set_prompts([], None, frame_index=idx)
         self._win.viewer_panel.set_mask(None)
         if self._win._mask_store is not None:
-            self._win._mask_store.delete_mask(idx)
+            self._win._mask_store.delete_mask(idx, obj_id=self._active_obj_id())
         self._win._strip_states.pop(idx, None)
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)

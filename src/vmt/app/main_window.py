@@ -66,6 +66,7 @@ from vmt.app.controllers.shell_builder import (
 from vmt.app.controllers.track_controller import TrackController
 from vmt.app.export_dialog import ExportRequest
 from vmt.app.inspector import InspectorPanel
+from vmt.app.layers_panel import LayersPanel
 from vmt.app.marker_export_dialog import MarkerExportDialog
 from vmt.app.media_bridge import MediaBridge
 from vmt.app.model_manager_dialog import ModelManagerDialog
@@ -122,6 +123,7 @@ from vmt.pipeline.project import (
     VmtProject,
     clear_autosave,
     default_subject_layer,
+    resolve_active_obj_id,
 )
 from vmt.pipeline.proxy import compute_proxy_dimensions
 from vmt.pipeline.segments import (
@@ -259,6 +261,11 @@ class MainWindow(QMainWindow):
     copy_diagnostics_action: QAction
     about_action: QAction
     gpu_label: QLabel
+    layers_panel: LayersPanel
+    tools_panel: ToolsPanel
+    viewer_panel: ViewerWidget
+    inspector_panel: InspectorPanel
+    timeline_bar: TimelineWidget
     _shortcuts: list[QShortcut]
 
     def __init__(
@@ -317,6 +324,15 @@ class MainWindow(QMainWindow):
         ] = {}
         self._frame_seed_masks: dict[int, NDArray[np.uint8]] = {}
         self._strip_states: dict[int, str] = {}
+        # Per-object stashes for non-active layers (active dicts above stay int-keyed).
+        self._prompts_by_obj: dict[
+            int,
+            dict[
+                int, tuple[list[tuple[float, float, int]], tuple[float, float, float, float] | None]
+            ],
+        ] = {}
+        self._seeds_by_obj: dict[int, dict[int, NDArray[np.uint8]]] = {}
+        self._strip_by_obj: dict[int, dict[int, str]] = {}
         self._loaded_tracker_seg: tuple[int, int] | None = None
         self._last_track_preview_t: float = 0.0
         self._cached_media_ref: ProjectMediaRef | None = None
@@ -348,6 +364,7 @@ class MainWindow(QMainWindow):
         self._matte_user_scrubbed: bool = False
         self._undo_stack = MaskUndoStack()
         self._pre_stroke_mask: NDArray[np.uint8] | None = None
+        self._pre_stroke_obj_id: int = 1
         self._pre_stroke_target: EditTarget = "mask"
         self._pre_stroke_key_flag: str | None = None
         self._pre_stroke_strip_state: str | None = None
@@ -387,6 +404,7 @@ class MainWindow(QMainWindow):
         self.timeline_bar.set_audio_muted(self.config.audio_muted)
         self.timeline_bar.set_audio_volume(round(self.config.audio_volume * 100))
         self.tools_panel.set_ai_enabled(self.hardware.ai_ready, self.ai_disabled_reason)
+        self._set_subject_layers(self._subject_layers, self._active_obj_id, mark_dirty=False)
         self.update_power_status(self.hardware.power_source)
         if self._show_error_dialogs:
             QTimer.singleShot(250, self._check_models_on_startup)
@@ -405,10 +423,17 @@ class MainWindow(QMainWindow):
 
         splitter = QSplitter(Qt.Orientation.Horizontal, central)
         self.tools_panel = ToolsPanel(central)
+        self.layers_panel = LayersPanel(central)
+        left_column = QWidget(central)
+        left_layout = QVBoxLayout(left_column)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(6)
+        left_layout.addWidget(self.tools_panel, stretch=3)
+        left_layout.addWidget(self.layers_panel, stretch=2)
         self.viewer_panel = ViewerWidget(central)
         self.inspector_panel = InspectorPanel(central)
 
-        splitter.addWidget(self.tools_panel)
+        splitter.addWidget(left_column)
         splitter.addWidget(self.viewer_panel)
         splitter.addWidget(self.inspector_panel)
         splitter.setStretchFactor(0, 1)
@@ -463,6 +488,113 @@ class MainWindow(QMainWindow):
 
     def _wire_shortcuts(self) -> None:
         wire_shortcuts(self)
+
+    # -- multi-subject layer state (v0.4 Stage 3C, P6) ------------------------
+
+    def _active_layer(self) -> SubjectLayer | None:
+        for layer in self._subject_layers:
+            if layer.obj_id == self._active_obj_id:
+                return layer
+        return None
+
+    def _stash_active_layer_state(
+        self, old_obj_id: int, new_obj_id: int, *, discard_old: bool = False
+    ) -> None:
+        if old_obj_id == new_obj_id:
+            return
+        if not discard_old:
+            self._prompts_by_obj[old_obj_id] = self._frame_prompts
+            self._seeds_by_obj[old_obj_id] = self._frame_seed_masks
+            self._strip_by_obj[old_obj_id] = self._strip_states
+        self._frame_prompts = self._prompts_by_obj.pop(new_obj_id, {})
+        self._frame_seed_masks = self._seeds_by_obj.pop(new_obj_id, {})
+        self._strip_states = dict(self._strip_by_obj.pop(new_obj_id, {}))
+        if self._mask_store is not None:
+            for frame_idx, flag in self._mask_store.list_states(obj_id=new_obj_id).items():
+                self._strip_states.setdefault(frame_idx, flag)
+
+    def _set_subject_layers(
+        self,
+        layers: tuple[SubjectLayer, ...],
+        active_obj_id: int,
+        *,
+        mark_dirty: bool = True,
+    ) -> None:
+        """Sync panel/viewer/timeline/strip to ``layers`` + resolved active layer."""
+        resolved_layers = tuple(layers) if layers else (default_subject_layer(1),)
+        resolved_active = resolve_active_obj_id(resolved_layers, active_obj_id)
+        old_active = self._active_obj_id
+        self._stash_active_layer_state(
+            old_active,
+            resolved_active,
+            discard_old=old_active not in {layer.obj_id for layer in resolved_layers},
+        )
+        self._subject_layers = resolved_layers
+        self._active_obj_id = resolved_active
+        if hasattr(self, "layers_panel"):
+            self.layers_panel.set_layers(resolved_layers, resolved_active)
+        if hasattr(self, "timeline_bar"):
+            active_layer = self._active_layer()
+            if active_layer is not None:
+                self.timeline_bar.set_active_layer(active_layer.name, active_layer.color_rgb)
+            self.timeline_bar.strip.set_frame_states(self._strip_states)
+        if hasattr(self, "viewer_panel"):
+            self.viewer_panel.set_subject_layers(resolved_layers, resolved_active)
+        if mark_dirty and self.current_source_info is not None:
+            self._project_dirty = True
+        self._refresh_viewer_layers_current()
+
+    def _refresh_viewer_layers_current(self) -> None:
+        """Push active + visible-inactive masks for the displayed frame to the viewer."""
+        if not hasattr(self, "viewer_panel") or not self.viewer_panel.has_frame:
+            return
+        index = self.viewer_panel.current_index
+        if index < 0:
+            return
+        active_mask: NDArray[np.uint8] | None = None
+        inactive: dict[int, NDArray[np.uint8]] = {}
+        if self._mask_store is not None:
+            active_mask = self._mask_store.get_alpha(index, obj_id=self._active_obj_id)
+            if active_mask is None:
+                active_mask = self._mask_store.get_mask(index, obj_id=self._active_obj_id)
+            for layer in self._subject_layers:
+                if not layer.visible or layer.obj_id == self._active_obj_id:
+                    continue
+                layer_mask = self._mask_store.get_alpha(index, obj_id=layer.obj_id)
+                if layer_mask is None:
+                    layer_mask = self._mask_store.get_mask(index, obj_id=layer.obj_id)
+                if layer_mask is not None:
+                    inactive[layer.obj_id] = layer_mask
+        pts, box = self._frame_prompts.get(index, ([], None))
+        self.viewer_panel.set_inactive_layer_masks(inactive)
+        self.viewer_panel.set_mask(active_mask)
+        self.viewer_panel.set_prompts(pts, box, frame_index=index)
+
+    def _on_layers_changed(self, layers_obj: object, active_obj_id: int) -> None:
+        layers: tuple[SubjectLayer, ...] = layers_obj  # type: ignore[assignment]
+        self._set_subject_layers(tuple(layers), int(active_obj_id))
+
+    def _on_layer_deleted(self, obj_id: int) -> None:
+        if self._mask_store is not None:
+            self._mask_store.delete_object(obj_id)
+        self._prompts_by_obj.pop(obj_id, None)
+        self._seeds_by_obj.pop(obj_id, None)
+        self._strip_by_obj.pop(obj_id, None)
+        self._undo_stack.remove_obj_id(obj_id)
+
+    def _reset_subject_layers(self) -> None:
+        self._active_obj_id = 1
+        self._prompts_by_obj.clear()
+        self._seeds_by_obj.clear()
+        self._strip_by_obj.clear()
+        self._frame_prompts.clear()
+        self._frame_seed_masks.clear()
+        self._strip_states.clear()
+        self._set_subject_layers((default_subject_layer(1),), 1, mark_dirty=False)
+
+    def refine_all_layers(self) -> str:
+        """Refine mattes for all visible, unlocked layers sequentially (Stage 3C)."""
+        return self.start_matting(refine_all_layers=True)
 
     def _on_open_dialog(self) -> None:
         selected, _ = QFileDialog.getOpenFileName(
@@ -656,6 +788,7 @@ class MainWindow(QMainWindow):
             self._mask_store = MaskStore(self._active_session.session_dir, width=pw, height=ph)
         else:
             self._mask_store = None
+        self._reset_subject_layers()
         self.tools_panel.set_clip_loaded(frame_count > 0)
         self.tools_panel.set_matting_budget_mp(self.config.matting_budget_mp)
         self._on_tool_selected("point")
@@ -743,12 +876,22 @@ class MainWindow(QMainWindow):
     def _on_frame_ready(self, index: int, image: QImage, latency_ms: float) -> None:
         self.last_frame_latency_ms = latency_ms
         mask_u8: NDArray[np.uint8] | None = None
+        inactive_masks: dict[int, NDArray[np.uint8]] = {}
         if self._mask_store is not None:
-            mask_u8 = self._mask_store.get_alpha(index)
+            mask_u8 = self._mask_store.get_alpha(index, obj_id=self._active_obj_id)
             if mask_u8 is None:
-                mask_u8 = self._mask_store.get_mask(index)
+                mask_u8 = self._mask_store.get_mask(index, obj_id=self._active_obj_id)
+            for layer in self._subject_layers:
+                if not layer.visible or layer.obj_id == self._active_obj_id:
+                    continue
+                layer_mask = self._mask_store.get_alpha(index, obj_id=layer.obj_id)
+                if layer_mask is None:
+                    layer_mask = self._mask_store.get_mask(index, obj_id=layer.obj_id)
+                if layer_mask is not None:
+                    inactive_masks[layer.obj_id] = layer_mask
         pts, box = self._frame_prompts.get(index, ([], None))
         self.viewer_panel.set_frame(index, image, mask_u8=mask_u8)
+        self.viewer_panel.set_inactive_layer_masks(inactive_masks)
         self.viewer_panel.set_prompts(pts, box, frame_index=index)
 
     def _on_reveal_export(self) -> None:
@@ -843,6 +986,7 @@ class MainWindow(QMainWindow):
         self._last_matted_budget_mp = None
         self.reveal_export_btn.setVisible(False)
         self._undo_stack.clear()
+        self._reset_subject_layers()
         self._loaded_tracker_seg = None
         self._active_track_write_bounds = None
         self._cached_media_ref = None
@@ -886,8 +1030,10 @@ class MainWindow(QMainWindow):
         idx: int,
         pts: list[tuple[float, float, int]],
         box: tuple[float, float, float, float] | None,
+        *,
+        obj_id: int | None = None,
     ) -> None:
-        return self.edit_ctrl._apply_prompt_state(idx, pts, box)
+        return self.edit_ctrl._apply_prompt_state(idx, pts, box, obj_id=obj_id)
 
     def _apply_patch_record(
         self, rec: MaskPatchEdit, *, reverse: bool
@@ -1050,7 +1196,9 @@ class MainWindow(QMainWindow):
         if self._mask_store is not None:
             locked = [
                 frame
-                for frame, state in sorted(self._mask_store.list_states().items())
+                for frame, state in sorted(
+                    self._mask_store.list_states(obj_id=self._active_obj_id).items()
+                )
                 if state == "locked"
             ]
         return build_markers(

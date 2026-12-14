@@ -374,6 +374,14 @@ class MaskUndoStack:
         self._enforce_limits()
         return rec
 
+    def remove_obj_id(self, obj_id: int) -> int:
+        """Drop every record owned by ``obj_id`` (deleted layer); returns count removed."""
+        self._validate_obj_id(obj_id)
+        before = len(self._undo) + len(self._redo)
+        self._undo = [rec for rec in self._undo if record_obj_id(rec) != obj_id]
+        self._redo = [rec for rec in self._redo if record_obj_id(rec) != obj_id]
+        return before - (len(self._undo) + len(self._redo))
+
     def clear(self) -> None:
         self._undo.clear()
         self._redo.clear()

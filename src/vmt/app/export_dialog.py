@@ -100,6 +100,10 @@ class ExportDialog(QDialog):
         project_path: Path | str | None = None,
         has_mattes: bool = False,
         add_to_queue_handler: Callable[[dict[str, Any]], bool] | None = None,
+        default_layer_scope: LayerScope = "active",
+        active_obj_id: int = 0,
+        visible_obj_ids: tuple[int, ...] = (),
+        refine_all_layers_handler: Callable[[], Any] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Export Matte")
@@ -115,6 +119,10 @@ class ExportDialog(QDialog):
         self._confirm_overwrite = confirm_overwrite
         self._queue_project_path = Path(project_path) if project_path is not None else None
         self._add_to_queue_handler = add_to_queue_handler
+        self._active_obj_id = int(active_obj_id)
+        self._visible_obj_ids = tuple(visible_obj_ids)
+        self._refine_all_layers_handler = refine_all_layers_handler
+        self.refine_all_requested: bool = False
         self._default_budget_mp = float(default_budget_mp)
         self.request: ExportRequest | None = None
         self.last_error: str | None = None
@@ -172,6 +180,23 @@ class ExportDialog(QDialog):
         if queue_default_idx >= 0:
             self.queue_mode_combo.setCurrentIndex(queue_default_idx)
         form.addRow("Queue mode:", self.queue_mode_combo)
+
+        self.layer_scope_combo = QComboBox(self)
+        self.layer_scope_combo.addItem("Active Layer", "active")
+        self.layer_scope_combo.addItem("Combined (Visible)", "combined")
+        self.layer_scope_combo.addItem("Separate per Visible Layer", "separate")
+        scope_default_idx = self.layer_scope_combo.findData(default_layer_scope)
+        if scope_default_idx >= 0:
+            self.layer_scope_combo.setCurrentIndex(scope_default_idx)
+        form.addRow("Layers:", self.layer_scope_combo)
+
+        self.refine_all_layers_btn = QPushButton("Refine All Layers", self)
+        self.refine_all_layers_btn.setToolTip(
+            "Refine Final Quality mattes for all visible, unlocked layers"
+        )
+        self.refine_all_layers_btn.setEnabled(refine_all_layers_handler is not None)
+        self.refine_all_layers_btn.clicked.connect(self._on_refine_all_layers)
+        form.addRow("", self.refine_all_layers_btn)
 
         self.range_combo = QComboBox(self)
         self.range_combo.addItem(f"Full clip (0–{self._total_frames - 1})", "full")
@@ -367,6 +392,21 @@ class ExportDialog(QDialog):
     def selected_queue_mode(self) -> str:
         return str(self.queue_mode_combo.currentData())
 
+    def selected_layer_scope(self) -> LayerScope:
+        raw = str(self.layer_scope_combo.currentData())
+        return raw if raw in ("active", "combined", "separate") else "active"  # type: ignore[return-value]
+
+    def target_obj_ids(self) -> tuple[int, ...]:
+        if self.selected_layer_scope() == "active":
+            return ()
+        return self._visible_obj_ids
+
+    def _on_refine_all_layers(self) -> None:
+        if self._refine_all_layers_handler is None:
+            return
+        self.refine_all_requested = True
+        self._refine_all_layers_handler()
+
     def _on_add_to_queue(self) -> None:
         if self._add_to_queue_handler is None or self._queue_project_path is None:
             return
@@ -382,6 +422,8 @@ class ExportDialog(QDialog):
             "export_mode": self.selected_mode(),
             "label": self._queue_project_path.stem,
             "project_path": str(self._queue_project_path),
+            "layer_scope": self.selected_layer_scope(),
+            "target_obj_ids": list(self.target_obj_ids()),
         }
         if self._add_to_queue_handler(params):
             self.done(0)
@@ -441,6 +483,9 @@ class ExportDialog(QDialog):
             matting_budget_mp=self._default_budget_mp,
             alpha_mode=alpha_mode,
             defringe_enabled=self.defringe_check.isChecked(),
+            layer_scope=self.selected_layer_scope(),
+            target_obj_ids=self.target_obj_ids(),
+            active_obj_id=self._active_obj_id,
         )
         self.accept()
         return True

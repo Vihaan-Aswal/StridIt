@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Mapping
 from typing import Literal
 
 import cv2
@@ -35,6 +36,7 @@ from vmt.pipeline.mask_edit import (
     make_brush_stamp,
     sample_stroke_prompt_points,
 )
+from vmt.pipeline.project import SubjectLayer, resolve_active_obj_id
 
 DISPLAY_MODES: tuple[str, ...] = (
     "fill",
@@ -64,6 +66,7 @@ def _compose_overlay_region(
     mode: str,
     out_buf: NDArray[np.uint8],
     roi: DirtyRoi | None = None,
+    tint_rgb: tuple[int, int, int] = (235, 55, 55),
 ) -> None:
     """Composite ``rgb`` + ``mask`` into ``out_buf`` in-place, restricted to ``roi`` (v0.2-B)."""
     h, w, _ = rgb.shape
@@ -91,14 +94,14 @@ def _compose_overlay_region(
         sub_out[:] = sub_rgb
         full_fg = sub_mask == 255
         if np.any(full_fg):
-            tint_u16 = np.array([235, 55, 55], dtype=np.uint16)
+            tint_u16 = np.array(tint_rgb, dtype=np.uint16)
             sub_out[full_fg] = (
                 (sub_out[full_fg].astype(np.uint16) * np.uint16(141) + tint_u16 * np.uint16(115))
                 >> 8
             ).astype(np.uint8)
         semi = (sub_mask > 0) & (sub_mask < 255)
         if np.any(semi):
-            tint_u16 = np.array([235, 55, 55], dtype=np.uint16)
+            tint_u16 = np.array(tint_rgb, dtype=np.uint16)
             w_t = (sub_mask[semi].astype(np.uint16)[:, None] * np.uint16(115)) // np.uint16(255)
             w_bg = np.uint16(256) - w_t
             sub_out[semi] = ((sub_out[semi].astype(np.uint16) * w_bg + tint_u16 * w_t) >> 8).astype(
@@ -148,6 +151,7 @@ def _compose_overlay_image(
     base_image: QImage,
     mask_u8: NDArray[np.uint8] | None,
     mode: str,
+    tint_rgb: tuple[int, int, int] = (235, 55, 55),
 ) -> QImage:
     """Build cached composited QImage for ``mode`` off the paint hot-path."""
     if mask_u8 is None or mode == "source":
@@ -168,7 +172,7 @@ def _compose_overlay_image(
 
     if mode in ("matte", "fill", "outline", "green"):
         out = np.empty((h, w, 3), dtype=np.uint8)
-        _compose_overlay_region(rgb, mask, mode, out, roi=None)
+        _compose_overlay_region(rgb, mask, mode, out, roi=None, tint_rgb=tint_rgb)
         return QImage(out.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
 
     return base_image
@@ -184,6 +188,7 @@ class ViewerWidget(QWidget):
     box_prompted = Signal(float, float, float, float)  # (x0, y0, x1, y1)
     brush_stroke_started = Signal()
     brush_stroke_finished = Signal(object, object)  # (mask_u8 copy, dirty_roi)
+    edit_blocked = Signal(str)  # locked-active-layer edit rejection feedback (v0.4 Stage 3C)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -215,6 +220,20 @@ class ViewerWidget(QWidget):
 
         self._prompt_stroke_pts: list[tuple[float, float]] = []
         self._prompt_stroke_label: int = 1
+
+        # Multi-subject view state (v0.4 Stage 3C): inactive visible layers are
+        # pre-composited into a cached overlay so dirty-rect brush strokes on the
+        # active layer never re-blend them per mouse event.
+        self._view_layers: tuple[SubjectLayer, ...] = ()
+        self._view_active_obj_id: int = 1
+        self._active_color_rgb: tuple[int, int, int] = (235, 55, 55)
+        self._inactive_masks: dict[int, NDArray[np.uint8]] = {}
+        self._inactive_overlay: NDArray[np.uint8] | None = None
+        self._inactive_cache_valid: bool = False
+        self.inactive_cache_version: int = 0
+        self._edit_locked: bool = False
+        self._locked_layer_name: str = ""
+        self.last_locked_block_message: str | None = None
 
         self._brush_size: int = 24
         self._brush_hardness: float = 0.8
@@ -281,14 +300,111 @@ class ViewerWidget(QWidget):
         self._rebuild_composite(dirty_roi=None)
         self.update()
 
+    def set_subject_layers(self, layers: tuple[SubjectLayer, ...], active_obj_id: int) -> None:
+        """Sync layer colors/active/lock; invalidates the inactive-overlay cache."""
+        self._view_layers = tuple(layers)
+        self._view_active_obj_id = resolve_active_obj_id(self._view_layers, active_obj_id)
+        active_layer = next(
+            (layer for layer in self._view_layers if layer.obj_id == self._view_active_obj_id),
+            None,
+        )
+        if active_layer is not None:
+            self._active_color_rgb = active_layer.color_rgb
+            self._edit_locked = bool(active_layer.locked)
+            self._locked_layer_name = active_layer.name if active_layer.locked else ""
+        self._invalidate_inactive_overlay()
+        self._rebuild_composite()
+        self.update()
+
+    def set_inactive_layer_masks(
+        self, masks_by_obj: Mapping[int, NDArray[np.uint8] | None]
+    ) -> None:
+        """Set per-frame inactive visible masks (alpha or binary) and rebuild."""
+        self._inactive_masks = {
+            int(oid): mask for oid, mask in masks_by_obj.items() if mask is not None
+        }
+        self._invalidate_inactive_overlay()
+        self._rebuild_composite()
+        self.update()
+
+    def set_active_layer_locked(self, locked: bool, layer_name: str = "") -> None:
+        self._edit_locked = bool(locked)
+        self._locked_layer_name = layer_name if locked else ""
+
+    @property
+    def active_layer_locked(self) -> bool:
+        return self._edit_locked
+
+    def _block_if_locked(self) -> bool:
+        if not self._edit_locked:
+            return False
+        name = self._locked_layer_name or "Active layer"
+        self.last_locked_block_message = f"Layer '{name}' is locked. Unlock it to edit."
+        self.edit_blocked.emit(self.last_locked_block_message)
+        return True
+
+    def _invalidate_inactive_overlay(self) -> None:
+        self._inactive_overlay = None
+        self._inactive_cache_valid = False
+
+    def _visible_inactive_layers(
+        self,
+    ) -> tuple[tuple[tuple[int, int, int], NDArray[np.uint8]], ...]:
+        """``(color_rgb, mask)`` for visible non-active layers with a mask set."""
+        if not self._view_layers:
+            return ()
+        result: list[tuple[tuple[int, int, int], NDArray[np.uint8]]] = []
+        for layer in self._view_layers:
+            if not layer.visible or layer.obj_id == self._view_active_obj_id:
+                continue
+            mask = self._inactive_masks.get(layer.obj_id)
+            if mask is not None:
+                result.append((layer.color_rgb, mask))
+        return tuple(result)
+
+    def _ensure_inactive_overlay(self, h: int, w: int) -> NDArray[np.uint8] | None:
+        """Build (once, cached) base+inactive tint at reduced opacity for this frame."""
+        if self._inactive_cache_valid and self._inactive_overlay is not None:
+            return self._inactive_overlay
+        if self._base_rgb is None:
+            return None
+        out = np.array(self._base_rgb, copy=True)
+        for color_rgb, mask in self._visible_inactive_layers():
+            layer_mask = mask
+            if layer_mask.shape != (h, w):
+                layer_mask = np.ascontiguousarray(
+                    cv2.resize(layer_mask, (w, h), interpolation=cv2.INTER_LINEAR),
+                    dtype=np.uint8,
+                )
+            # ~38% blend weight scaled by mask alpha: distinguishable, subordinate.
+            weight = (layer_mask.astype(np.uint16) * np.uint16(97)) // np.uint16(255)
+            inv = np.uint16(255) - weight
+            tint = np.array(color_rgb, dtype=np.uint16)
+            out = (
+                (
+                    out.astype(np.uint16) * inv[:, :, None]
+                    + tint * weight[:, :, None]
+                    + np.uint16(127)
+                )
+                // np.uint16(255)
+            ).astype(np.uint8)
+        self._inactive_overlay = out
+        self._inactive_cache_valid = True
+        self.inactive_cache_version += 1
+        return out
+
     def _rebuild_composite(self, dirty_roi: DirtyRoi | None = None) -> None:
         if self._image is None or self._image.isNull():
             self._composited = None
             self._comp_buf = None
             self._comp_mode = ""
+            self._invalidate_inactive_overlay()
             return
         mode = self.display_mode
-        if self._mask_u8 is None or mode == "source":
+        # Multi-layer tinting applies to fill/outline; matte/green/checkerboard/source
+        # keep their single-active-layer semantics (source = untouched frame).
+        has_inactive = mode in ("fill", "outline") and bool(self._visible_inactive_layers())
+        if mode == "source" or (self._mask_u8 is None and not has_inactive):
             self._composited = self._image
             self._comp_buf = None
             self._comp_mode = mode
@@ -298,7 +414,11 @@ class ViewerWidget(QWidget):
             self._base_rgb = _qimage_to_rgb_array(self._image)
         rgb = self._base_rgb
         h, w, _ = rgb.shape
-        mask = self._mask_u8
+        if has_inactive:
+            cached = self._ensure_inactive_overlay(h, w)
+            if cached is not None:
+                rgb = cached
+        mask = self._mask_u8 if self._mask_u8 is not None else np.zeros((h, w), dtype=np.uint8)
         if mask.shape != (h, w):
             mask = np.ascontiguousarray(
                 cv2.resize(mask, (w, h), interpolation=cv2.INTER_LINEAR), dtype=np.uint8
@@ -327,12 +447,16 @@ class ViewerWidget(QWidget):
         if need_alloc:
             self._comp_buf = np.empty((h, w, channels), dtype=np.uint8)
             self._comp_mode = mode
-            _compose_overlay_region(rgb, mask, mode, self._comp_buf, roi=None)
+            _compose_overlay_region(
+                rgb, mask, mode, self._comp_buf, roi=None, tint_rgb=self._active_color_rgb
+            )
             qfmt = QImage.Format.Format_RGBA8888 if channels == 4 else QImage.Format.Format_RGB888
             self._composited = QImage(self._comp_buf.data, w, h, w * channels, qfmt)
         else:
             assert self._comp_buf is not None
-            _compose_overlay_region(rgb, mask, mode, self._comp_buf, roi=dirty_roi)
+            _compose_overlay_region(
+                rgb, mask, mode, self._comp_buf, roi=dirty_roi, tint_rgb=self._active_color_rgb
+            )
 
     def set_frame(
         self,
@@ -351,6 +475,7 @@ class ViewerWidget(QWidget):
         self._base_rgb = _qimage_to_rgb_array(image) if not image.isNull() else None
         self._comp_buf = None
         self._comp_mode = ""
+        self._invalidate_inactive_overlay()
         self._mask_u8 = mask_u8
         self._rebuild_composite()
         self.update()
@@ -386,6 +511,8 @@ class ViewerWidget(QWidget):
         self._box = None
         self._prompt_frame_index = -1
         self._current_index = -1
+        self._inactive_masks = {}
+        self._invalidate_inactive_overlay()
         self._fit_mode = True
         self._zoom = 1.0
         self._pan_offset = QPointF(0.0, 0.0)
@@ -590,6 +717,12 @@ class ViewerWidget(QWidget):
             coords = self.widget_to_image_coords(event.position())
             if coords is not None:
                 ix, iy = coords
+                if (
+                    self._tool_mode in ("brush", "eraser", "point", "box")
+                    and self._block_if_locked()
+                ):
+                    event.accept()
+                    return
                 if self._tool_mode in ("brush", "eraser") and (
                     event.button() == Qt.MouseButton.LeftButton
                 ):

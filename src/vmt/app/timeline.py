@@ -150,6 +150,8 @@ class TimelineWidget(QFrame):
         self._fps: float = 24.0
         self._in_frame: int | None = None
         self._out_frame: int | None = None
+        self._active_layer_name: str = "Subject 1"
+        self._active_layer_color: tuple[int, int, int] = (235, 55, 55)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 6)
@@ -214,6 +216,13 @@ class TimelineWidget(QFrame):
         center_layout.addWidget(self.strip)
         center_layout.addWidget(self.slider)
 
+        self.active_layer_badge = QLabel("● Subject 1", self)
+        self.active_layer_badge.setToolTip("Active layer")
+        self.active_layer_badge.setStyleSheet(
+            "color: #ffb4b4; background-color: #3a2a2e; border: 1px solid #6b4a52; "
+            "border-radius: 3px; padding: 1px 6px;"
+        )
+
         self.range_label = QLabel("Range: Full")
         self.range_label.setMinimumWidth(96)
 
@@ -229,6 +238,7 @@ class TimelineWidget(QFrame):
         layout.addWidget(self.mute_btn)
         layout.addWidget(self.volume_slider)
         layout.addWidget(center_col, stretch=1)
+        layout.addWidget(self.active_layer_badge)
         layout.addWidget(self.range_label)
         layout.addWidget(self.readout_label)
 
@@ -302,6 +312,20 @@ class TimelineWidget(QFrame):
 
     def audio_volume(self) -> int:
         return self.volume_slider.value()
+
+    def set_active_layer(self, name: str, color_rgb: tuple[int, int, int]) -> None:
+        """Show the active-layer name badge tinted with its layer color (Stage 3C)."""
+        r, g, b = color_rgb
+        self._active_layer_name = name
+        self._active_layer_color = (int(r), int(g), int(b))
+        self.active_layer_badge.setText(f"● {name}")
+        self.active_layer_badge.setStyleSheet(
+            f"color: #{r:02x}{g:02x}{b:02x}; background-color: #26262e; "
+            f"border: 1px solid #{r:02x}{g:02x}{b:02x}; border-radius: 3px; padding: 1px 6px;"
+        )
+
+    def active_layer_name(self) -> str:
+        return getattr(self, "_active_layer_name", "Subject 1")
 
     def set_range(self, in_frame: int | None, out_frame: int | None) -> None:
         self._in_frame = in_frame

@@ -21,6 +21,7 @@ from vmt.core.errors import (
     exception_to_vmt_error,
     format_error_for_user,
 )
+from vmt.core.ipc_schemas import parse_obj_id
 from vmt.pipeline.compositing import EdgeSettings
 from vmt.pipeline.mask_store import KeyFlag
 from vmt.pipeline.project import (
@@ -60,26 +61,42 @@ class ProjectController:
             self._win._cached_media_ref = ProjectMediaRef.from_file(src_path)
         media_ref = self._win._cached_media_ref
 
+        active_obj_id = parse_obj_id(getattr(self._win, "_active_obj_id", 1))
+
         prompts: list[ProjectPrompt] = []
-        for fidx, (pts, box) in sorted(self._win._frame_prompts.items()):
-            prompts.append(ProjectPrompt(frame=fidx, points=tuple(pts), box=box))
+        prompts_by_obj: dict[
+            int,
+            dict[
+                int, tuple[list[tuple[float, float, int]], tuple[float, float, float, float] | None]
+            ],
+        ] = {active_obj_id: self._win._frame_prompts}
+        prompts_by_obj.update(getattr(self._win, "_prompts_by_obj", {}) or {})
+        for oid in sorted(prompts_by_obj):
+            for fidx, (pts, box) in sorted(prompts_by_obj[oid].items()):
+                prompts.append(ProjectPrompt(frame=fidx, points=tuple(pts), box=box, obj_id=oid))
 
         locked_keys: list[ProjectLockedKey] = []
         if self._win._mask_store is not None:
-            for fidx, flag in sorted(self._win._mask_store.list_states().items()):
-                if flag != "locked":
-                    continue
-                mask_u8 = self._win._mask_store.get_mask(fidx)
-                if mask_u8 is None:
-                    continue
-                locked_keys.append(
-                    ProjectLockedKey(
-                        frame=fidx,
-                        width=self._win._mask_store.width,
-                        height=self._win._mask_store.height,
-                        mask_rle_zlib_base64=encode_mask_b64(mask_u8),
+            layer_obj_ids = [
+                layer.obj_id for layer in getattr(self._win, "_subject_layers", ()) or ()
+            ]
+            obj_ids = sorted(set(layer_obj_ids) | set(self._win._mask_store.list_obj_ids()))
+            for oid in obj_ids:
+                for fidx, flag in sorted(self._win._mask_store.list_states(obj_id=oid).items()):
+                    if flag != "locked":
+                        continue
+                    mask_u8 = self._win._mask_store.get_mask(fidx, obj_id=oid)
+                    if mask_u8 is None:
+                        continue
+                    locked_keys.append(
+                        ProjectLockedKey(
+                            frame=fidx,
+                            width=self._win._mask_store.width,
+                            height=self._win._mask_store.height,
+                            mask_rle_zlib_base64=encode_mask_b64(mask_u8),
+                            obj_id=oid,
+                        )
                     )
-                )
 
         es = self._win.inspector_panel.edge_settings()
         settings = ProjectSettings(
@@ -94,12 +111,15 @@ class ProjectController:
             matte_gamma=es.matte_gamma,
             defringe_enabled=es.defringe_enabled,
         )
+        layers = tuple(getattr(self._win, "_subject_layers", ()) or ())
         return VmtProject(
-            version=1,
+            version=2,
             media=media_ref,
             prompts=tuple(prompts),
             locked_keys=tuple(locked_keys),
             settings=settings,
+            layers=layers,
+            active_obj_id=active_obj_id,
         )
 
     def save_project_file(self, path: Path) -> Path:
@@ -112,12 +132,21 @@ class ProjectController:
         return path
 
     def _apply_project_data(self, proj: VmtProject) -> None:
+        # Restore v2 layers/active first so prompt/strip dicts route per-object.
+        self._win._set_subject_layers(proj.effective_layers, proj.active_obj_id, mark_dirty=False)
+        active_obj_id = parse_obj_id(getattr(self._win, "_active_obj_id", 1))
         self._win._frame_prompts.clear()
+        self._win._prompts_by_obj.clear()
         for p in proj.prompts:
-            self._win._frame_prompts[p.frame] = (list(p.points), p.box)
+            target = (
+                self._win._frame_prompts
+                if p.obj_id == active_obj_id
+                else self._win._prompts_by_obj.setdefault(p.obj_id, {})
+            )
+            target[p.frame] = (list(p.points), p.box)
 
         if self._win._mask_store is not None and proj.locked_keys:
-            batch_put: dict[int, tuple[NDArray[np.uint8], KeyFlag]] = {}
+            batch_by_obj: dict[int, dict[int, tuple[NDArray[np.uint8], KeyFlag]]] = {}
             for lk in proj.locked_keys:
                 w = lk.width if lk.width > 0 else self._win._mask_store.width
                 h = lk.height if lk.height > 0 else self._win._mask_store.height
@@ -131,9 +160,11 @@ class ProjectController:
                         ),
                         dtype=np.uint8,
                     )
-                batch_put[lk.frame] = (mask_u8, "locked")
-                self._win._strip_states[lk.frame] = "locked"
-            self._win._mask_store.put_masks_batch(batch_put, force=True)
+                batch_by_obj.setdefault(lk.obj_id, {})[lk.frame] = (mask_u8, "locked")
+                if lk.obj_id == active_obj_id:
+                    self._win._strip_states[lk.frame] = "locked"
+            for oid, batch_put in batch_by_obj.items():
+                self._win._mask_store.put_masks_batch(batch_put, force=True, obj_id=oid)
             self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
 
         self._win.in_frame = proj.settings.in_frame
