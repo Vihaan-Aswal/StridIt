@@ -50,13 +50,27 @@ def combine_alphas(
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _SLUG_MAX = 40
+_WINDOWS_RESERVED_SLUGS = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
 
 
 def sanitize_layer_slug(name: str, obj_id: int) -> str:
     """Filesystem-safe layer slug for separate exports: ``<stem>_<slug>.<ext>``."""
     slug = _SLUG_RE.sub("_", str(name).strip().lower()).strip("_")
     slug = re.sub(r"_+", "_", slug)[:_SLUG_MAX].strip("_")
-    return slug if slug else f"subject{obj_id}"
+    if not slug:
+        return f"subject{obj_id}"
+    if slug in _WINDOWS_RESERVED_SLUGS:
+        return f"layer_{slug}"
+    return slug
 
 
 def separate_output_paths(
@@ -91,16 +105,15 @@ def separate_output_paths(
                 else dest.with_name(f"{dest.stem}_{slug}_obj{obj_id}{dest.suffix}")
             )
             candidate = with_obj
+        base_name = candidate.name
+        base_stem = candidate.stem
+        base_suffix = candidate.suffix
         counter = 2
         while str(candidate).lower() in taken:
-            if counter == 2:
-                base = candidate
+            if is_sequence or not base_suffix:
+                candidate = dest.with_name(f"{base_name}_{counter}")
             else:
-                base = candidate.with_name(f"{candidate.stem}_{counter - 1}")
-            if is_sequence:
-                candidate = base.with_name(f"{base.name}_{counter}")
-            else:
-                candidate = base.with_name(f"{base.stem}_{counter}{base.suffix}")
+                candidate = dest.with_name(f"{base_stem}_{counter}{base_suffix}")
             counter += 1
         taken.add(str(candidate).lower())
         out.append(candidate)

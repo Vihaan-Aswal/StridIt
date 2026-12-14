@@ -240,7 +240,7 @@ class EditController:
             )
             self._win._mask_store.delete_alpha(idx, obj_id=stroke_obj_id)
 
-        self._win._dirty_matte_frames.add(idx)
+        self._win._dirty_matte_frames.add((stroke_obj_id, idx))
         self._win._strip_states[idx] = "locked"
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
 
@@ -309,7 +309,7 @@ class EditController:
         idx = rec.frame_idx
         rec_obj_id = parse_obj_id(rec.obj_id)
         is_active = rec_obj_id == self._active_obj_id()
-        self._win._dirty_matte_frames.add(idx)
+        self._win._dirty_matte_frames.add((rec_obj_id, idx))
         target_flag_raw = rec.prev_key_flag if reverse else rec.new_key_flag
         target_state = rec.prev_strip_state if reverse else rec.new_strip_state
 
@@ -365,6 +365,7 @@ class EditController:
         cur_f = self._win.playback.current_frame
         active_obj_id = self._active_obj_id()
         cur_touched = False
+        cur_inactive_touched = False
         cur_viewer_mask: NDArray[np.uint8] | None = None
         to_delete_by_obj: dict[int, list[int]] = {}
         to_put_by_obj: dict[int, dict[int, tuple[NDArray[np.uint8], KeyFlag]]] = {}
@@ -374,6 +375,9 @@ class EditController:
             idx = item.frame_idx
             item_obj_id = parse_obj_id(item.obj_id)
             is_active = item_obj_id == active_obj_id
+            self._win._dirty_matte_frames.add((item_obj_id, idx))
+            if not is_active and idx == cur_f:
+                cur_inactive_touched = True
             target_flag_raw = item.prev_key_flag if reverse else item.new_key_flag
             target_state = item.prev_strip_state if reverse else item.new_strip_state
             if target_flag_raw is None:
@@ -411,7 +415,9 @@ class EditController:
                 masks_to_put, force=True, delete_alpha=True, obj_id=oid
             )
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
-        if cur_touched:
+        if cur_inactive_touched:
+            self._win._refresh_viewer_layers_current()
+        elif cur_touched:
             self._win.viewer_panel.set_mask(cur_viewer_mask)
 
     def undo_edit(self) -> bool:
@@ -437,11 +443,11 @@ class EditController:
         if not ok:
             return False
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
-        if (
-            self._win.playback.current_frame == rec.frame_idx
-            and parse_obj_id(rec.obj_id) == self._active_obj_id()
-        ):
-            self._win.viewer_panel.set_mask(restored)
+        if self._win.playback.current_frame == rec.frame_idx:
+            if parse_obj_id(rec.obj_id) == self._active_obj_id():
+                self._win.viewer_panel.set_mask(restored)
+            else:
+                self._win._refresh_viewer_layers_current()
         self._win._project_dirty = True
         return True
 
@@ -468,11 +474,11 @@ class EditController:
         if not ok:
             return False
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
-        if (
-            self._win.playback.current_frame == rec.frame_idx
-            and parse_obj_id(rec.obj_id) == self._active_obj_id()
-        ):
-            self._win.viewer_panel.set_mask(restored)
+        if self._win.playback.current_frame == rec.frame_idx:
+            if parse_obj_id(rec.obj_id) == self._active_obj_id():
+                self._win.viewer_panel.set_mask(restored)
+            else:
+                self._win._refresh_viewer_layers_current()
         self._win._project_dirty = True
         return True
 

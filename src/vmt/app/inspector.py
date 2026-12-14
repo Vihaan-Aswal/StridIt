@@ -233,7 +233,8 @@ class InspectorPanel(QFrame):
 
         if not messages:
             ok_lbl = QLabel("No media warnings.", self._warnings_container)
-            ok_lbl.setStyleSheet("color: #9aa0a6;")
+            ok_lbl.setStyleSheet("color: #b8bec6;")
+            ok_lbl.setMinimumHeight(20)
             self._warnings_layout.addWidget(ok_lbl)
             return
 

@@ -275,3 +275,83 @@ def test_single_subject_defaults_unchanged() -> None:
     assert TrackPromptCmd.from_dict({"frame": 0}).obj_id == 1
     assert TrackPropagateCmd.from_dict({"from": 0, "to": 1}).obj_ids == ()
     assert collect_handoff_seeds(5, [1], lambda oid, f: oid == 1) == {1: 5}
+
+
+def test_separate_paths_multi_collision_and_windows_reserved(tmp_path: Path) -> None:
+    assert sanitize_layer_slug("CON", 1) == "layer_con"
+    assert sanitize_layer_slug("nul", 2) == "layer_nul"
+    assert sanitize_layer_slug("COM1", 3) == "layer_com1"
+
+    dest = tmp_path / "clip.mov"
+    existing = [
+        tmp_path / "clip_hero.mov",
+        tmp_path / "clip_hero_obj1.mov",
+        tmp_path / "clip_hero_obj1_2.mov",
+        tmp_path / "clip_hero_obj1_3.mov",
+    ]
+    paths = separate_output_paths(dest, [(1, "Hero"), (2, "Hero")], existing=existing)
+    assert paths[0].name == "clip_hero_obj1_4.mov"
+    assert paths[1].name == "clip_hero_obj2.mov"
+    assert all(p.suffix == ".mov" for p in paths)
+
+
+def test_batch_controller_start_matting_routes_layer_scope(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from vmt.app.controllers.batch_controller import BatchController
+    from vmt.pipeline.batch_queue import BatchQueueStore
+
+    calls: list[tuple[int | None, bool]] = []
+
+    class _FakeMatteCtrl:
+        def start_matting(
+            self, *, obj_id: int | None = None, refine_all_layers: bool = False
+        ) -> str:
+            calls.append((obj_id, refine_all_layers))
+            return "job-1"
+
+    store = BatchQueueStore(tmp_path / "q.json")
+    win = SimpleNamespace(_active_matte_run_id=7, matte_ctrl=_FakeMatteCtrl())
+    ctrl = BatchController(win, store)  # type: ignore[arg-type]
+    ctrl._connect_matte_signals = lambda: None  # type: ignore[method-assign]
+
+    for scope, targets in (
+        ("combined", (1, 2)),
+        ("separate", (1, 2)),
+        ("active", (2,)),
+        ("active", ()),
+    ):
+        job = BatchJob(
+            project_path=str(tmp_path / "p.vmt.json"),
+            label="P",
+            preset_id="prores422hq_gray",
+            output_dir=str(tmp_path),
+            layer_scope=scope,  # type: ignore[arg-type]
+            target_obj_ids=targets,
+        )
+        assert ctrl._start_matting(job) is True
+
+    assert calls == [(None, True), (None, True), (2, False), (None, False)]
+
+
+def test_viewer_lut_fill_composite_bit_exact() -> None:
+    from vmt.app.viewer import _compose_overlay_region
+
+    rng = np.random.default_rng(42)
+    rgb = rng.integers(0, 256, size=(32, 48, 3), dtype=np.uint8)
+    mask = np.zeros((32, 48), dtype=np.uint8)
+    mask[4:24, 6:40] = 255
+    tint = (55, 160, 235)
+    out = np.empty_like(rgb)
+    _compose_overlay_region(rgb, mask, "fill", out, roi=None, tint_rgb=tint)
+
+    expected = rgb.copy()
+    fg = mask == 255
+    expected[fg] = (
+        (
+            expected[fg].astype(np.uint16) * np.uint16(141)
+            + np.array(tint, dtype=np.uint16) * np.uint16(115)
+        )
+        >> 8
+    ).astype(np.uint8)
+    assert np.array_equal(out, expected)

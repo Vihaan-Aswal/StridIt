@@ -251,7 +251,7 @@ class MatteController:
                 dirty_or_missing = {
                     f
                     for f in range(start_f, end_f + 1)
-                    if f in self._win._dirty_matte_frames
+                    if (obj_id, f) in self._win._dirty_matte_frames
                     or (
                         not store.has_alpha(f, obj_id=obj_id)
                         and (m := store.get_mask(f, obj_id=obj_id)) is not None
@@ -264,7 +264,9 @@ class MatteController:
                     lo_a = min(c.start_frame for c in affected)
                     hi_a = max(c.end_frame for c in affected)
                     edited_in_range = sorted(
-                        f for f in self._win._dirty_matte_frames if start_f <= f <= end_f
+                        f
+                        for oid, f in self._win._dirty_matte_frames
+                        if oid == obj_id and start_f <= f <= end_f
                     )
                     if edited_in_range:
                         e_lo, e_hi = edited_in_range[0], edited_in_range[-1]
@@ -517,7 +519,7 @@ class MatteController:
                     full_w=full_w,
                     full_h=full_h,
                 )
-                self._win._dirty_matte_frames.discard(fidx)
+                self._win._dirty_matte_frames.discard((obj_id, fidx))
                 total_refined += 1
                 if run_id is not None and obj_id == self._active_obj_id():
                     self._win._matte_frame_sig.emit(run_id, fidx, proxy_alpha)

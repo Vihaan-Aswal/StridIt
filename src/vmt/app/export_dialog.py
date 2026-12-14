@@ -257,6 +257,7 @@ class ExportDialog(QDialog):
         self.mode_combo.currentIndexChanged.connect(self._on_format_changed)
         self.preset_combo.currentIndexChanged.connect(self._on_format_changed)
         self.range_combo.currentIndexChanged.connect(self._refresh_estimates)
+        self.layer_scope_combo.currentIndexChanged.connect(self._refresh_estimates)
         self.dest_edit.textChanged.connect(self._refresh_estimates)
 
         self._on_format_changed()
@@ -343,6 +344,7 @@ class ExportDialog(QDialog):
             self.dest_edit.setText(selected)
 
     def _refresh_estimates(self) -> None:
+        self.dest_edit.setToolTip(self.dest_edit.text())
         mode = self.selected_mode()
         preset = self.selected_preset()
         _, count = self.selected_range()
@@ -354,15 +356,21 @@ class ExportDialog(QDialog):
             fps=self._fps,
             mode=mode,
         )
+        layer_mult = (
+            max(1, len(self._visible_obj_ids)) if self.selected_layer_scope() == "separate" else 1
+        )
+        total_bytes = est.bytes_est * layer_mult
+        total_seconds = est.seconds_est * layer_mult
+        layer_note = f" · {layer_mult} layers" if layer_mult > 1 else ""
         self.estimate_label.setText(
-            f"Estimated size: {_format_size(est.bytes_est)} · "
-            f"Estimated time: ~{est.seconds_est:.1f} s ({count} frames)"
+            f"Estimated size: {_format_size(total_bytes)} · "
+            f"Estimated time: ~{total_seconds:.1f} s ({count} frames{layer_note})"
         )
 
         dest_path = Path(self.dest_edit.text().strip() or ".")
         try:
             space = check_free_space(
-                dest_path.parent, est.bytes_est, reserve_bytes=self._reserve_bytes
+                dest_path.parent, total_bytes, reserve_bytes=self._reserve_bytes
             )
         except DiskFullError as exc:
             self.space_banner.setText(f"⚠ {exc.detail}")

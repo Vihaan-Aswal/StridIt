@@ -188,7 +188,7 @@ class MaskStore:
                             key = (1, int(k))
                     except ValueError:
                         continue
-                    if key[0] >= 1:
+                    if key[0] >= 1 and key[1] >= 0:
                         self._states[key] = v
             self._alpha_frames = self._parse_frame_refs(data.get("alpha_frames"))
             self._crop_alpha_frames = self._parse_frame_refs(data.get("crop_alpha_frames"))
@@ -201,10 +201,17 @@ class MaskStore:
             return refs
         for item in raw:
             if isinstance(item, int) and not isinstance(item, bool):
-                refs.add((1, item))
+                if item >= 0:
+                    refs.add((1, item))
             elif isinstance(item, (list, tuple)) and len(item) == 2:
-                obj_id, frame_idx = int(item[0]), int(item[1])
-                if obj_id >= 1:
+                raw_obj, raw_frame = item[0], item[1]
+                if isinstance(raw_obj, bool) or isinstance(raw_frame, bool):
+                    continue
+                try:
+                    obj_id, frame_idx = int(raw_obj), int(raw_frame)
+                except (TypeError, ValueError):
+                    continue
+                if obj_id >= 1 and frame_idx >= 0:
                     refs.add((obj_id, frame_idx))
         return refs
 

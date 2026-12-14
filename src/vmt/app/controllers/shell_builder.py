@@ -187,7 +187,7 @@ def build_menus(win: MainWindow) -> None:
     else:
         gpu_text = "GPU: ○ unavailable"
     win.gpu_label = QLabel(gpu_text)
-    win.gpu_label.setContentsMargins(8, 0, 12, 0)
+    win.gpu_label.setContentsMargins(8, 0, 14, 0)
     mb.setCornerWidget(win.gpu_label, Qt.Corner.TopRightCorner)
 
 

@@ -696,7 +696,7 @@ class TrackController:
     def _on_prompt_mask_ui(self, frame_idx: int, mask_obj: object) -> None:
         mask_u8: NDArray[np.uint8] = mask_obj  # type: ignore[assignment]
         self._win._strip_states[frame_idx] = "locked"
-        self._win._dirty_matte_frames.add(frame_idx)
+        self._win._dirty_matte_frames.add((self._active_obj_id(), frame_idx))
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
         if self._win.playback.current_frame == frame_idx:
             self._win.viewer_panel.set_mask(mask_u8)
@@ -706,7 +706,7 @@ class TrackController:
     ) -> None:
         if run_id != self._win._active_track_run_id or self._win._cancelling_track:
             return
-        self._win._dirty_matte_frames.add(frame_idx)
+        self._win._dirty_matte_frames.add((self._active_obj_id(), frame_idx))
         self._win._tracked_areas[frame_idx] = int(area_px)
         if area_px <= 0:
             self._win._strip_states[frame_idx] = "lost"

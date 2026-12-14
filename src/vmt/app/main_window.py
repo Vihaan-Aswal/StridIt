@@ -304,7 +304,7 @@ class MainWindow(QMainWindow):
         self._enable_prewarm = enable_prewarm
         self._prewarm_cancel_event = threading.Event()
         self._prewarm_thread: threading.Thread | None = None
-        self._dirty_matte_frames: set[int] = set()
+        self._dirty_matte_frames: set[tuple[int, int]] = set()
         self._last_matted_budget_mp: float | None = None
         self._active_session: SessionHandle | None = None
         self._cleaned_up = False
@@ -580,6 +580,7 @@ class MainWindow(QMainWindow):
         self._prompts_by_obj.pop(obj_id, None)
         self._seeds_by_obj.pop(obj_id, None)
         self._strip_by_obj.pop(obj_id, None)
+        self._dirty_matte_frames = {ref for ref in self._dirty_matte_frames if ref[0] != obj_id}
         self._undo_stack.remove_obj_id(obj_id)
 
     def _reset_subject_layers(self) -> None:

@@ -366,3 +366,26 @@ def test_concurrent_multithread_rlock_stress(tmp_path: Path) -> None:
     reloaded = _store(tmp_path, chunk_size=8)
     assert reloaded.list_obj_ids() == [1, 2]
     assert np.array_equal(reloaded.get_mask(100, obj_id=2), _mask(255))
+
+
+def test_mask_store_ignores_malformed_index_refs(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    store.put_mask(0, _mask(255), obj_id=1)
+    idx_path = store.masks_dir / "index.json"
+    raw = json.loads(idx_path.read_text(encoding="utf-8"))
+    raw["alpha_frames"] = [
+        ["bad", 1],
+        [None, 2],
+        [True, 3],
+        [1, -5],
+        -1,
+        [2, 4],
+    ]
+    raw["crop_alpha_frames"] = [[1, "oops"], [False, 0], [1, 7]]
+    raw["states"]["1:-3"] = "ai"
+    idx_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    reloaded = _store(tmp_path)
+    assert reloaded.has_alpha(4, obj_id=2) is True
+    assert reloaded.has_crop_alpha(7, obj_id=1) is True
+    assert reloaded.get_key_flag(-3, obj_id=1) is None

@@ -94,10 +94,17 @@ class ExportController:
         has_mattes = False
         mask_store = self._win._mask_store
         if mask_store is not None:
-            for fidx in mask_store.list_states(obj_id=self._active_obj_id()):
-                m = mask_store.get_mask(fidx, obj_id=self._active_obj_id())
-                if m is not None and int(np.count_nonzero(m)) > 0:
-                    has_mattes = True
+            active_oid = self._active_obj_id()
+            check_oids = (active_oid,) + tuple(
+                oid for oid in visible_layer_obj_ids(self._win_layers()) if oid != active_oid
+            )
+            for oid in check_oids:
+                for fidx in mask_store.list_states(obj_id=oid):
+                    m = mask_store.get_mask(fidx, obj_id=oid)
+                    if m is not None and int(np.count_nonzero(m)) > 0:
+                        has_mattes = True
+                        break
+                if has_mattes:
                     break
         dlg = ExportDialog(
             self._win.current_source_info,

@@ -547,3 +547,90 @@ def test_layers_panel_boundaries_and_identity() -> None:
     for forbidden in ("vmt.workers", "import torch", "import sam2", "import edgetam"):
         assert forbidden not in source
     assert '"VMT"' not in source  # app name only via core.identity (P-17)
+
+
+def test_delete_layer_purges_undo_and_dirty_matte_isolation(
+    vmt_data_dir: Path, tmp_path: Path
+) -> None:
+    _ensure_app()
+    from vmt.app.main_window import MainWindow
+    from vmt.core.config import AppConfig
+    from vmt.core.hardware import GpuInfo, HardwareReport
+    from vmt.pipeline.mask_store import MaskStore
+
+    hw = HardwareReport(
+        gpus=(
+            GpuInfo(
+                index=0,
+                name="NVIDIA GeForce GTX 1650 Ti",
+                vram_total_mb=4096,
+                vram_free_mb=3500,
+                pci_bus_id="0000:01:00.0",
+            ),
+        ),
+        driver_version="610.91",
+        driver_meets_minimum=True,
+        selected_gpu_index=0,
+        data_root_free_gb=100.0,
+        power_source="ac",
+    )
+    win = MainWindow(
+        config=AppConfig(),
+        hardware_report=hw,
+        show_error_dialogs=False,
+        enable_prewarm=False,
+    )
+    try:
+        store = MaskStore(tmp_path / "sess", width=64, height=64)
+        win._mask_store = store
+        win.current_source_info = {"path": str(tmp_path / "clip.mp4"), "frame_count": 4}
+        win.playback.configure(4, 24.0)
+        win.layers_panel.add_layer()  # obj_id=2 active
+        m1 = np.full((64, 64), 255, dtype=np.uint8)
+        store.put_mask(0, m1, key_flag="ai", obj_id=1)
+        store.put_mask(0, m1, key_flag="ai", obj_id=2)
+
+        # Edit layer 2, then delete layer 2, then press undo: no crash, no zombie obj_id=2.
+        win._on_brush_stroke_started()
+        edited = np.zeros((64, 64), dtype=np.uint8)
+        win._on_brush_stroke_finished(edited, (0, 0, 16, 16))
+        assert (2, 0) in win._dirty_matte_frames
+        assert (1, 0) not in win._dirty_matte_frames
+
+        win.layers_panel.delete_layer(2)
+        assert (2, 0) not in win._dirty_matte_frames
+        assert win.undo_edit() is False
+        assert store.get_mask(0, obj_id=2) is None
+        assert store.get_mask(0, obj_id=1) is not None
+    finally:
+        win.close()
+
+
+def test_export_dialog_separate_scales_estimate_and_sets_tooltip(tmp_path: Path) -> None:
+    _ensure_app()
+    from vmt.app.export_dialog import ExportDialog
+
+    info = {
+        "path": str(tmp_path / "clip.mp4"),
+        "display_w": 1920,
+        "display_h": 1080,
+        "frame_count": 48,
+        "r_frame_rate": "24/1",
+        "avg_frame_rate": "24/1",
+    }
+    dlg = ExportDialog(
+        info,
+        default_preset="prores422hq_gray",
+        visible_obj_ids=(1, 2, 3),
+    )
+    try:
+        assert dlg.dest_edit.toolTip() == dlg.dest_edit.text()
+        active_text = dlg.estimate_label.text()
+        sep_idx = dlg.layer_scope_combo.findData("separate")
+        assert sep_idx >= 0
+        dlg.layer_scope_combo.setCurrentIndex(sep_idx)
+        sep_text = dlg.estimate_label.text()
+        assert "3 layers" in sep_text
+        assert sep_text != active_text
+    finally:
+        dlg.close()
