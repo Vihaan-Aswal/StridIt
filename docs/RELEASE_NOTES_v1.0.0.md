@@ -21,7 +21,7 @@
 ---
 
 ## Release Artifacts & Checksums
-- **Windows Per-User Installer (Single Offline EXE, GitHub Releases Ready):** `StridIt-1.0.0-win64-Setup.exe` — `1,725,464,749 B` (`1.607 GiB`)  
+- **Windows Per-User Installer (Attached to GitHub Release):** `StridIt-1.0.0-win64-Setup.exe` — `1,725,464,749 B` (`1.607 GiB`) + `StridIt-1.0.0-win64-Setup.exe.sha256`  
   `SHA-256: 09197F3325230280C23DF23AA8F738AFE455F43F8CD3EB4107324E7655819725`
-- **Portable ZIP:** `StridIt-1.0.0-win64-portable.zip` — `2,946,671,411 B` (`2.74 GiB`)  
+- **Portable ZIP (Local Build Only — exceeds GitHub's 2.0 GiB per-asset limit):** `StridIt-1.0.0-win64-portable.zip` — `2,946,671,411 B` (`2.74 GiB`)  
   `SHA-256: 8BE79D2B3926CC67C823F0A7EA26737D738A5D23EFDD687B05A0DC0A36A411DE`
