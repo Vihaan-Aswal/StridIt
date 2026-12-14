@@ -43,7 +43,7 @@ COMPONENTS: tuple[ThirdPartyComponent, ...] = (
         name="MatAnyone-E",
         package_name=None,
         license_name="S-Lab License 1.0 (Copyright 2023 S-Lab; Non-commercial use only)",
-        license_file="MatAnyone2_S-Lab-1.0.txt",
+        license_file="MatAnyone-E_S-Lab-1.0.txt",
         notes="Sole matting engine; non-commercial S-Lab License 1.0.",
     ),
     ThirdPartyComponent(

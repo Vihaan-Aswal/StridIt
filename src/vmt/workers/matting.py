@@ -1,6 +1,6 @@
-"""Out-of-process MatAnyone 2 matting worker (M5-03, docs/04 §2.3, docs/06 §5, D-04, D-06, D-07).
+"""Out-of-process MatAnyone-E matting worker (M5-03, D-04, D-06, D-07).
 
-Runs MatAnyone 2 strictly offline in FP32 on crop chunks under the 3.2 GB
+Runs MatAnyone-E strictly offline in FP32 on crop chunks under the 3.2 GB
 ``VramGuard``, supporting cooperative ``matte.cancel`` (<= 2 s) and
 ``matte.test_oom`` (T-R02).
 """
@@ -294,7 +294,7 @@ def _default_matter_factory(
 
 
 class MattingWorker(WorkerBase):
-    """MatAnyone 2 FP32 chunk matting worker (one GPU model at a time, D-07)."""
+    """MatAnyone-E FP32 chunk matting worker (one GPU model at a time, D-07)."""
 
     role = "matting"
 

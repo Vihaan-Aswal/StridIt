@@ -1,4 +1,4 @@
-"""MatAnyone 2 chunk matting, 24f preview, and cooperative cancel control (v0.2-A)."""
+"""MatAnyone-E chunk matting, 24f preview, and cooperative cancel control (v0.2-A)."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ if TYPE_CHECKING:
 
 
 class MatteController:
-    """MatAnyone 2 chunk matting, 24f preview, and cooperative cancel control (v0.2-A)."""
+    """MatAnyone-E chunk matting, 24f preview, and cooperative cancel control (v0.2-A)."""
 
     def __init__(self, win: MainWindow) -> None:
         self._win = win
@@ -194,7 +194,7 @@ class MatteController:
         chunk_local_dirty: bool = False,
         obj_id: int = 1,
     ) -> tuple[int, bool]:
-        """Run planned MatAnyone 2 chunks for one ``obj_id`` on ``[start_f, end_f]``."""
+        """Run planned MatAnyone-E chunks for one ``obj_id`` on ``[start_f, end_f]``."""
         obj_id = parse_obj_id(obj_id)
         all_chunks = plan_matting_chunks(
             start_f,
@@ -586,7 +586,7 @@ class MatteController:
         obj_id: int | None = None,
         refine_all_layers: bool = False,
     ) -> str:
-        """Run Final Quality MatAnyone 2 refinement on tracked frames (M5-04, D-07)."""
+        """Run Final Quality MatAnyone-E refinement on tracked frames (M5-04, D-07)."""
         if not self._win.hardware.ai_ready:
             self._win._show_error(
                 "AI Unavailable", self._win.ai_disabled_reason or "GPU unavailable."

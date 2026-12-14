@@ -1,6 +1,6 @@
 """Model weight resolution and SHA-256 integrity verification (M3-01, P-07, FR-Y01).
 
-Verifies ``edgetam.pt`` and MatAnyone 2 ``model.safetensors`` against recorded
+Verifies ``edgetam.pt`` and MatAnyone-E ``matanyone_e.pth`` against recorded
 SHA-256 digests (E-M11 / requirements.lock) and raises ``ModelMissingError``
 (``E_MODEL_MISSING``) when weights are absent or corrupt.
 """
