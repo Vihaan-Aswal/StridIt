@@ -204,6 +204,8 @@ def wire_signals(win: MainWindow) -> None:
     win.timeline_bar.out_clicked.connect(win.set_out_point)
     win.timeline_bar.clear_range_clicked.connect(win.clear_in_out_range)
     win.timeline_bar.mask_context_menu_requested.connect(win._on_timeline_context_menu)
+    win.timeline_bar.mute_toggled.connect(win._on_audio_mute_toggled)
+    win.timeline_bar.volume_changed.connect(win._on_audio_volume_changed)
 
     win.playback.frame_requested.connect(win._on_playback_frame_requested)
     win.playback.playing_changed.connect(win.timeline_bar.set_playing)
@@ -289,6 +291,7 @@ def wire_shortcuts(win: MainWindow) -> None:
         ("Ctrl+Left", win.jump_prev_flagged_frame),
         ("Alt+Right", win.jump_next_flagged_frame),
         ("Alt+Left", win.jump_prev_flagged_frame),
+        ("Ctrl+M", win.toggle_audio_mute),
         ("?", win.show_shortcuts_dialog),
         ("F1", win.show_shortcuts_dialog),
         ("Escape", win.cancel_active_job),

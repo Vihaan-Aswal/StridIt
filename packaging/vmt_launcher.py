@@ -482,6 +482,7 @@ def _run_smoke_gpu(
 def main(argv: list[str] | None = None) -> int:
     multiprocessing.freeze_support()
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    os.environ.setdefault("QT_MEDIA_BACKEND", "windows")
     _apply_portable_env()
     args = list(sys.argv[1:] if argv is None else argv)
 

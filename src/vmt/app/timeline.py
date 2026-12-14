@@ -140,6 +140,8 @@ class TimelineWidget(QFrame):
     out_clicked = Signal()
     clear_range_clicked = Signal()
     mask_context_menu_requested = Signal(object)
+    mute_toggled = Signal(bool)
+    volume_changed = Signal(int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -180,6 +182,22 @@ class TimelineWidget(QFrame):
         self.clear_range_btn.setToolTip("Clear In/Out range")
         self.clear_range_btn.clicked.connect(self.clear_range_clicked.emit)
 
+        self.mute_btn = QPushButton("Mute")
+        self.mute_btn.setToolTip("Mute audio (Ctrl+M)")
+        self.mute_btn.setAccessibleName("Mute audio")
+        self.mute_btn.setCheckable(True)
+        self.mute_btn.setFixedWidth(68)
+        self.mute_btn.clicked.connect(self._on_mute_clicked)
+
+        self.volume_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.volume_slider.setToolTip("Volume")
+        self.volume_slider.setAccessibleName("Volume")
+        self.volume_slider.setMinimum(0)
+        self.volume_slider.setMaximum(100)
+        self.volume_slider.setValue(100)
+        self.volume_slider.setFixedWidth(90)
+        self.volume_slider.valueChanged.connect(self.volume_changed.emit)
+
         center_col = QWidget(self)
         center_layout = QVBoxLayout(center_col)
         center_layout.setContentsMargins(0, 0, 0, 0)
@@ -208,6 +226,8 @@ class TimelineWidget(QFrame):
         layout.addWidget(self.in_btn)
         layout.addWidget(self.out_btn)
         layout.addWidget(self.clear_range_btn)
+        layout.addWidget(self.mute_btn)
+        layout.addWidget(self.volume_slider)
         layout.addWidget(center_col, stretch=1)
         layout.addWidget(self.range_label)
         layout.addWidget(self.readout_label)
@@ -259,6 +279,29 @@ class TimelineWidget(QFrame):
 
     def set_playing(self, playing: bool) -> None:
         self.play_btn.setText("⏸" if playing else "▶")
+
+    def _on_mute_clicked(self) -> None:
+        muted = self.mute_btn.isChecked()
+        self.mute_btn.setText("Unmute" if muted else "Mute")
+        self.mute_toggled.emit(muted)
+
+    def set_audio_muted(self, muted: bool) -> None:
+        self.mute_btn.blockSignals(True)
+        self.mute_btn.setChecked(muted)
+        self.mute_btn.blockSignals(False)
+        self.mute_btn.setText("Unmute" if muted else "Mute")
+
+    def is_audio_muted(self) -> bool:
+        return self.mute_btn.isChecked()
+
+    def set_audio_volume(self, value: int) -> None:
+        clamped = max(0, min(100, value))
+        self.volume_slider.blockSignals(True)
+        self.volume_slider.setValue(clamped)
+        self.volume_slider.blockSignals(False)
+
+    def audio_volume(self) -> int:
+        return self.volume_slider.value()
 
     def set_range(self, in_frame: int | None, out_frame: int | None) -> None:
         self._in_frame = in_frame

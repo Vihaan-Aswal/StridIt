@@ -67,6 +67,7 @@ hiddenimports: list[str] = [
     "timm.models.repvit",
     "pynvml",
     "av",
+    "PySide6.QtMultimedia",
 ]
 hiddenimports += collect_submodules("vmt")
 hiddenimports += collect_submodules("torchvision")
@@ -110,6 +111,9 @@ _DROP_BINARY_NAMES = {
     "qt6qmlmodels.dll",
     "qt6qmlworkerscript.dll",
     "qt6pdf.dll",
+    # QT_MEDIA_BACKEND=windows (launcher/audio_player) uses
+    # windowsmediaplugin.dll; the duplicate FFmpeg plugin is not bundled.
+    "ffmpegmediaplugin.dll",
 }
 
 

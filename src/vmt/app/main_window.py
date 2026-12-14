@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Literal
@@ -49,6 +50,7 @@ from PySide6.QtWidgets import (
 )
 
 from vmt.app.about_dialog import AboutDialog
+from vmt.app.audio_player import AudioPlayer
 from vmt.app.controllers.batch_controller import BatchController
 from vmt.app.controllers.edit_controller import EditController
 from vmt.app.controllers.export_controller import ExportController
@@ -350,6 +352,12 @@ class MainWindow(QMainWindow):
 
         self.media_bridge = MediaBridge(self.supervisor, parent=self)
         self.playback = PlaybackController(parent=self)
+        self.audio_player = AudioPlayer(
+            parent=self,
+            volume=self.config.audio_volume,
+            muted=self.config.audio_muted,
+        )
+        self.playback.attach_audio_player(self.audio_player)
 
         self._thermal_monitor = ThermalSlowdownMonitor()
         self.edit_ctrl = EditController(self)
@@ -365,6 +373,8 @@ class MainWindow(QMainWindow):
         self._build_status_bar()
         self._wire_signals()
         self._wire_shortcuts()
+        self.timeline_bar.set_audio_muted(self.config.audio_muted)
+        self.timeline_bar.set_audio_volume(round(self.config.audio_volume * 100))
         self.tools_panel.set_ai_enabled(self.hardware.ai_ready, self.ai_disabled_reason)
         self.update_power_status(self.hardware.power_source)
         if self._show_error_dialogs:
@@ -603,6 +613,11 @@ class MainWindow(QMainWindow):
         self.out_frame = None
         self.playback.configure(frame_count, fps)
         self.timeline_bar.configure(frame_count, fps)
+        raw_path = info.get("path")
+        if isinstance(raw_path, str) and raw_path:
+            self.audio_player.load_source(raw_path)
+        else:
+            self.audio_player.unload()
         self.inspector_panel.set_source_info(info)
         self.close_clip_action.setEnabled(True)
         self.export_action.setEnabled(True)
@@ -684,6 +699,29 @@ class MainWindow(QMainWindow):
         pts, box = self._frame_prompts.get(index, ([], None))
         self.viewer_panel.set_prompts(pts, box, frame_index=index)
         self.media_bridge.request_frame(index)
+
+    def _persist_audio_config(self) -> None:
+        try:
+            save_config(self.config)
+        except OSError:
+            logger.exception("Failed to persist audio settings")
+
+    def _on_audio_mute_toggled(self, muted: bool) -> None:
+        self.config = replace(self.config, audio_muted=bool(muted))
+        self._persist_audio_config()
+        self.audio_player.set_muted(bool(muted))
+        self.timeline_bar.set_audio_muted(bool(muted))
+        if not muted and self.playback.is_playing and self.playback.playback_rate == 1.0:
+            self.audio_player.play(self.playback.current_frame / self.playback.fps)
+
+    def toggle_audio_mute(self) -> None:
+        self._on_audio_mute_toggled(not self.config.audio_muted)
+
+    def _on_audio_volume_changed(self, value: int) -> None:
+        volume = max(0.0, min(1.0, value / 100.0))
+        self.config = replace(self.config, audio_volume=volume)
+        self._persist_audio_config()
+        self.audio_player.set_volume(volume)
 
     def _on_playback_frame_requested(self, index: int) -> None:
         self.timeline_bar.set_current_frame(index)
@@ -774,6 +812,7 @@ class MainWindow(QMainWindow):
         """Close the active clip and remove its ephemeral session (FR-S01)."""
         self.track_ctrl.cancel_prewarm(wait_timeout=1.5)
         self.playback.reset()
+        self.audio_player.unload()
         self.timeline_bar.reset()
         self.viewer_panel.clear()
         self.inspector_panel.clear()
@@ -1177,6 +1216,7 @@ class MainWindow(QMainWindow):
         self._matting_loaded = False
         self._loaded_tracker_seg = None
         self.playback.reset()
+        self.audio_player.shutdown()
         self.media_bridge.close_clip()
         try:
             save_config(self.config)
