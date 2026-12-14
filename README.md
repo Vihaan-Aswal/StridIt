@@ -38,13 +38,13 @@
 ## Installation
 
 ### Option 1: Windows Per-User Installer (Recommended)
-1. Download `StridIt-1.0.0-win64-setup.exe` (`TBD — populated during release packaging`) from the [Releases](https://github.com/Vihaan-Aswal/Masking-Tool/releases) page.
-2. Run the installer (no administrator privileges required; installs under `%LOCALAPPDATA%\Programs\StridIt`).
+1. Download `StridIt-1.0.0-win64-Setup.exe` (`1.607 GiB`, SHA-256 `09197F3325230280C23DF23AA8F738AFE455F43F8CD3EB4107324E7655819725`) from the [Releases](https://github.com/Vihaan-Aswal/Masking-Tool/releases) page.
+2. Run the installer (no administrator privileges required; installs under `%LOCALAPPDATA%\Programs\StridIt` by default and lets you choose custom storage folders on any drive).
 3. On first launch, confirm your **App Data**, **AI Models**, and **Default Export** folders and download the AI weights via **Model Weights...**.
 
 ### Option 2: Portable ZIP (Self-Contained, Zero `C:\` Writes)
-1. Download `StridIt-1.0.0-win64-portable.zip` (`TBD — populated during release packaging`).
-2. Verify the SHA-256 checksum (`TBD — populated during release packaging`):
+1. Download `StridIt-1.0.0-win64-portable.zip` (`2.74 GiB`) from the [Releases](https://github.com/Vihaan-Aswal/Masking-Tool/releases) page.
+2. Verify the SHA-256 checksum (`8BE79D2B3926CC67C823F0A7EA26737D738A5D23EFDD687B05A0DC0A36A411DE`):
    ```powershell
    Get-FileHash .\StridIt-1.0.0-win64-portable.zip -Algorithm SHA256
    ```
