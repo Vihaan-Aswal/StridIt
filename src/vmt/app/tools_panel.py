@@ -62,7 +62,7 @@ class ToolsPanel(QFrame):
         self._tool_group.setExclusive(True)
 
         self.point_btn = QPushButton("Point (+/−)", content)
-        self.box_btn = QPushButton("Box", content)
+        self.box_btn = QPushButton("Box (R)", content)
         self.brush_btn = QPushButton("Brush (B)", content)
         self.eraser_btn = QPushButton("Eraser (E)", content)
         self.pan_btn = QPushButton("Pan", content)

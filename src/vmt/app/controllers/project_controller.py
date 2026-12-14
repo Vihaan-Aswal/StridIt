@@ -21,6 +21,7 @@ from vmt.core.errors import (
     exception_to_vmt_error,
     format_error_for_user,
 )
+from vmt.pipeline.compositing import EdgeSettings
 from vmt.pipeline.mask_store import KeyFlag
 from vmt.pipeline.project import (
     ProjectLockedKey,
@@ -80,6 +81,7 @@ class ProjectController:
                     )
                 )
 
+        es = self._win.inspector_panel.edge_settings()
         settings = ProjectSettings(
             quality=self._win.config.quality_default,
             preset=self._win.config.matte_preset_default,
@@ -87,6 +89,10 @@ class ProjectController:
             refine_edges=self._win.config.refine_edges,
             in_frame=self._win.in_frame,
             out_frame=self._win.out_frame,
+            edge_feather_px=es.feather_px,
+            edge_choke_px=es.choke_px,
+            matte_gamma=es.matte_gamma,
+            defringe_enabled=es.defringe_enabled,
         )
         return VmtProject(
             version=1,
@@ -135,6 +141,15 @@ class ProjectController:
         self._win.playback.set_range(self._win.in_frame, self._win.out_frame)
         self._win.timeline_bar.set_range(self._win.in_frame, self._win.out_frame)
         self._win.tools_panel.set_matting_budget_mp(proj.settings.matting_budget_mp)
+        self._win.inspector_panel.set_edge_settings(
+            EdgeSettings(
+                feather_px=proj.settings.edge_feather_px,
+                choke_px=proj.settings.edge_choke_px,
+                matte_gamma=proj.settings.matte_gamma,
+                defringe_enabled=proj.settings.defringe_enabled,
+            ),
+            emit=True,
+        )
 
     def _finish_load_project(
         self,

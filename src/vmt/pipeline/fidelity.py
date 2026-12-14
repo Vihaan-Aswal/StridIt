@@ -133,14 +133,16 @@ def _probe_png_sequence(
 ) -> FidelityTuple:
     if not folder.is_dir():
         raise BadInputError(f"PNG sequence folder does not exist: '{folder}'")
-    pngs = sorted(folder.glob("*.png"))
-    if not pngs:
+    # PNG sequences keep the original discovery path; EXR sequences (float
+    # gray/RGBA) fall back to *.exr discovery with identical probe semantics.
+    files = sorted(folder.glob("*.png")) or sorted(folder.glob("*.exr"))
+    if not files:
         raise BadInputError(f"PNG sequence folder is empty: '{folder}'")
-    first = _probe_single_file(pngs[0])
+    first = _probe_single_file(files[0])
     fps_num, fps_den = expected_fps if expected_fps is not None else (24, 1)
-    dur = len(pngs) / (fps_num / fps_den) if fps_num > 0 else 0.0
+    dur = len(files) / (fps_num / fps_den) if fps_num > 0 else 0.0
     return FidelityTuple(
-        frame_count=len(pngs),
+        frame_count=len(files),
         display_w=first.display_w,
         display_h=first.display_h,
         fps_num=fps_num,

@@ -20,6 +20,7 @@ addopts = "-q"
 markers = [
     "gpu: real-GPU integration tests (run serially)",
     "xdist_group: pytest-xdist worker grouping for serialized GPU tests",
+    "serial_watchdog: UI stall watchdog tests (run standalone, never under xdist)",
 ]
 
 [tool.ruff]
@@ -36,3 +37,15 @@ python_version = "3.11"
 mypy_path = "src"
 files = ["src", "tests"]
 warn_unreachable = true
+
+# matanyone_e is a vendored source tree (present locally via dev_env PYTHONPATH,
+# absent in CI): treat as Any in both environments instead of per-line ignores.
+[[tool.mypy.overrides]]
+module = "matanyone_e"
+follow_imports = "skip"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "matanyone_e.*"
+follow_imports = "skip"
+ignore_missing_imports = true

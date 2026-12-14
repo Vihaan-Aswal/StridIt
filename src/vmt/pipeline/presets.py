@@ -59,6 +59,43 @@ MATTE_PRESETS: dict[str, PresetSpec] = {
         mb_per_min_4k=55.0,
         ms_per_frame_4k=54.9,
     ),
+    "png16_sequence": PresetSpec(
+        preset_id="png16_sequence",
+        label="PNG Sequence (16-bit Gray)",
+        extension="",
+        is_sequence=True,
+        supports_timecode=False,
+        description="Folder of 16-bit grayscale PNG frames (%05d.png) with float32 edge finishing.",
+        mb_per_min_4k=110.0,
+        ms_per_frame_4k=85.0,
+    ),
+    "exr_sequence": PresetSpec(
+        preset_id="exr_sequence",
+        label="OpenEXR Sequence (32-bit Float Gray)",
+        extension="",
+        is_sequence=True,
+        supports_timecode=False,
+        description=(
+            "Folder of 32-bit float grayscale OpenEXR matte frames (frame_%06d.exr, ZIP16)."
+        ),
+        # Grounded in 1080p ZIP16 matte probe scaled to 4K (varies with edge complexity).
+        mb_per_min_4k=350.0,
+        ms_per_frame_4k=180.0,
+    ),
+    "exr_rgba_sequence": PresetSpec(
+        preset_id="exr_rgba_sequence",
+        label="OpenEXR Sequence (32-bit Float Linear RGBA)",
+        extension="",
+        is_sequence=True,
+        supports_timecode=False,
+        description=(
+            "Folder of 32-bit float linear-light RGBA OpenEXR frames "
+            "(frame_%06d.exr, ZIP16, associated alpha)."
+        ),
+        # Grounded in 1080p ZIP16 float32 RGBA probe scaled to 4K for photographic footage.
+        mb_per_min_4k=18000.0,
+        ms_per_frame_4k=420.0,
+    ),
     "prores4444_alpha": PresetSpec(
         preset_id="prores4444_alpha",
         label="ProRes 4444 (RGBA Alpha)",

@@ -27,6 +27,7 @@ from vmt.core.models import verify_model_weights
 from vmt.core.protocol import Message
 from vmt.core.shm import FrameDescriptor, ShmSenderChannel, read_shm_frame
 from vmt.pipeline.mask_hygiene import clean_binary_mask_u8
+from vmt.pipeline.memory_gate import MemoryGateState, should_admit_to_memory
 from vmt.workers.base import WorkerBase
 from vmt.workers.vram_guard import TRACKER_ESTIMATE_BYTES, VramGuard
 
@@ -79,6 +80,64 @@ def _logits_to_mask_u8(logits: Any, expected_h: int, expected_w: int) -> NDArray
         resized = cv2.resize(mask_u8, (expected_w, expected_h), interpolation=cv2.INTER_NEAREST)
         mask_u8 = np.ascontiguousarray(resized, dtype=np.uint8)
     return clean_binary_mask_u8(mask_u8)
+
+
+# SAM2 ImageNet normalization applied to ``inference_state["images"]``: normalized CHW
+# float tensors built as uint8/255 then (x - mean_c) / std_c per channel
+# (sam2.utils.misc.load_video_frames_from_jpg_images defaults).
+_SAM2_IMG_MEAN = (0.485, 0.456, 0.406)
+_SAM2_IMG_STD = (0.229, 0.224, 0.225)
+
+
+def _true_luma_mean(img_t: Any) -> float:
+    """Mean luma on the 0..255 scale from a normalized SAM2 ``images`` CHW tensor.
+
+    Un-normalizes with the exact SAM2 mean/std above, so a pure-black frame gives
+    ~0.0 (the previous ``std * 100`` proxy gave ~13.3 for black, above the gate's
+    4.0 black threshold, because per-channel offsets create nonzero overall std).
+    """
+    t = img_t.float()
+    if t.ndim == 3 and t.shape[0] == 3:
+        mean = torch.tensor(_SAM2_IMG_MEAN, dtype=torch.float32, device=t.device)[:, None, None]
+        std = torch.tensor(_SAM2_IMG_STD, dtype=torch.float32, device=t.device)[:, None, None]
+        t = t * std + mean
+    return float(t.mean().item()) * 255.0
+
+
+def _evict_rejected_noncond_frame(inference_state: Any, frame_idx: int) -> None:
+    """Evict a gate-rejected frame's non-conditioning memory entry from SAM2 state.
+
+    Mirrors SAM2's own non-cond removal (``_clear_non_cond_mem_around_input`` pops
+    ``output_dict`` and per-object non-cond stores; propagation preflight also
+    discards the consolidated non-cond index): subsequent frames read memory from
+    ``output_dict["non_cond_frame_outputs"]`` (sam2_base), so popping only the
+    per-object slice leaves the poisoned entry in the memory bank. Conditioning
+    frames are never evicted, and ``frames_already_tracked`` (indexing state, not
+    memory) is intentionally kept.
+    """
+    if not isinstance(inference_state, dict):
+        return
+    consolidated = inference_state.get("consolidated_frame_inds")
+    if isinstance(consolidated, dict):
+        cond_inds = consolidated.get("cond_frame_outputs")
+        if isinstance(cond_inds, (set, frozenset)) and frame_idx in cond_inds:
+            return
+    output_dict = inference_state.get("output_dict")
+    if isinstance(output_dict, dict):
+        non_cond = output_dict.get("non_cond_frame_outputs")
+        if isinstance(non_cond, dict):
+            non_cond.pop(frame_idx, None)
+    per_obj = inference_state.get("output_dict_per_obj")
+    if isinstance(per_obj, dict):
+        for obj_dict in per_obj.values():
+            if isinstance(obj_dict, dict):
+                non_cond = obj_dict.get("non_cond_frame_outputs")
+                if isinstance(non_cond, dict):
+                    non_cond.pop(frame_idx, None)
+    if isinstance(consolidated, dict):
+        non_cond_inds = consolidated.get("non_cond_frame_outputs")
+        if isinstance(non_cond_inds, set):
+            non_cond_inds.discard(frame_idx)
 
 
 def _sample_seed_anchors(
@@ -192,7 +251,12 @@ class TrackerWorker(WorkerBase):
         guard.pre_load_check(TRACKER_ESTIMATE_BYTES)
 
         _ensure_sam2_connected_components_fallback()
+        from hydra import initialize_config_module
+        from hydra.core.global_hydra import GlobalHydra
         from sam2.build_sam import build_sam2_video_predictor  # type: ignore[import-not-found]
+
+        GlobalHydra.instance().clear()
+        initialize_config_module("sam2", version_base="1.2")
 
         with guard.guard_cuda_oom(), _offline_timm_backbone():
             try:
@@ -446,6 +510,7 @@ class TrackerWorker(WorkerBase):
         total_expected = sum(n + 1 for _, n, _ in passes)
         emitted_frames: set[int] = set()
         frame_times_ms: list[float] = []
+        gate_state = MemoryGateState()
         t_start = time.perf_counter()
         cancelled = False
 
@@ -480,6 +545,28 @@ class TrackerWorker(WorkerBase):
 
                         mask_u8 = _logits_to_mask_u8(out_logits, self._proxy_h, self._proxy_w)
                         area_px = int(np.count_nonzero(mask_u8))
+
+                        # v0.3-B: Clean-room black-frame / collapse memory gating
+                        max_logit = (
+                            float(out_logits.max().item()) if out_logits.numel() > 0 else -1.0
+                        )
+                        frame_luma: float | None = None
+                        if isinstance(self._state, dict):
+                            imgs = self._state.get("images")
+                            if imgs is not None and 0 <= int(out_local) < len(imgs):
+                                img_t = imgs[int(out_local)]
+                                frame_luma = _true_luma_mean(img_t)
+                        admit, gate_reason = should_admit_to_memory(
+                            frame_luma_mean=frame_luma,
+                            area_px=area_px,
+                            max_logit=max_logit,
+                            state=gate_state,
+                        )
+                        if not admit and isinstance(self._state, dict):
+                            _evict_rejected_noncond_frame(self._state, int(out_local))
+                            self._logger.debug(
+                                "Memory gate rejected frame %d (%s)", global_idx, gate_reason
+                            )
                         desc = self._shm.send_frame(
                             mask_u8.tobytes(),
                             w=self._proxy_w,

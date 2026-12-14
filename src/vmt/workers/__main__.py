@@ -10,7 +10,7 @@ from vmt.workers.echo import EchoWorker
 from vmt.workers.export import ExportWorker
 from vmt.workers.media import MediaWorker
 
-VALID_ROLES = frozenset({"echo", "media", "tracker", "matting", "export"})
+VALID_ROLES = frozenset({"echo", "media", "tracker", "matting", "gpu", "export"})
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -37,6 +37,10 @@ def main(argv: list[str] | None = None) -> int:
         from vmt.workers.matting import MattingWorker
 
         return MattingWorker().run()
+    if role == "gpu":
+        from vmt.workers.gpu import GpuWorker
+
+        return GpuWorker().run()
 
     # Placeholder roles for remaining milestones that still speak handshake/heartbeat cleanly
     from vmt.workers.base import WorkerBase

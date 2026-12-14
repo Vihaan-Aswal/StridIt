@@ -3,6 +3,16 @@
 All notable changes to this project will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+## [0.3.0] - 2026-12-13
+
+### Added
+- **Compositing & Edge Quality (`v0.3-A`, `E-M49`):** Added `src/vmt/pipeline/compositing.py` (clean-room 2-pass blur-fusion Foreground Color Decontamination, non-destructive `Feather`/`Choke`/`Matte Gamma`, Straight vs. Premultiplied RGBA); added live Edge Finishing sliders + `De-fringe Preview` in `InspectorPanel` & `ViewerWidget` (`1.37 ms` p95) with `.vmt.json` persistence; wired export baking, `-alpha_bits 16` ProRes 4444, Straight/Premultiplied option, and `png16_sequence` (`gray16be`) preset; added `"Lock & Re-Track Span"` (`Shift+R`), `Box (R)` shortcut, and full `MaskStore` `RLock` thread-safety with lock-free batch PNG/zlib encoding.
+- **Unified `GpuWorker` & Occlusion Gating (`v0.3-B`, `CR-10`, `CR-11`, `E-M50`):** Added unified persistent `GpuWorker` (`role='gpu'`, `src/vmt/workers/gpu.py`) keeping PyTorch/CUDA warm across `Track <-> Matte` switches with strict `D-07` in-place model unload (`T-P06` pre-warmed 24f `C9` cut from `17.71 s` -> **`10.59 s`**, `matte_load 1.67 s` vs `7.86 s`); added clean-room EdgeTAM black-frame/collapse memory gating (`src/vmt/pipeline/memory_gate.py`) with true-luma + SAM2 `output_dict` eviction, cutting canonical `C10` lost frames from **`166` -> `50`** (`-70%`, `< 15` deferred via `CR-11`).
+- **SHM-Only Matting, 32-Bit OpenEXR Export & Batch Render Queue (`E-M52`):** Retired legacy disk-based matting IPC (`media.crop_chunk`, `matte.run_chunk`) and enforced dynamic `512 MiB` SHM chunk sizing (`plan_shm_frame_count`) with immediate IPC error surfacing in `MatteController`; added 32-bit float OpenEXR matte (`exr_sequence`, `grayf32le`) and linear-light RGBA (`exr_rgba_sequence`, `gbrapf32le`) sequence export via bundled FFmpeg (`ZIP16`) with exact sRGB EOTF, `NaN`/`Inf` sanitization, `1e-4` straight-alpha floor, and probe-grounded 4K estimator baselines; added persistent Batch Render Queue (`src/vmt/pipeline/batch_queue.py`, atomic JSON store + crash recovery + `BatchQueueRunner`) and non-blocking Qt UI (`BatchController`, `QueueDialog`, `ExportDialog` "Add to Queue...").
+- **CI, Cooperative Cancel & Frozen Release Verification (`v0.3-C`, `E-M51`, `E-M52`):** Added Windows CPU GitHub Actions CI workflow + `serial_watchdog` marker isolating `100 ms` UI watchdog tests (threshold unchanged); added cooperative `GpuWorker` matte cancel via reader-thread fast-path with immediate `started` ack and monotonic `cancel_seq` race protection (real-GPU `T-U02`: matte `0.191 s` same-PID, ping OK, `0` leaks); bumped `APP_VERSION` to `0.3.0` and updated `--smoke-gpu` to exercise unified `role='gpu'`; verified fresh portable bundle (`4.36 GiB` unpacked / `2.74 GiB` ZIP, empty-cache `ok=true`, `0` leaks, `C:\` untouched, unified `gpu` smoke `27.421 s`, peak NVML `1236.3 MB`), 10/10 SHM M7 regression (max NVML `1454.8 MB`, all `must_track` `0` lost / `min_iou=1.0`, `C10` lost `50`), and full split pytest (`268` parallel + `3` serial watchdog = `271` passed).
+
 ## [0.2.0] - 2026-12-11
 
 ### Added

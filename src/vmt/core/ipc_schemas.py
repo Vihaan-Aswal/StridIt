@@ -129,55 +129,6 @@ class MediaProxySegmentCmd:
 
 
 @dataclass(frozen=True)
-class MediaCropChunkCmd:
-    start: int
-    count: int
-    box: tuple[int, int, int, int]
-    out_w: int
-    out_h: int
-    dir: str
-    file_offset: int = 0
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "start": self.start,
-            "count": self.count,
-            "box": list(self.box),
-            "out_w": self.out_w,
-            "out_h": self.out_h,
-            "dir": self.dir,
-            "file_offset": self.file_offset,
-        }
-
-    @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> MediaCropChunkCmd:
-        raw_box = d.get("box")
-        if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
-            raise BadInputError("IPC field 'box' must be a 4-element list [x0, y0, x1, y1]")
-        coords: list[int] = []
-        for i, v in enumerate(raw_box):
-            if isinstance(v, bool) or not isinstance(v, int):
-                raise BadInputError(f"IPC field 'box[{i}]' must be an integer")
-            coords.append(v)
-        out_w = _req_int(d, "out_w")
-        out_h = _req_int(d, "out_h")
-        if out_w < 2 or out_h < 2:
-            raise BadInputError(f"out_w and out_h must be >= 2, got {out_w}x{out_h}")
-        file_offset = _opt_int(d, "file_offset", 0)
-        if file_offset < 0:
-            raise BadInputError(f"file_offset must be >= 0, got {file_offset}")
-        return cls(
-            start=_req_int(d, "start"),
-            count=_req_int(d, "count"),
-            box=(coords[0], coords[1], coords[2], coords[3]),
-            out_w=out_w,
-            out_h=out_h,
-            dir=_req_str(d, "dir"),
-            file_offset=file_offset,
-        )
-
-
-@dataclass(frozen=True)
 class MediaCropChunkShmCmd:
     start: int
     count: int
@@ -353,38 +304,6 @@ class MatteLoadCmd:
             budget_mp=_opt_float(d, "budget_mp", 0.42),
             engine=engine,
             ckpt=_opt_str(d, "ckpt"),
-        )
-
-
-@dataclass(frozen=True)
-class MatteRunChunkCmd:
-    in_dir: str
-    first_mask_png: str
-    out_dir: str
-    count: int
-    warmup: int = 2
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "in_dir": self.in_dir,
-            "first_mask_png": self.first_mask_png,
-            "out_dir": self.out_dir,
-            "count": self.count,
-            "warmup": self.warmup,
-        }
-
-    @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> MatteRunChunkCmd:
-        count = _req_int(d, "count")
-        if count < 1:
-            raise BadInputError(f"count must be >= 1, got {count}")
-        warmup = _opt_int(d, "warmup", 2)
-        return cls(
-            in_dir=_req_str(d, "in_dir"),
-            first_mask_png=_req_str(d, "first_mask_png"),
-            out_dir=_req_str(d, "out_dir"),
-            count=count,
-            warmup=warmup,
         )
 
 

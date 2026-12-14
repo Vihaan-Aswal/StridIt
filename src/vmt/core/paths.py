@@ -68,6 +68,11 @@ def get_config_path() -> Path:
     return get_data_root() / CONFIG_FILENAME
 
 
+def get_batch_queue_path() -> Path:
+    """Return the path to ``batch_queue.json`` under the runtime data root."""
+    return get_data_root() / "batch_queue.json"
+
+
 def get_logs_dir() -> Path:
     """Return the ``logs`` directory under the runtime data root."""
     return get_data_root() / "logs"

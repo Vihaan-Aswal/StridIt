@@ -1,7 +1,7 @@
 """Out-of-process media worker (M1-05, M1-10, FR-M02, FR-M04, docs/04 §2.1).
 
 Handles ``media.open``, ``media.frame``, ``media.full_frame``,
-``media.proxy_segment``, ``media.crop_chunk``, ``media.close``, and ``shm.ack``
+``media.proxy_segment``, ``media.crop_chunk_shm``, ``media.close``, and ``shm.ack``
 while keeping the source video strictly read-only.
 """
 
@@ -63,7 +63,6 @@ class MediaWorker(WorkerBase):
         self.register("media.frame", self._handle_frame)
         self.register("media.full_frame", self._handle_full_frame)
         self.register("media.proxy_segment", self._handle_proxy_segment)
-        self.register("media.crop_chunk", self._handle_crop_chunk)
         self.register("media.crop_chunk_shm", self._handle_crop_chunk_shm)
         self.register("media.close", self._handle_close)
         self.register("shm.ack", self._handle_shm_ack)
@@ -189,55 +188,6 @@ class MediaWorker(WorkerBase):
             rgb = proxy.get_frame(start + offset, max_h=max_h)
             jpeg_bytes = _encode_jpeg_q95(rgb)
             (out_dir / f"{offset:05d}.jpg").write_bytes(jpeg_bytes)
-
-        return {"dir": str(out_dir), "count": count}
-
-    def _handle_crop_chunk(self, msg: Message) -> dict[str, Any]:
-        decoder, _proxy, _shm = self._require_open()
-        start = _require_int(msg.payload.get("start"), "start")
-        count = _require_int(msg.payload.get("count"), "count")
-        self._validate_range(decoder, start, count)
-
-        raw_box = msg.payload.get("box")
-        if not isinstance(raw_box, list) or len(raw_box) != 4:
-            raise BadInputError("'box' must be a 4-element list [x0, y0, x1, y1]")
-        x0 = _require_int(raw_box[0], "box[0]")
-        y0 = _require_int(raw_box[1], "box[1]")
-        x1 = _require_int(raw_box[2], "box[2]")
-        y1 = _require_int(raw_box[3], "box[3]")
-        disp_w = decoder.source_info.display_w
-        disp_h = decoder.source_info.display_h
-        if x0 < 0 or y0 < 0 or x1 <= x0 or y1 <= y0 or x1 > disp_w or y1 > disp_h:
-            raise BadInputError(
-                f"Crop box [{x0}, {y0}, {x1}, {y1}] out of bounds for {disp_w}x{disp_h}"
-            )
-
-        out_w = _require_int(msg.payload.get("out_w"), "out_w")
-        out_h = _require_int(msg.payload.get("out_h"), "out_h")
-        if out_w < 2 or out_h < 2:
-            raise BadInputError(f"out_w and out_h must be >= 2, got {out_w}x{out_h}")
-
-        out_dir = Path(_require_str(msg.payload.get("dir"), "dir"))
-        out_dir.mkdir(parents=True, exist_ok=True)
-        raw_file_offset = msg.payload.get("file_offset", 0)
-        file_offset = _require_int(raw_file_offset, "file_offset")
-        if file_offset < 0:
-            raise BadInputError(f"file_offset must be >= 0, got {file_offset}")
-
-        crop_w = x1 - x0
-        crop_h = y1 - y0
-        interp = cv2.INTER_AREA if (out_w <= crop_w and out_h <= crop_h) else cv2.INTER_LINEAR
-
-        for offset in range(count):
-            full = decoder.decode_frame(start + offset)
-            crop = full[y0:y1, x0:x1]
-            if crop.shape[1] != out_w or crop.shape[0] != out_h:
-                resized = cv2.resize(crop, (out_w, out_h), interpolation=interp)
-                crop_rgb = np.ascontiguousarray(resized, dtype=np.uint8)
-            else:
-                crop_rgb = np.ascontiguousarray(crop, dtype=np.uint8)
-            jpeg_bytes = _encode_jpeg_q95(crop_rgb)
-            (out_dir / f"{file_offset + offset:05d}.jpg").write_bytes(jpeg_bytes)
 
         return {"dir": str(out_dir), "count": count}
 

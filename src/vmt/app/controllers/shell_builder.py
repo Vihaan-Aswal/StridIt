@@ -65,6 +65,10 @@ def build_menus(win: MainWindow) -> None:
     win.export_action.triggered.connect(win._on_export_dialog)
     file_menu.addAction(win.export_action)
 
+    win.render_queue_action = QAction("Render &Queue...", win)
+    win.render_queue_action.triggered.connect(win._show_render_queue)
+    file_menu.addAction(win.render_queue_action)
+
     file_menu.addSeparator()
     win.settings_action = QAction("&Settings...", win)
     win.settings_action.setShortcut(QKeySequence("Ctrl+,"))
@@ -106,6 +110,10 @@ def build_menus(win: MainWindow) -> None:
     win.fill_gaps_action = QAction("&Fill Mask Gaps in Range", win)
     win.fill_gaps_action.triggered.connect(win.fill_mask_gaps_in_range)
     win.mask_menu.addAction(win.fill_gaps_action)
+
+    win.lock_retrack_action = QAction("&Lock && Re-Track Span\tShift+R", win)
+    win.lock_retrack_action.triggered.connect(win.lock_and_retrack_span)
+    win.mask_menu.addAction(win.lock_retrack_action)
 
     win.mask_menu.addSeparator()
     win.next_flagged_action = QAction("&Next Flagged Frame\tCtrl+Right", win)
@@ -213,6 +221,7 @@ def wire_signals(win: MainWindow) -> None:
     win.tools_panel.preview_matte_clicked.connect(lambda: win.preview_matte_24f())
     win.tools_panel.cancel_matte_clicked.connect(win.cancel_active_job)
     win.tools_panel.matting_quality_changed.connect(win._on_matting_quality_changed)
+    win.inspector_panel.edge_settings_changed.connect(win.viewer_panel.set_edge_settings)
 
     win.viewer_panel.point_prompted.connect(win._on_point_prompted)
     win.viewer_panel.prompt_stroke_finished.connect(win._on_prompt_stroke_finished)
@@ -257,6 +266,8 @@ def wire_shortcuts(win: MainWindow) -> None:
         ("M", win.viewer_panel.cycle_display_mode),
         ("B", lambda: win._on_tool_selected("brush")),
         ("E", lambda: win._on_tool_selected("eraser")),
+        ("R", lambda: win._on_tool_selected("box")),
+        ("Shift+R", win.lock_and_retrack_span),
         ("[", lambda: win.tools_panel.set_brush_size(win.tools_panel.brush_size() - 4)),
         ("]", lambda: win.tools_panel.set_brush_size(win.tools_panel.brush_size() + 4)),
         (
@@ -287,7 +298,11 @@ def wire_shortcuts(win: MainWindow) -> None:
 
 def handle_supervisor_event(win: MainWindow, role: str, msg: Message) -> None:
     win.media_bridge.handle_supervisor_event(role, msg)
-    if role == "matting":
+    if role in ("matting", "gpu") and (
+        msg.name.startswith("matte.")
+        or (msg.name == "progress" and win._active_matte_run_id is not None)
+        or (msg.name == "worker.crashed" and win._active_matte_run_id is not None)
+    ):
         if msg.name == "progress":
             run_id = win._active_matte_run_id
             if run_id is None or win._cancelling_matte:
@@ -312,17 +327,18 @@ def handle_supervisor_event(win: MainWindow, role: str, msg: Message) -> None:
             win._matte_done_event.set()
         elif msg.name == "worker.crashed":
             win._matting_loaded = False
+            win._tracker_loaded = False
             win._matting_loaded_budget_mp = None
-            win._matte_error_msg = "Matting worker stopped unexpectedly."
+            win._matte_error_msg = "GPU worker stopped unexpectedly."
             win._matte_done_event.set()
         return
-    if role != "tracker":
+    if role not in ("tracker", "gpu"):
         return
     if msg.name == "track.mask":
         desc = FrameDescriptor.from_dict(msg.payload["mask"])
         raw = read_shm_frame(desc)
         with contextlib.suppress(Exception):
-            win.supervisor.send_command("tracker", "shm.ack", {"shm": desc.shm})
+            win.supervisor.send_command(role, "shm.ack", {"shm": desc.shm})
         run_id = win._active_track_run_id
         if run_id is None or win._cancelling_track:
             return

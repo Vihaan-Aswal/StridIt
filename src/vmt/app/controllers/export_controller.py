@@ -25,6 +25,16 @@ from vmt.core.errors import (
 from vmt.core.ipc_schemas import ExportStartCmd
 from vmt.core.jobs import JobContext
 from vmt.core.shm import PixelFormat, ShmSenderChannel
+from vmt.pipeline.compositing import (
+    apply_alpha_mode_rgba,
+    apply_edge_finishing_f32,
+    apply_edge_finishing_u8,
+    apply_edge_finishing_u16,
+    estimate_foreground_rgb,
+    estimate_foreground_rgb_f32,
+    pack_gbrapf32le,
+    srgb_to_linear_f32,
+)
 from vmt.pipeline.matting import CropBox, paste_alpha_to_full_frame
 from vmt.pipeline.presets import select_export_frame_rate
 
@@ -44,6 +54,14 @@ class ExportController:
     def _on_export_dialog(self) -> None:
         if self._win.current_source_info is None:
             return
+        has_mattes = False
+        mask_store = self._win._mask_store
+        if mask_store is not None:
+            for fidx in mask_store.list_states():
+                m = mask_store.get_mask(fidx)
+                if m is not None and int(np.count_nonzero(m)) > 0:
+                    has_mattes = True
+                    break
         dlg = ExportDialog(
             self._win.current_source_info,
             in_frame=self._win.in_frame,
@@ -52,6 +70,9 @@ class ExportController:
             default_quality=self._win.config.quality_default,
             default_budget_mp=self._win.tools_panel.selected_matting_budget_mp(),
             parent=self._win,
+            project_path=self._win._project_path,
+            has_mattes=has_mattes,
+            add_to_queue_handler=self._win._add_to_batch_queue,
         )
         if dlg.exec() == ExportDialog.DialogCode.Accepted and dlg.request is not None:
             self._win.start_export(dlg.request)
@@ -71,41 +92,141 @@ class ExportController:
         w = int(info["display_w"])
         h = int(info["display_h"])
         fps_num, fps_den = select_export_frame_rate(info)
+        is_png16 = request.mode == "matte" and request.preset == "png16_sequence"
+        is_exr_gray = request.mode == "matte" and request.preset == "exr_sequence"
+        is_exr_rgba = request.mode == "matte" and request.preset == "exr_rgba_sequence"
         fmt: PixelFormat = (
-            "gray8"
-            if request.mode == "matte"
-            else ("rgb24" if request.mode == "composite" else "rgba32")
+            "grayf32"
+            if is_exr_gray
+            else "gbrapf32"
+            if is_exr_rgba
+            else "gray16"
+            if is_png16
+            else (
+                "gray8"
+                if request.mode == "matte"
+                else ("rgb24" if request.mode == "composite" else "rgba32")
+            )
         )
+        edge_proxy = self._win.inspector_panel.edge_settings()
+        proxy_h = self._win._mask_store.height if self._win._mask_store is not None else h
+        edge_full = edge_proxy.scaled(h / max(1, proxy_h))
+        do_defringe = bool(request.defringe_enabled)
 
-        def _default_provider(idx: int, fw: int, fh: int, pfmt: str) -> bytes:
-            if pfmt == "gray8" and self._win._mask_store is not None:
+        def _load_full_alpha_u8(idx: int, fw: int, fh: int) -> NDArray[np.uint8]:
+            if self._win._mask_store is not None:
                 if request.quality == "final":
                     crop_entry = self._win._mask_store.get_crop_alpha(idx)
                     if crop_entry is not None and (crop_entry.full_w, crop_entry.full_h) == (
                         fw,
                         fh,
                     ):
-                        full_alpha = paste_alpha_to_full_frame(
+                        return paste_alpha_to_full_frame(
                             crop_entry.alpha_u8,
                             CropBox(*crop_entry.crop_box),
                             fw,
                             fh,
                         )
-                        return full_alpha.tobytes()
                     alpha = self._win._mask_store.get_alpha(idx)
                     if alpha is not None:
                         if alpha.shape != (fh, fw):
                             up = cv2.resize(alpha, (fw, fh), interpolation=cv2.INTER_CUBIC)
-                            return np.ascontiguousarray(up, dtype=np.uint8).tobytes()
-                        return alpha.tobytes()
+                            return np.ascontiguousarray(up, dtype=np.uint8)
+                        return alpha
                 stored = self._win._mask_store.get_mask(idx)
                 if stored is not None:
                     if stored.shape != (fh, fw):
                         up = cv2.resize(stored, (fw, fh), interpolation=cv2.INTER_LINEAR)
-                        return np.ascontiguousarray(up, dtype=np.uint8).tobytes()
-                    return stored.tobytes()
-            bpp = 1 if pfmt == "gray8" else (3 if pfmt == "rgb24" else 4)
-            return bytes([255]) * (fw * fh * bpp)
+                        return np.ascontiguousarray(up, dtype=np.uint8)
+                    return stored
+            return np.full((fh, fw), 255, dtype=np.uint8)
+
+        def _default_provider(idx: int, fw: int, fh: int, pfmt: str) -> bytes:
+            alpha_u8 = _load_full_alpha_u8(idx, fw, fh)
+            if pfmt == "grayf32":
+                return (
+                    apply_edge_finishing_f32(
+                        alpha_u8,
+                        feather_px=edge_full.feather_px,
+                        choke_px=edge_full.choke_px,
+                        gamma=edge_full.matte_gamma,
+                    )
+                    .astype("<f4")
+                    .tobytes()
+                )
+            if pfmt == "gray16":
+                return apply_edge_finishing_u16(
+                    alpha_u8,
+                    feather_px=edge_full.feather_px,
+                    choke_px=edge_full.choke_px,
+                    gamma=edge_full.matte_gamma,
+                ).tobytes()
+            if pfmt == "gray8":
+                if not edge_full.is_alpha_identity:
+                    alpha_u8 = apply_edge_finishing_u8(
+                        alpha_u8,
+                        feather_px=edge_full.feather_px,
+                        choke_px=edge_full.choke_px,
+                        gamma=edge_full.matte_gamma,
+                    )
+                return alpha_u8.tobytes()
+
+            # composite (rgb24) or alpha_video (rgba32): fetch full-res RGB from MediaWorker
+            alpha_f32 = apply_edge_finishing_f32(
+                alpha_u8,
+                feather_px=edge_full.feather_px,
+                choke_px=edge_full.choke_px,
+                gamma=edge_full.matte_gamma,
+            )
+            f_res = self._win.supervisor.send_command(
+                "media", "media.full_frame", {"index": idx}
+            ).result(timeout=30.0)
+            from vmt.core.shm import FrameDescriptor, read_shm_frame
+
+            f_desc = FrameDescriptor.from_dict(f_res.payload)
+            f_raw = read_shm_frame(f_desc)
+            self._win.supervisor.send_command("media", "shm.ack", {"shm": f_desc.shm})
+            rgb_u8 = np.frombuffer(f_raw, dtype=np.uint8).reshape((f_desc.h, f_desc.w, 3)).copy()
+            if pfmt == "gbrapf32":
+                # Float EXR: decontaminate in float sRGB (crop-local), then EOTF
+                # to linear and pack with ffmpeg-premultiply compensation.
+                if do_defringe:
+                    fg_srgb_f32 = rgb_u8.astype(np.float32) * (1.0 / 255.0)
+                    ys, xs = np.nonzero(alpha_f32 > 0.004)
+                    if ys.size > 0:
+                        pad = 24
+                        y0 = max(0, int(np.min(ys)) - pad)
+                        y1 = min(fh, int(np.max(ys)) + pad + 1)
+                        x0 = max(0, int(np.min(xs)) - pad)
+                        x1 = min(fw, int(np.max(xs)) + pad + 1)
+                        fg_srgb_f32[y0:y1, x0:x1] = estimate_foreground_rgb_f32(
+                            rgb_u8[y0:y1, x0:x1], alpha_f32[y0:y1, x0:x1]
+                        )
+                    rgb_lin = srgb_to_linear_f32(fg_srgb_f32)
+                else:
+                    rgb_lin = srgb_to_linear_f32(rgb_u8)
+                return pack_gbrapf32le(rgb_lin, alpha_f32, request.alpha_mode)
+            if do_defringe:
+                # Crop-local foreground color decontamination on un-multiplied RGB first
+                ys, xs = np.nonzero(alpha_f32 > 0.004)
+                if ys.size > 0:
+                    pad = 24
+                    y0 = max(0, int(np.min(ys)) - pad)
+                    y1 = min(fh, int(np.max(ys)) + pad + 1)
+                    x0 = max(0, int(np.min(xs)) - pad)
+                    x1 = min(fw, int(np.max(xs)) + pad + 1)
+                    rgb_u8[y0:y1, x0:x1] = estimate_foreground_rgb(
+                        rgb_u8[y0:y1, x0:x1], alpha_f32[y0:y1, x0:x1]
+                    )
+            if pfmt == "rgba32":
+                return apply_alpha_mode_rgba(
+                    rgb_u8, alpha_f32, alpha_mode=request.alpha_mode
+                ).tobytes()
+            # composite (rgb24) over black
+            comp = np.clip(
+                np.round(rgb_u8.astype(np.float32) * alpha_f32[:, :, None]), 0.0, 255.0
+            ).astype(np.uint8)
+            return comp.tobytes()
 
         provider = frame_provider if frame_provider is not None else _default_provider
 
@@ -117,7 +238,7 @@ class ExportController:
         )
 
         def _force_cancel() -> None:
-            if self._win.supervisor.is_running("matting"):
+            if self._win.supervisor.is_running("gpu"):
                 self._win._force_stop_matting_worker()
             if self._win.supervisor.is_running("export"):
                 try:
@@ -200,8 +321,24 @@ class ExportController:
                                     if item is None:
                                         return
                                     offset, full_alpha = item
+                                    if is_png16:
+                                        payload_bytes = apply_edge_finishing_u16(
+                                            full_alpha,
+                                            feather_px=edge_full.feather_px,
+                                            choke_px=edge_full.choke_px,
+                                            gamma=edge_full.matte_gamma,
+                                        ).tobytes()
+                                    else:
+                                        if not edge_full.is_alpha_identity:
+                                            full_alpha = apply_edge_finishing_u8(
+                                                full_alpha,
+                                                feather_px=edge_full.feather_px,
+                                                choke_px=edge_full.choke_px,
+                                                gamma=edge_full.matte_gamma,
+                                            )
+                                        payload_bytes = full_alpha.tobytes()
                                     desc = chan.send_frame(
-                                        full_alpha.tobytes(), w=w, h=h, fmt=fmt, timeout_sec=5.0
+                                        payload_bytes, w=w, h=h, fmt=fmt, timeout_sec=5.0
                                     )
                                     ack_res = self._win.supervisor.send_command(
                                         "export",

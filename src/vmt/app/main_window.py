@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
 )
 
 from vmt.app.about_dialog import AboutDialog
+from vmt.app.controllers.batch_controller import BatchController
 from vmt.app.controllers.edit_controller import EditController
 from vmt.app.controllers.export_controller import ExportController
 from vmt.app.controllers.job_state import MainWindowJobUiAdapter, UiJobStateMachine
@@ -66,6 +67,7 @@ from vmt.app.inspector import InspectorPanel
 from vmt.app.media_bridge import MediaBridge
 from vmt.app.model_manager_dialog import ModelManagerDialog
 from vmt.app.playback import PlaybackController
+from vmt.app.queue_dialog import QueueDialog
 from vmt.app.settings_dialog import SettingsDialog
 from vmt.app.shortcuts_dialog import ShortcutsDialog
 from vmt.app.timeline import TimelineWidget
@@ -89,6 +91,7 @@ from vmt.core.jobs import JobContext, JobManager, ThermalSlowdownMonitor
 from vmt.core.protocol import Message
 from vmt.core.supervisor import WorkerSupervisor
 from vmt.core.workspace import SessionHandle, WorkspaceManager
+from vmt.pipeline.batch_queue import BatchJob, cast_alpha_mode, cast_batch_mode, cast_mode
 from vmt.pipeline.mask_edit import (
     BatchMaskEdit,
     EditTarget,
@@ -213,6 +216,7 @@ class MainWindow(QMainWindow):
     save_project_as_action: QAction
     close_clip_action: QAction
     export_action: QAction
+    render_queue_action: QAction
     settings_action: QAction
     undo_action: QAction
     redo_action: QAction
@@ -222,6 +226,7 @@ class MainWindow(QMainWindow):
     copy_next_mask_action: QAction
     clear_range_masks_action: QAction
     fill_gaps_action: QAction
+    lock_retrack_action: QAction
     next_flagged_action: QAction
     prev_flagged_action: QAction
     preview_matte_action: QAction
@@ -344,6 +349,8 @@ class MainWindow(QMainWindow):
         self.matte_ctrl = MatteController(self)
         self.export_ctrl = ExportController(self)
         self.project_ctrl = ProjectController(self)
+        self.batch_ctrl = BatchController(self)
+        self._queue_dialog = QueueDialog(self, self.batch_ctrl)
         self.job_state = UiJobStateMachine(MainWindowJobUiAdapter(self))
         self._build_menus()
         self._build_body()
@@ -762,9 +769,9 @@ class MainWindow(QMainWindow):
         self.viewer_panel.clear()
         self.inspector_panel.clear()
         self.media_bridge.close_clip()
-        if self.supervisor.is_running("tracker"):
+        if self.supervisor.is_running("gpu"):
             with contextlib.suppress(Exception):
-                self.supervisor.send_command("tracker", "track.close_segment", {})
+                self.supervisor.send_command("gpu", "track.close_segment", {})
         self.current_source_info = None
         self._mask_store = None
         self._frame_prompts.clear()
@@ -872,6 +879,9 @@ class MainWindow(QMainWindow):
     def _run_prompt_async(self, frame_idx: int) -> None:
         return self.track_ctrl._run_prompt_async(frame_idx)
 
+    def lock_and_retrack_span(self) -> str:
+        return self.track_ctrl.lock_and_retrack_span()
+
     def start_tracking(
         self, mode: Literal["smart", "forward", "backward", "range", "full", "span"] = "smart"
     ) -> str:
@@ -957,6 +967,31 @@ class MainWindow(QMainWindow):
 
     def _on_export_dialog(self) -> None:
         return self.export_ctrl._on_export_dialog()
+
+    def _show_render_queue(self) -> None:
+        self._queue_dialog.show()
+        self._queue_dialog.raise_()
+        self._queue_dialog.activateWindow()
+
+    def _add_to_batch_queue(self, params: dict[str, Any]) -> bool:
+        project_path = str(params.get("project_path") or "")
+        if not project_path or not Path(project_path).is_file():
+            return False
+        job = BatchJob(
+            project_path=project_path,
+            label=str(params.get("label") or Path(project_path).stem),
+            preset_id=str(params.get("preset_id") or self.config.matte_preset_default),
+            output_dir=str(params.get("output_dir") or ""),
+            alpha_mode=cast_alpha_mode(params.get("alpha_mode")),
+            defringe_enabled=bool(params.get("defringe_enabled", False)),
+            mode=cast_mode(params.get("export_mode")),
+            batch_mode=cast_batch_mode(params.get("mode")),
+        )
+        try:
+            self.batch_ctrl.add_job(job)
+        except ValueError:
+            return False
+        return True
 
     def start_export(
         self,
@@ -1080,6 +1115,7 @@ class MainWindow(QMainWindow):
             save_config(self.config)
         except Exception:
             logger.exception("Failed to persist config on exit")
+        self.batch_ctrl.shutdown()
         self.jobs.shutdown()
         self.supervisor.shutdown_all()
         self._mask_store = None

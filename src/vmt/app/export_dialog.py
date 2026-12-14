@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from vmt.core.errors import DiskFullError
+from vmt.pipeline.compositing import AlphaMode
 from vmt.pipeline.presets import (
     DEFAULT_RESERVE_BYTES,
     MATTE_PRESETS,
@@ -48,6 +50,8 @@ class ExportRequest:
     reserve_bytes: int = DEFAULT_RESERVE_BYTES
     quality: str = "final"
     matting_budget_mp: float = 0.42
+    alpha_mode: AlphaMode = "premultiplied"
+    defringe_enabled: bool = False
 
 
 def _parse_fps(info: dict[str, Any]) -> float:
@@ -85,10 +89,14 @@ class ExportDialog(QDialog):
         default_preset: str = "prores422hq_gray",
         default_quality: str = "final",
         default_budget_mp: float = 0.42,
+        default_defringe: bool = False,
         default_dir: Path | None = None,
         reserve_bytes: int = DEFAULT_RESERVE_BYTES,
         confirm_overwrite: Callable[[Path], bool] | None = None,
         parent: QWidget | None = None,
+        project_path: Path | str | None = None,
+        has_mattes: bool = False,
+        add_to_queue_handler: Callable[[dict[str, Any]], bool] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Export Matte")
@@ -102,6 +110,8 @@ class ExportDialog(QDialog):
         self._fps = _parse_fps(source_info)
         self._reserve_bytes = reserve_bytes
         self._confirm_overwrite = confirm_overwrite
+        self._queue_project_path = Path(project_path) if project_path is not None else None
+        self._add_to_queue_handler = add_to_queue_handler
         self._default_budget_mp = float(default_budget_mp)
         self.request: ExportRequest | None = None
         self.last_error: str | None = None
@@ -137,6 +147,28 @@ class ExportDialog(QDialog):
         self.preset_desc_label.setWordWrap(True)
         self.preset_desc_label.setStyleSheet("color: #b0b5be;")
         form.addRow("", self.preset_desc_label)
+
+        self.alpha_mode_combo = QComboBox(self)
+        self.alpha_mode_combo.addItem("Premultiplied (DaVinci Resolve default)", "premultiplied")
+        self.alpha_mode_combo.addItem("Straight (Un-multiplied)", "straight")
+        form.addRow("Alpha mode:", self.alpha_mode_combo)
+
+        self.defringe_check = QCheckBox("Foreground Color Decontamination (De-fringe)", self)
+        self.defringe_check.setChecked(bool(default_defringe))
+        self.defringe_check.setToolTip(
+            "Removes background halo/color bleed on semi-transparent hair and edges (CPU-only)."
+        )
+        form.addRow("Color cleanup:", self.defringe_check)
+
+        self.queue_mode_combo = QComboBox(self)
+        self.queue_mode_combo.addItem("Matte + Export", "matte_and_export")
+        self.queue_mode_combo.addItem("Export Only", "export_only")
+        queue_default_idx = self.queue_mode_combo.findData(
+            "export_only" if has_mattes else "matte_and_export"
+        )
+        if queue_default_idx >= 0:
+            self.queue_mode_combo.setCurrentIndex(queue_default_idx)
+        form.addRow("Queue mode:", self.queue_mode_combo)
 
         self.range_combo = QComboBox(self)
         self.range_combo.addItem(f"Full clip (0–{self._total_frames - 1})", "full")
@@ -176,6 +208,15 @@ class ExportDialog(QDialog):
 
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
+        self.add_to_queue_btn = QPushButton("Add to Queue...", self)
+        queue_enabled = add_to_queue_handler is not None and project_path is not None
+        self.add_to_queue_btn.setEnabled(queue_enabled)
+        if not queue_enabled:
+            self.add_to_queue_btn.setToolTip(
+                "Save the project first to enable adding this export to the render queue."
+            )
+        self.add_to_queue_btn.clicked.connect(self._on_add_to_queue)
+        btn_row.addWidget(self.add_to_queue_btn)
         self.cancel_btn = QPushButton("Cancel", self)
         self.cancel_btn.clicked.connect(self.reject)
         self.export_btn = QPushButton("Export", self)
@@ -229,6 +270,24 @@ class ExportDialog(QDialog):
             self.preset_desc_label.setText(
                 "ProRes 4444 RGBA with embedded alpha and source audio stream-copied."
             )
+
+        preset = self.selected_preset()
+        if mode == "matte" and preset == "exr_rgba_sequence":
+            # EXR stores associated alpha (ffmpeg premultiplies on encode):
+            # default to Premultiplied on every entry to this preset, but let
+            # the user toggle to Straight afterwards.
+            premult_idx = self.alpha_mode_combo.findData("premultiplied")
+            if premult_idx >= 0:
+                self.alpha_mode_combo.setCurrentIndex(premult_idx)
+            self.alpha_mode_combo.setEnabled(True)
+            self.defringe_check.setEnabled(True)
+        elif mode == "matte" and preset == "exr_sequence":
+            # Grayscale float matte: no RGB alpha mode, nothing to decontaminate.
+            self.alpha_mode_combo.setEnabled(False)
+            self.defringe_check.setEnabled(False)
+        else:
+            self.alpha_mode_combo.setEnabled(True)
+            self.defringe_check.setEnabled(True)
 
         cur_dest = Path(self.dest_edit.text().strip() or ".")
         parent = (
@@ -302,6 +361,28 @@ class ExportDialog(QDialog):
             self.space_banner.setText(f"Free space: {_format_size(space.free_bytes)}")
             self.space_banner.setStyleSheet("color: #9aa0a6;")
 
+    def selected_queue_mode(self) -> str:
+        return str(self.queue_mode_combo.currentData())
+
+    def _on_add_to_queue(self) -> None:
+        if self._add_to_queue_handler is None or self._queue_project_path is None:
+            return
+        dest = Path(self.dest_edit.text().strip() or ".")
+        raw_am = str(self.alpha_mode_combo.currentData())
+        alpha_mode: AlphaMode = "straight" if raw_am == "straight" else "premultiplied"
+        params: dict[str, Any] = {
+            "preset_id": self.selected_preset(),
+            "alpha_mode": alpha_mode,
+            "defringe_enabled": self.defringe_check.isChecked(),
+            "output_dir": str(dest.parent),
+            "mode": self.selected_queue_mode(),
+            "export_mode": self.selected_mode(),
+            "label": self._queue_project_path.stem,
+            "project_path": str(self._queue_project_path),
+        }
+        if self._add_to_queue_handler(params):
+            self.done(0)
+
     def try_accept(self) -> bool:
         """Validate destination, free space, and overwrite confirmation before accepting."""
         self.last_error = None
@@ -343,6 +424,8 @@ class ExportDialog(QDialog):
                 return False
             overwrite = True
 
+        raw_am = str(self.alpha_mode_combo.currentData())
+        alpha_mode: AlphaMode = "straight" if raw_am == "straight" else "premultiplied"
         self.request = ExportRequest(
             mode=mode,
             preset=preset,
@@ -353,6 +436,8 @@ class ExportDialog(QDialog):
             reserve_bytes=self._reserve_bytes,
             quality=self.selected_quality(),
             matting_budget_mp=self._default_budget_mp,
+            alpha_mode=alpha_mode,
+            defringe_enabled=self.defringe_check.isChecked(),
         )
         self.accept()
         return True

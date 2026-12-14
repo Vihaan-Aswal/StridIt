@@ -1,7 +1,7 @@
 """Unified PyInstaller frozen launcher for UI and worker roles (M6B-01, D-13, P-16, P-17).
 
 Lives outside ``src/vmt/app/`` so the UI package remains 100% free of
-``vmt.workers``, ``torch``, ``sam2``, ``edgetam``, and ``matanyone2``.
+``vmt.workers``, ``torch``, ``sam2``, and ``edgetam``.
 """
 
 from __future__ import annotations
@@ -99,16 +99,22 @@ def _run_smoke_gpu(
     prompt_x: float | None,
     prompt_y: float | None,
 ) -> int:
-    import cv2
     import numpy as np
     import pynvml  # type: ignore[import-untyped]
 
+    from vmt.core.identity import shm_block_name
+    from vmt.core.ipc_schemas import MatteRunChunkShmCmd, MediaCropChunkShmCmd
     from vmt.core.protocol import Message
-    from vmt.core.shm import FrameDescriptor, ShmSenderChannel, read_shm_frame
+    from vmt.core.shm import (
+        FrameDescriptor,
+        ShmChunkBuffer,
+        ShmSenderChannel,
+        plan_shm_frame_count,
+        read_shm_frame,
+    )
     from vmt.core.supervisor import WorkerSupervisor, build_worker_command
     from vmt.pipeline.fidelity import verify_fidelity
     from vmt.pipeline.matting import (
-        DEFAULT_CHUNK_OVERLAP,
         blend_overlap_alpha,
         paste_alpha_to_full_frame,
         plan_matting_chunks,
@@ -154,12 +160,12 @@ def _run_smoke_gpu(
     active_sup: list[WorkerSupervisor] = []
 
     def _on_event(role: str, msg: Message) -> None:
-        if role == "tracker":
+        if role == "gpu":
             if msg.name == "track.mask":
                 desc = FrameDescriptor.from_dict(msg.payload["mask"])
                 raw = read_shm_frame(desc)
                 if active_sup:
-                    active_sup[0].send_command("tracker", "shm.ack", {"shm": desc.shm})
+                    active_sup[0].send_command("gpu", "shm.ack", {"shm": desc.shm})
                 arr = np.frombuffer(raw, dtype=np.uint8).reshape((desc.h, desc.w)).copy()
                 with mask_lock:
                     tracked_masks[int(msg.payload["frame"])] = arr
@@ -168,8 +174,7 @@ def _run_smoke_gpu(
             elif msg.name == "track.error":
                 track_err.update(msg.payload)
                 track_done.set()
-        elif role == "matting":
-            if msg.name == "matte.done":
+            elif msg.name == "matte.done":
                 matte_done.set()
             elif msg.name == "matte.error":
                 matte_err.update(msg.payload)
@@ -200,16 +205,14 @@ def _run_smoke_gpu(
                 {"start": 0, "count": total_frames, "dir": str(seg_dir)},
             ).result(timeout=60.0)
 
-            # Tracker (D-07: sole GPU worker)
+            # Unified persistent GPU worker (CR-10 / D-07: single model loaded at a time)
             t_track = time.perf_counter()
-            sup.start_worker("tracker", handshake_timeout=30.0)
-            worker_pids["tracker"] = sup.get_pid("tracker")
-            sup.send_command("tracker", "track.load", {"session_id": "m6ftrk"}).result(
-                timeout=120.0
-            )
+            sup.start_worker("gpu", handshake_timeout=30.0)
+            worker_pids["gpu"] = sup.get_pid("gpu")
+            sup.send_command("gpu", "track.load", {"session_id": "m6ftrk"}).result(timeout=120.0)
             open_seg = (
                 sup.send_command(
-                    "tracker",
+                    "gpu",
                     "track.open_segment",
                     {"dir": str(seg_dir), "start": 0, "count": total_frames},
                 )
@@ -231,7 +234,7 @@ def _run_smoke_gpu(
             )
             p_res = (
                 sup.send_command(
-                    "tracker",
+                    "gpu",
                     "track.prompt",
                     {"frame": 0, "points": [{"x": px, "y": py, "label": 1}]},
                 )
@@ -240,14 +243,14 @@ def _run_smoke_gpu(
             )
             p_desc = FrameDescriptor.from_dict(p_res["mask"])
             p_raw = read_shm_frame(p_desc)
-            sup.send_command("tracker", "shm.ack", {"shm": p_desc.shm}).result(timeout=5.0)
+            sup.send_command("gpu", "shm.ack", {"shm": p_desc.shm}).result(timeout=5.0)
             tracked_masks[0] = (
                 np.frombuffer(p_raw, dtype=np.uint8).reshape((p_desc.h, p_desc.w)).copy()
             )
 
             track_done.clear()
             sup.send_command(
-                "tracker",
+                "gpu",
                 "track.propagate",
                 {"from": 0, "to": total_frames - 1, "direction": "forward"},
             ).result(timeout=15.0)
@@ -255,13 +258,10 @@ def _run_smoke_gpu(
                 raise RuntimeError("Tracker propagation timed out")
             if track_err:
                 raise RuntimeError(f"Tracker error: {track_err}")
-            sup.send_command("tracker", "track.close_segment", {}).result(timeout=10.0)
+            sup.send_command("gpu", "track.close_segment", {}).result(timeout=10.0)
             track_s = time.perf_counter() - t_track
 
-            # Stop tracker before starting matting (D-07)
-            sup.stop_worker("tracker")
-
-            # Plan matting chunks
+            # Plan matting chunks with dynamic 512 MiB SHM cap
             plans = plan_matting_chunks(
                 0,
                 total_frames - 1,
@@ -271,14 +271,31 @@ def _run_smoke_gpu(
                 src_w,
                 src_h,
                 budget_mp=0.42,
-                chunk_length=48,
+                chunk_length=32,
             )
+            worst = max(
+                (c for c in plans if not c.empty and c.crop_box is not None),
+                key=lambda c: c.matte_w * c.matte_h,
+                default=None,
+            )
+            if worst is not None:
+                capped = plan_shm_frame_count(worst.matte_w, worst.matte_h, 32)
+                if capped < 32:
+                    plans = plan_matting_chunks(
+                        0,
+                        total_frames - 1,
+                        tracked_masks.get,
+                        proxy_w,
+                        proxy_h,
+                        src_w,
+                        src_h,
+                        budget_mp=0.42,
+                        chunk_length=capped,
+                    )
 
-            # Matting (D-07: sole GPU worker)
+            # Matting on the SAME persistent GPU worker (CR-10 in-place EdgeTAM unload)
             t_matte = time.perf_counter()
-            sup.start_worker("matting", handshake_timeout=30.0)
-            worker_pids["matting"] = sup.get_pid("matting")
-            sup.send_command("matting", "matte.load", {"budget_mp": 0.42}).result(timeout=120.0)
+            sup.send_command("gpu", "matte.load", {"budget_mp": 0.42}).result(timeout=120.0)
 
             full_alphas: dict[int, np.ndarray[Any, np.dtype[np.uint8]]] = {}
             for cidx, plan in enumerate(plans):
@@ -287,22 +304,6 @@ def _run_smoke_gpu(
                         full_alphas[fidx] = paste_alpha_to_full_frame(None, None, src_w, src_h)
                     continue
 
-                crop_in = work_dir / f"crop_in_{cidx}"
-                crop_out = work_dir / f"crop_out_{cidx}"
-                sup.send_command(
-                    "media",
-                    "media.crop_chunk",
-                    {
-                        "start": plan.start_frame,
-                        "count": plan.count,
-                        "box": plan.crop_box.to_list(),
-                        "out_w": plan.matte_w,
-                        "out_h": plan.matte_h,
-                        "dir": str(crop_in),
-                    },
-                ).result(timeout=60.0)
-
-                seed_png = work_dir / f"seed_{cidx}.png"
                 if plan.overlap_prev > 0 and plan.seed_frame in full_alphas:
                     seed = prepare_seed_alpha_crop(
                         full_alphas[plan.seed_frame], plan.crop_box, plan.matte_w, plan.matte_h
@@ -316,46 +317,87 @@ def _run_smoke_gpu(
                         src_w,
                         src_h,
                     )
-                cv2.imwrite(str(seed_png), seed)
 
-                matte_done.clear()
-                matte_err.clear()
-                sup.send_command(
-                    "matting",
-                    "matte.run_chunk",
-                    {
-                        "in_dir": str(crop_in),
-                        "first_mask_png": str(seed_png),
-                        "out_dir": str(crop_out),
-                        "count": plan.count,
-                        "warmup": 2,
-                    },
-                ).result(timeout=15.0)
-                if not matte_done.wait(timeout=180.0):
-                    raise RuntimeError("Matting chunk timed out")
-                if matte_err:
-                    raise RuntimeError(f"Matting error: {matte_err}")
+                in_bytes = plan.count * plan.matte_w * plan.matte_h * 3
+                seed_bytes = plan.matte_w * plan.matte_h
+                out_bytes = plan.count * plan.matte_w * plan.matte_h
+                with (
+                    ShmChunkBuffer(
+                        shm_block_name("m6fmat", f"mi{cidx}", plan.chunk_index),
+                        in_bytes,
+                        create=True,
+                    ) as in_buf,
+                    ShmChunkBuffer(
+                        shm_block_name("m6fmat", f"ms{cidx}", plan.chunk_index),
+                        seed_bytes,
+                        create=True,
+                    ) as seed_buf,
+                    ShmChunkBuffer(
+                        shm_block_name("m6fmat", f"mo{cidx}", plan.chunk_index),
+                        out_bytes,
+                        create=True,
+                    ) as out_buf,
+                ):
+                    np.ndarray((plan.matte_h, plan.matte_w), dtype=np.uint8, buffer=seed_buf.buf)[
+                        :
+                    ] = seed
+                    sup.send_command(
+                        "media",
+                        "media.crop_chunk_shm",
+                        MediaCropChunkShmCmd(
+                            start=plan.start_frame,
+                            count=plan.count,
+                            box=(
+                                plan.crop_box.x0,
+                                plan.crop_box.y0,
+                                plan.crop_box.x1,
+                                plan.crop_box.y1,
+                            ),
+                            out_w=plan.matte_w,
+                            out_h=plan.matte_h,
+                            shm_name=in_buf.name,
+                        ).to_dict(),
+                    ).result(timeout=180.0)
 
-                alpha_files = sorted(crop_out.glob("*.png"))
-                for local_i, af in enumerate(alpha_files):
-                    g_idx = plan.start_frame + local_i
-                    crop_a = cv2.imread(str(af), cv2.IMREAD_GRAYSCALE)
-                    if crop_a is None:
-                        raise RuntimeError(f"Failed to read alpha {af}")
-                    pasted = paste_alpha_to_full_frame(
-                        np.ascontiguousarray(crop_a, dtype=np.uint8),
-                        plan.crop_box,
-                        src_w,
-                        src_h,
+                    matte_done.clear()
+                    matte_err.clear()
+                    sup.send_command(
+                        "gpu",
+                        "matte.run_chunk_shm",
+                        MatteRunChunkShmCmd(
+                            in_shm=in_buf.name,
+                            seed_shm=seed_buf.name,
+                            out_shm=out_buf.name,
+                            w=plan.matte_w,
+                            h=plan.matte_h,
+                            count=plan.count,
+                            warmup=2,
+                        ).to_dict(),
+                    ).result(timeout=15.0)
+                    if not matte_done.wait(timeout=180.0):
+                        raise RuntimeError("Matting chunk timed out")
+                    if matte_err:
+                        raise RuntimeError(f"Matting error: {matte_err}")
+
+                    out_view = np.ndarray(
+                        (plan.count, plan.matte_h, plan.matte_w), dtype=np.uint8, buffer=out_buf.buf
                     )
-                    if local_i < plan.overlap_prev and g_idx in full_alphas:
-                        pasted = blend_overlap_alpha(
-                            full_alphas[g_idx], pasted, local_i, plan.overlap_prev
+                    for local_i in range(plan.count):
+                        g_idx = plan.start_frame + local_i
+                        pasted = paste_alpha_to_full_frame(
+                            np.ascontiguousarray(out_view[local_i], dtype=np.uint8),
+                            plan.crop_box,
+                            src_w,
+                            src_h,
                         )
-                    full_alphas[g_idx] = pasted
+                        if local_i < plan.overlap_prev and g_idx in full_alphas:
+                            pasted = blend_overlap_alpha(
+                                full_alphas[g_idx], pasted, local_i, plan.overlap_prev
+                            )
+                        full_alphas[g_idx] = pasted
 
             matte_s = time.perf_counter() - t_matte
-            sup.stop_worker("matting")
+            sup.stop_worker("gpu")
 
             # Export ProRes 422 HQ gray
             t_exp = time.perf_counter()
@@ -396,18 +438,14 @@ def _run_smoke_gpu(
             sup.stop_worker("export")
             sup.stop_worker("media")
 
-            still_running = [
-                r for r in ("media", "tracker", "matting", "export") if sup.is_running(r)
-            ]
+            still_running = [r for r in ("media", "gpu", "export") if sup.is_running(r)]
 
         fidelity = verify_fidelity(
             info,
             export_path,
             expected_frame_count=total_frames,
         )
-        semi_counts = [
-            int(np.count_nonzero((a > 0) & (a < 255))) for a in full_alphas.values()
-        ]
+        semi_counts = [int(np.count_nonzero((a > 0) & (a < 255))) for a in full_alphas.values()]
         total_s = time.perf_counter() - t_total
         report = {
             "ok": (
@@ -417,7 +455,7 @@ def _run_smoke_gpu(
                 and min(semi_counts) > 0
             ),
             "frozen": bool(getattr(sys, "frozen", False)),
-            "worker_cmd_sample": build_worker_command("tracker"),
+            "worker_cmd_sample": build_worker_command("gpu"),
             "worker_pids": worker_pids,
             "still_running_workers": still_running,
             "frames": total_frames,

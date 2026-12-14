@@ -23,11 +23,44 @@ from vmt.core.identity import shm_block_name
 MAX_UNACKED_BLOCKS = 4
 MAX_SHM_CHUNK_BYTES = 512 * 1024 * 1024  # 512 MiB cap for contiguous SHM chunk buffers
 
-PixelFormat = Literal["rgb24", "gray8", "rgba32"]
+
+def plan_shm_frame_count(
+    crop_w: int,
+    crop_h: int,
+    desired_frames: int,
+    max_bytes: int = MAX_SHM_CHUNK_BYTES,
+) -> int:
+    """Largest frame count whose SHM chunk buffers fit within ``max_bytes``.
+
+    Per-frame layout (matte chunk buffers): input ``rgb24`` at ``crop_w * crop_h * 3``
+    bytes plus output ``gray8`` alpha at ``crop_w * crop_h`` bytes; the seed mask
+    buffer (``crop_w * crop_h`` bytes, once per chunk) is accounted separately.
+    Returns ``max(1, min(desired, (max_bytes - seed) // per_frame))`` so the
+    in+out+seed total never exceeds the cap for any returned count > 1; a single
+    frame is always returned (buffer creation then enforces the cap honestly).
+    """
+    if crop_w < 1 or crop_h < 1:
+        raise BadInputError(f"Crop dimensions must be >= 1, got {crop_w}x{crop_h}")
+    if desired_frames < 1:
+        raise BadInputError(f"desired_frames must be >= 1, got {desired_frames}")
+    if max_bytes < 1:
+        raise BadInputError(f"max_bytes must be >= 1, got {max_bytes}")
+    per_frame = crop_w * crop_h * (3 + 1)
+    seed_bytes = crop_w * crop_h
+    available = max_bytes - seed_bytes
+    if available < per_frame:
+        return 1
+    return max(1, min(desired_frames, available // per_frame))
+
+
+PixelFormat = Literal["rgb24", "gray8", "gray16", "rgba32", "grayf32", "gbrapf32"]
 BYTES_PER_PIXEL: dict[str, int] = {
     "gray8": 1,
+    "gray16": 2,
     "rgb24": 3,
     "rgba32": 4,
+    "grayf32": 4,
+    "gbrapf32": 16,
 }
 
 

@@ -19,6 +19,9 @@ VALID_MATTE_PRESETS = frozenset(
     {
         "prores422hq_gray",
         "png_sequence",
+        "png16_sequence",
+        "exr_sequence",
+        "exr_rgba_sequence",
         "prores4444_alpha",
         "ffv1_gray",
         "x264_preview",

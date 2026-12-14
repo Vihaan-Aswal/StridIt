@@ -10,7 +10,7 @@ from typing import Final
 APP_NAME: Final[str] = "VMT"
 APP_SLUG: Final[str] = "vmt"
 APP_TITLE: Final[str] = "VMT"
-APP_VERSION: Final[str] = "0.2.0"
+APP_VERSION: Final[str] = "0.3.0"
 NON_COMMERCIAL_NOTICE: Final[str] = "Non-commercial use only."
 
 DATA_DIR_NAME: Final[str] = "VMT"

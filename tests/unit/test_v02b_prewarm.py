@@ -155,12 +155,13 @@ def test_prewarm_cancels_cleanly_on_close_and_d07_matting(vmt_data_dir: Path) ->
             assert win.track_ctrl.start_prewarm(sess) is True
             assert sup.load_started.wait(timeout=2.0)
 
-            # Matting load must cancel prewarm and stop tracker before starting matting (D-07)
+            # Matting load must cancel prewarm cleanly on persistent GpuWorker (CR-10 / D-07)
             win.matte_ctrl._ensure_matting_loaded(0.42)
             assert not sup.concurrent_gpu_violation
-            assert "tracker" in sup.stop_calls
-            assert sup.is_running("matting")
-            assert not sup.is_running("tracker")
+            assert "gpu" in sup.stop_calls
+            assert sup.is_running("gpu")
+            assert win._matting_loaded
+            assert not win._tracker_loaded
     finally:
         win.close()
         app.processEvents()
