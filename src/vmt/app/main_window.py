@@ -64,6 +64,7 @@ from vmt.app.controllers.shell_builder import (
 from vmt.app.controllers.track_controller import TrackController
 from vmt.app.export_dialog import ExportRequest
 from vmt.app.inspector import InspectorPanel
+from vmt.app.marker_export_dialog import MarkerExportDialog
 from vmt.app.media_bridge import MediaBridge
 from vmt.app.model_manager_dialog import ModelManagerDialog
 from vmt.app.playback import PlaybackController
@@ -92,6 +93,12 @@ from vmt.core.protocol import Message
 from vmt.core.supervisor import WorkerSupervisor
 from vmt.core.workspace import SessionHandle, WorkspaceManager
 from vmt.pipeline.batch_queue import BatchJob, cast_alpha_mode, cast_batch_mode, cast_mode
+from vmt.pipeline.markers import (
+    TimelineMarker,
+    build_markers,
+    write_markers_edl,
+    write_markers_xml,
+)
 from vmt.pipeline.mask_edit import (
     BatchMaskEdit,
     EditTarget,
@@ -216,6 +223,7 @@ class MainWindow(QMainWindow):
     save_project_as_action: QAction
     close_clip_action: QAction
     export_action: QAction
+    export_markers_action: QAction
     render_queue_action: QAction
     settings_action: QAction
     undo_action: QAction
@@ -598,6 +606,7 @@ class MainWindow(QMainWindow):
         self.inspector_panel.set_source_info(info)
         self.close_clip_action.setEnabled(True)
         self.export_action.setEnabled(True)
+        self.export_markers_action.setEnabled(True)
         self.save_project_action.setEnabled(True)
         self.save_project_as_action.setEnabled(True)
         self.jobs_label.setText("JOBS: idle")
@@ -796,6 +805,7 @@ class MainWindow(QMainWindow):
         self.out_frame = None
         self.close_clip_action.setEnabled(False)
         self.export_action.setEnabled(False)
+        self.export_markers_action.setEnabled(False)
         self.save_project_action.setEnabled(False)
         self.save_project_as_action.setEnabled(False)
         self.tools_panel.set_clip_loaded(False)
@@ -967,6 +977,63 @@ class MainWindow(QMainWindow):
 
     def _on_export_dialog(self) -> None:
         return self.export_ctrl._on_export_dialog()
+
+    def _collect_timeline_markers(self) -> list[TimelineMarker]:
+        """Collect scene cuts, flicker flags, and locked keyframes (P12)."""
+        locked: list[int] = []
+        if self._mask_store is not None:
+            locked = [
+                frame
+                for frame, state in sorted(self._mask_store.list_states().items())
+                if state == "locked"
+            ]
+        return build_markers(
+            scene_cuts=self._scene_cuts,
+            flicker_frames=self._flagged_frames,
+            locked_frames=locked,
+        )
+
+    def _on_export_markers_dialog(self) -> None:
+        if self.current_source_info is None:
+            self.statusBar().showMessage("Open a clip before exporting markers.", 3500)
+            return
+        dialog = MarkerExportDialog(self._collect_timeline_markers(), parent=self)
+        if dialog.exec() != MarkerExportDialog.DialogCode.Accepted:
+            return
+        selected = dialog.selected_markers()
+        if not selected:
+            self.statusBar().showMessage("No markers selected to export.", 3500)
+            return
+        export_format = dialog.selected_format()
+        src_path = Path(str(self.current_source_info.get("path", "source")))
+        suffix = ".xml" if export_format == "xml" else ".edl"
+        filter_text = (
+            "Resolve/FCP XML (*.xml)" if export_format == "xml" else "CMX 3600 EDL (*.edl)"
+        )
+        chosen, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Markers",
+            str(src_path.parent / f"{src_path.stem}_markers{suffix}"),
+            filter_text,
+        )
+        if not chosen:
+            return
+        dest = Path(chosen)
+        if dest.suffix.lower() != suffix:
+            dest = dest.with_suffix(suffix)
+        fps = _parse_fps(self.current_source_info)
+        raw_tc = self.current_source_info.get("timecode")
+        start_tc = raw_tc if isinstance(raw_tc, str) else None
+        try:
+            if export_format == "xml":
+                write_markers_xml(dest, selected, fps, start_tc)
+            else:
+                write_markers_edl(dest, selected, fps, start_tc)
+        except (OSError, ValueError):
+            logger.exception("Marker export failed for %s", dest)
+            self.statusBar().showMessage(f"Marker export failed: {dest}", 5000)
+            return
+        self.statusBar().showMessage(f"Exported {len(selected)} marker(s) to {dest}", 5000)
 
     def _show_render_queue(self) -> None:
         self._queue_dialog.show()

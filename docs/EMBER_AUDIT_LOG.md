@@ -10,6 +10,7 @@
 | Commit SHA | Risk | Files Touched | Gates Run | Audit Notes for Gemini |
 | --- | --- | --- | --- | --- |
 | pending (v0.4 Stage 0) | LOW | docs/EMBER_AUDIT_LOG.md | TBD by CodeReviewer | v0.4 quarantine init, base e7b567f |
+| pending (v0.4 Stage 1) | LOW | src/vmt/pipeline/markers.py; src/vmt/app/marker_export_dialog.py; src/vmt/app/main_window.py; src/vmt/app/controllers/shell_builder.py; tests/unit/test_v04_markers.py; docs/EMBER_AUDIT_LOG.md | ruff format --check/ruff check/mypy --strict exit 0; pytest -n 2 -q tests\unit exit 0 (250 passed, 38 new) | P12 CMX3600 EDL + Resolve/FCP XML marker export; NDF-only timecode via round(fps) nominal (23.976->24, 29.97->30, no drop-frame math), SourceInfo.timecode offset honored; scene cuts exported from MainWindow._scene_cuts (never populated by detection in app - hollow source flagged), flicker from _flagged_frames (track-run only), locked from MaskStore.list_states() (live truth); atomic writes via core.atomic_write_text; Gemini review EDL ResolveColor line shape + xmeml marker placement |
 
 ## Gemini Audit Briefing
 

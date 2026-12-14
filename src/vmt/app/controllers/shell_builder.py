@@ -65,6 +65,11 @@ def build_menus(win: MainWindow) -> None:
     win.export_action.triggered.connect(win._on_export_dialog)
     file_menu.addAction(win.export_action)
 
+    win.export_markers_action = QAction("Export &Markers...", win)
+    win.export_markers_action.setEnabled(False)
+    win.export_markers_action.triggered.connect(win._on_export_markers_dialog)
+    file_menu.addAction(win.export_markers_action)
+
     win.render_queue_action = QAction("Render &Queue...", win)
     win.render_queue_action.triggered.connect(win._show_render_queue)
     file_menu.addAction(win.render_queue_action)
