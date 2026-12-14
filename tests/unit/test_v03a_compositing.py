@@ -125,8 +125,16 @@ def test_project_edge_settings_roundtrip_and_backward_compat(tmp_path: Path) -> 
 
 def test_png16_sequence_export_bit_depth(tmp_path: Path) -> None:
     import cv2
+    import pytest
 
+    from vmt.core.errors import FfmpegError
     from vmt.pipeline.exporter import ExportConfig, ExportSession
+    from vmt.pipeline.ffmpeg_utils import find_executable
+
+    try:
+        find_executable("ffmpeg")
+    except FfmpegError:
+        pytest.skip("ffmpeg not available on runner")
 
     out_dir = tmp_path / "png16_out"
     cfg = ExportConfig(

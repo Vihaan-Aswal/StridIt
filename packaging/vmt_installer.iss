@@ -1,40 +1,45 @@
-; Optional per-user Inno Setup installer template for VMT (M6B-02, P-11, docs/11 §6 & §8).
-; Primary v1 distribution on this PC is the portable onedir bundle with portable.json
-; (zero admin rights, zero C:\ writes). If Inno Setup (ISCC.exe) is installed later,
-; compile with:
-;   ISCC.exe /DSourceDir="D:\Video Masking Project Downloads\build\dist\VMT" packaging\vmt_installer.iss
+; Per-user Inno Setup installer template for StridIt (M6B-02, P-11).
+; No administrator privileges required (PrivilegesRequired=lowest).
+;
+; Build with:
+;   ISCC.exe /DSourceDir="D:\Video Masking Project Downloads\build\dist\StridIt" packaging\vmt_installer.iss
 
 #ifndef SourceDir
-  #define SourceDir "D:\Video Masking Project Downloads\build\dist\VMT"
+  #define SourceDir "D:\Video Masking Project Downloads\build\dist\StridIt"
 #endif
 
 [Setup]
-AppId=VMT
-AppName=VMT
-AppVersion=0.4.0
-AppPublisher=VMT (Non-commercial use only)
-DefaultDirName={localappdata}\Programs\VMT
-DefaultGroupName=VMT
+AppId=StridIt
+AppName=StridIt
+AppVersion=1.0.0
+AppPublisher=Vihaan Aswal (Non-commercial use only)
+DefaultDirName={localappdata}\Programs\StridIt
+DefaultGroupName=StridIt
 PrivilegesRequired=lowest
-OutputDir=D:\Video Masking Project Downloads\build\installer
-OutputBaseFilename=VMT-0.4.0-win64-setup
+OutputDir=D:\Video Masking Project Downloads\build
+OutputBaseFilename=StridIt-1.0.0-win64-setup
 Compression=lzma2/fast
-SolidCompression=no
-WizardStyle=modern
+SolidCompression=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 LicenseFile={#SourceDir}\THIRD_PARTY_LICENSES.txt
+UninstallDisplayIcon={app}\StridIt.exe
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\VMT"; Filename: "{app}\VMT.exe"
-Name: "{autodesktop}\VMT"; Filename: "{app}\VMT.exe"; Tasks: desktopicon
+Name: "{group}\StridIt"; Filename: "{app}\StridIt.exe"
+Name: "{autodesktop}\StridIt"; Filename: "{app}\StridIt.exe"; Tasks: desktopicon
 
-[Tasks]
-Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
+[Run]
+Filename: "{app}\StridIt.exe"; Description: "Launch StridIt"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-; Clean runtime sessions, logs, and config under %LOCALAPPDATA%\VMT (docs/11 §8, T-I01)
-Type: filesandordirs; Name: "{localappdata}\VMT\sessions"
-Type: filesandordirs; Name: "{localappdata}\VMT\logs"
-Type: files; Name: "{localappdata}\VMT\config.json"
+; Clean runtime sessions, logs, and config under %LOCALAPPDATA%\StridIt
+Type: filesandordirs; Name: "{localappdata}\StridIt\sessions"
+Type: filesandordirs; Name: "{localappdata}\StridIt\logs"
+Type: files; Name: "{localappdata}\StridIt\config.json"

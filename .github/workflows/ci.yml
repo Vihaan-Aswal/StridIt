@@ -27,7 +27,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e .
-          python -m pip install ruff mypy pytest pytest-xdist PySide6 numpy opencv-python-headless av psutil pynvml timm hydra-core
+          python -m pip install ruff mypy pytest pytest-xdist PySide6 numpy opencv-python-headless av psutil nvidia-ml-py timm hydra-core
 
       # CPU-only torch: needed by mypy --strict (src imports torch without
       # ignore comments) and by the subprocess-based unit tests. No CUDA wheel.

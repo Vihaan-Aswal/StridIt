@@ -25,16 +25,28 @@ from numpy.typing import NDArray
 
 from vmt.core.atomic import atomic_write_json
 from vmt.core.errors import BadInputError
+from vmt.core.identity import (
+    LEGACY_PROJECT_FILE_EXTENSION,
+    PROJECT_FILE_EXTENSION,
+    PROJECT_FILE_EXTENSIONS,
+)
 
 logger = logging.getLogger(__name__)
 
 PROJECT_VERSION = 2
 PROJECT_VERSION_LEGACY = 1
-PROJECT_EXT = ".vmt.json"
+PROJECT_EXT = PROJECT_FILE_EXTENSION
 PROJECT_SIZE_WARN_BYTES = 50 * 1024 * 1024
 AUTOSAVE_DIR_NAME = "autosave"
-AUTOSAVE_FILENAME = "latest.vmt.json"
+AUTOSAVE_FILENAME = f"latest{PROJECT_FILE_EXTENSION}"
+_LEGACY_AUTOSAVE_FILENAME = f"latest{LEGACY_PROJECT_FILE_EXTENSION}"
 _HASH_CHUNK_BYTES = 4 * 1024 * 1024
+
+
+def is_project_file(path: Path) -> bool:
+    """Return True if ``path`` has a supported project extension (current or legacy)."""
+    lower = path.name.lower()
+    return any(lower.endswith(ext) for ext in PROJECT_FILE_EXTENSIONS)
 
 
 def compute_head_tail_hash(path: Path) -> str:
@@ -483,10 +495,13 @@ def autosave_path(data_root: Path) -> Path:
 
 
 def clear_autosave(data_root: Path) -> None:
-    p = autosave_path(data_root)
-    p.unlink(missing_ok=True)
+    autosave_path(data_root).unlink(missing_ok=True)
+    (data_root / AUTOSAVE_DIR_NAME / _LEGACY_AUTOSAVE_FILENAME).unlink(missing_ok=True)
 
 
 def find_autosave(data_root: Path) -> Path | None:
     p = autosave_path(data_root)
-    return p if p.is_file() else None
+    if p.is_file():
+        return p
+    legacy = data_root / AUTOSAVE_DIR_NAME / _LEGACY_AUTOSAVE_FILENAME
+    return legacy if legacy.is_file() else None

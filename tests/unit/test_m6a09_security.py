@@ -26,6 +26,15 @@ def test_ffmpeg_path_arg_rejects_nul_and_resolves_leading_dash() -> None:
 
 
 def test_build_ffmpeg_command_sanitizes_metadata_and_escapes_percent(tmp_path: Path) -> None:
+    import pytest
+
+    from vmt.core.errors import FfmpegError
+    from vmt.pipeline.ffmpeg_utils import find_executable
+
+    try:
+        find_executable("ffmpeg")
+    except FfmpegError:
+        pytest.skip("ffmpeg not available on runner")
     dest_dir = tmp_path / "clip%20name_seq"
     cfg = ExportConfig(
         mode="matte",
@@ -76,6 +85,15 @@ def test_build_ffmpeg_command_sanitizes_metadata_and_escapes_percent(tmp_path: P
 
 def test_leading_dash_unicode_quotes_media_roundtrip(tmp_path: Path) -> None:
     """Real FFmpeg/FFprobe/PyAV round-trip on a filename starting with '-' + quotes + Unicode."""
+    import pytest
+
+    from vmt.core.errors import FfmpegError
+    from vmt.pipeline.ffmpeg_utils import find_executable
+
+    try:
+        find_executable("ffmpeg")
+    except FfmpegError:
+        pytest.skip("ffmpeg not available on runner")
     weird_src = tmp_path / "-evil 'quote' 日本語.mp4"
     res = run_tool(
         "ffmpeg",

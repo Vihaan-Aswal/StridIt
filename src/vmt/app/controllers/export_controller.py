@@ -113,6 +113,11 @@ class ExportController:
             default_preset=self._win.config.matte_preset_default,
             default_quality=self._win.config.quality_default,
             default_budget_mp=self._win.tools_panel.selected_matting_budget_mp(),
+            default_dir=(
+                self._win.config.resolved_default_export_dir()
+                if self._win.config.default_export_dir
+                else None
+            ),
             parent=self._win,
             project_path=self._win._project_path,
             has_mattes=has_mattes,

@@ -90,8 +90,14 @@ from vmt.core.hardware import (
     PowerSource,
     probe_hardware,
 )
-from vmt.core.identity import APP_NAME, APP_TITLE
+from vmt.core.identity import (
+    APP_NAME,
+    APP_TITLE,
+    LEGACY_PROJECT_FILE_EXTENSION,
+    PROJECT_FILE_EXTENSION,
+)
 from vmt.core.jobs import JobContext, JobManager, ThermalSlowdownMonitor
+from vmt.core.paths import write_registry_storage_prefs
 from vmt.core.protocol import Message
 from vmt.core.supervisor import WorkerSupervisor
 from vmt.core.workspace import SessionHandle, WorkspaceManager
@@ -123,6 +129,7 @@ from vmt.pipeline.project import (
     VmtProject,
     clear_autosave,
     default_subject_layer,
+    is_project_file,
     resolve_active_obj_id,
 )
 from vmt.pipeline.proxy import compute_proxy_dimensions
@@ -606,17 +613,21 @@ class MainWindow(QMainWindow):
         )
         if selected:
             p = Path(selected)
-            if p.name.endswith(PROJECT_EXT):
+            if is_project_file(p):
                 self.load_project_file_async(p)
             else:
                 self.open_video(p)
 
     def _on_open_project_dialog(self) -> None:
+        filt = (
+            f"{APP_NAME} Projects (*{PROJECT_FILE_EXTENSION} *{LEGACY_PROJECT_FILE_EXTENSION});;"
+            "All Files (*)"
+        )
         selected, _ = QFileDialog.getOpenFileName(
             self,
             f"Open {APP_NAME} Project",
             "",
-            f"{APP_NAME} Project (*{PROJECT_EXT});;All Files (*)",
+            filt,
         )
         if selected:
             self.load_project_file_async(Path(selected))
@@ -687,6 +698,13 @@ class MainWindow(QMainWindow):
         )
         if dlg.exec() == SettingsDialog.DialogCode.Accepted:
             new_cfg = dlg.result_config()
+            new_data_dir = dlg.result_data_dir()
+            if new_data_dir is not None:
+                write_registry_storage_prefs(
+                    data_dir=new_data_dir,
+                    models_dir=new_cfg.models_dir,
+                    default_export_dir=new_cfg.default_export_dir,
+                )
             save_config(new_cfg)
             self.config = new_cfg
             self.tools_panel.set_matting_budget_mp(self.config.matting_budget_mp)

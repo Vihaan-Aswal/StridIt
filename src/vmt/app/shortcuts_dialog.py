@@ -13,6 +13,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from vmt.core.identity import PROJECT_FILE_EXTENSION
+
 SHORTCUT_ENTRIES: tuple[tuple[str, str, str], ...] = (
     ("Playback", "Space / K", "Play / Pause"),
     ("Playback", "J / L", "Step backward / forward 1 frame"),
@@ -33,8 +35,8 @@ SHORTCUT_ENTRIES: tuple[tuple[str, str, str], ...] = (
     ("Tracking", "Esc", "Cancel active job"),
     ("Edit", "Ctrl+Z", "Undo mask or prompt edit"),
     ("Edit", "Ctrl+Y / Ctrl+Shift+Z", "Redo mask or prompt edit"),
-    ("File", "Ctrl+O", "Open video or .vmt.json project"),
-    ("File", "Ctrl+S / Ctrl+Shift+S", "Save / Save As .vmt.json project"),
+    ("File", "Ctrl+O", f"Open video or {PROJECT_FILE_EXTENSION} project"),
+    ("File", "Ctrl+S / Ctrl+Shift+S", f"Save / Save As {PROJECT_FILE_EXTENSION} project"),
     ("File", "Ctrl+E", "Export matte or video"),
     ("File", "Ctrl+W", "Close clip"),
     ("Help", "? / F1", "Open Keyboard Shortcuts cheat sheet"),
