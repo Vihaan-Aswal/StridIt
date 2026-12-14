@@ -5,6 +5,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-14
+
+### Added
+- **Official StridIt 1.0.0 Brand & Desktop Polish:** Rebranded all user-facing surfaces via `src/vmt/core/identity.py` (`StridIt`, `1.0.0`, `StridIt.exe`, `.stridit.json` with silent read compatibility for legacy `.vmt.json` projects and autosaves); added Windows taskbar `AppUserModelID` (`StridIt.Desktop.App`), CLI file-open argument support (`StridIt.exe "<path>"`), and an interactive GUI crash dialog with **Copy Diagnostics** and **Open Logs Folder**.
+- **3-Tier User-Controlled Storage & First-Run Setup:** Implemented deterministic 3-tier resolution (`STRIDIT_DATA_DIR`/`VMT_DATA_DIR` → `portable.json` → `HKCU\Software\StridIt` per-user registry with `%LOCALAPPDATA%\StridIt` fallback); upgraded `SettingsDialog` with folder pickers + live free-space labels for App Data, AI Models, and Default Export folders; added `FirstRunDialog` (strictly suppressed in headless/pytest runs).
+- **Legal, CI & Repo Hygiene:** Added root MIT `LICENSE`, verified `MatAnyone-E` (S-Lab License 1.0) and `EdgeTAM` (Apache-2.0) notices, fixed bare-runner Windows CI skips (`test_hardware.py`, `test_compositing.py`, `test_security.py`) and replaced deprecated `pynvml` with `nvidia-ml-py` in `.github/workflows/ci.yml`, reorganized all unit/integration tests into clean domain modules, decoupled local `tools/ffmpeg/` + dynamic `vmt.spec` package resolution, and added official GitHub documentation (`README.md`, `USER_GUIDE.md`, `docs/ARCHITECTURE.md`, `docs/RELEASE_NOTES_v1.0.0.md`, screenshots, and issue/PR templates).
+
 ## [0.4.0] - 2026-12-14
 
 ### Added
