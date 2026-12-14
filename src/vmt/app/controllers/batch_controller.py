@@ -240,6 +240,9 @@ class BatchController(QObject):
             matting_budget_mp=budget_mp,
             alpha_mode=job.alpha_mode,
             defringe_enabled=job.defringe_enabled,
+            layer_scope=job.layer_scope,
+            target_obj_ids=tuple(job.target_obj_ids),
+            active_obj_id=int(getattr(win, "_active_obj_id", 1) or 1),
         )
 
     # -- signal wiring -------------------------------------------------------

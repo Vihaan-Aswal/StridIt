@@ -94,7 +94,14 @@ from vmt.core.jobs import JobContext, JobManager, ThermalSlowdownMonitor
 from vmt.core.protocol import Message
 from vmt.core.supervisor import WorkerSupervisor
 from vmt.core.workspace import SessionHandle, WorkspaceManager
-from vmt.pipeline.batch_queue import BatchJob, cast_alpha_mode, cast_batch_mode, cast_mode
+from vmt.pipeline.batch_queue import (
+    BatchJob,
+    cast_alpha_mode,
+    cast_batch_mode,
+    cast_layer_scope,
+    cast_mode,
+    parse_target_obj_ids,
+)
 from vmt.pipeline.markers import (
     TimelineMarker,
     build_markers,
@@ -111,8 +118,10 @@ from vmt.pipeline.mask_store import MaskStore
 from vmt.pipeline.project import (
     PROJECT_EXT,
     ProjectMediaRef,
+    SubjectLayer,
     VmtProject,
     clear_autosave,
+    default_subject_layer,
 )
 from vmt.pipeline.proxy import compute_proxy_dimensions
 from vmt.pipeline.segments import (
@@ -301,6 +310,8 @@ class MainWindow(QMainWindow):
         self._active_job_id: str | None = None
         self.ai_disabled_reason: str | None = _compute_ai_gate_reason(self.hardware)
         self._mask_store: MaskStore | None = None
+        self._active_obj_id: int = 1
+        self._subject_layers: tuple[SubjectLayer, ...] = (default_subject_layer(1),)
         self._frame_prompts: dict[
             int, tuple[list[tuple[float, float, int]], tuple[float, float, float, float] | None]
         ] = {}
@@ -941,8 +952,12 @@ class MainWindow(QMainWindow):
         job_name: str,
         steps: list[tuple[SegmentPlan, int, tuple[int, int]]],
         total_display_frames: int,
+        *,
+        active_obj_id: int = 1,
     ) -> str:
-        return self.track_ctrl._launch_tracking_job(job_name, steps, total_display_frames)
+        return self.track_ctrl._launch_tracking_job(
+            job_name, steps, total_display_frames, active_obj_id=active_obj_id
+        )
 
     def _on_prompt_mask_ui(self, frame_idx: int, mask_obj: object) -> None:
         return self.track_ctrl._on_prompt_mask_ui(frame_idx, mask_obj)
@@ -975,6 +990,7 @@ class MainWindow(QMainWindow):
         run_id: int | None = None,
         on_finalized_frame: Callable[[int, NDArray[np.uint8]], None] | None = None,
         chunk_local_dirty: bool = False,
+        obj_id: int = 1,
     ) -> tuple[int, bool]:
         return self.matte_ctrl._run_matting_range_blocking(
             ctx,
@@ -988,10 +1004,13 @@ class MainWindow(QMainWindow):
             run_id=run_id,
             on_finalized_frame=on_finalized_frame,
             chunk_local_dirty=chunk_local_dirty,
+            obj_id=obj_id,
         )
 
-    def preview_matte_24f(self, *, count: int = 24, budget_mp: float | None = None) -> str:
-        return self.matte_ctrl.preview_matte_24f(count=count, budget_mp=budget_mp)
+    def preview_matte_24f(
+        self, *, count: int = 24, budget_mp: float | None = None, obj_id: int | None = None
+    ) -> str:
+        return self.matte_ctrl.preview_matte_24f(count=count, budget_mp=budget_mp, obj_id=obj_id)
 
     def start_matting(
         self,
@@ -999,8 +1018,16 @@ class MainWindow(QMainWindow):
         end_frame: int | None = None,
         *,
         budget_mp: float | None = None,
+        obj_id: int | None = None,
+        refine_all_layers: bool = False,
     ) -> str:
-        return self.matte_ctrl.start_matting(start_frame, end_frame, budget_mp=budget_mp)
+        return self.matte_ctrl.start_matting(
+            start_frame,
+            end_frame,
+            budget_mp=budget_mp,
+            obj_id=obj_id,
+            refine_all_layers=refine_all_layers,
+        )
 
     def _on_matte_frame_ui(self, run_id: int, frame_idx: int, alpha_obj: object) -> None:
         return self.matte_ctrl._on_matte_frame_ui(run_id, frame_idx, alpha_obj)
@@ -1092,6 +1119,8 @@ class MainWindow(QMainWindow):
             defringe_enabled=bool(params.get("defringe_enabled", False)),
             mode=cast_mode(params.get("export_mode")),
             batch_mode=cast_batch_mode(params.get("mode")),
+            layer_scope=cast_layer_scope(params.get("layer_scope")),
+            target_obj_ids=parse_target_obj_ids(params.get("target_obj_ids")),
         )
         try:
             self.batch_ctrl.add_job(job)

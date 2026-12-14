@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from vmt.app.viewer import ToolMode
+from vmt.core.ipc_schemas import parse_obj_id
 from vmt.pipeline.mask_edit import (
     BatchMaskEdit,
     DirtyRoi,
@@ -537,10 +538,13 @@ class EditController:
         lo, hi = self._win._active_range_bounds()
         if hi < lo:
             return 0
+        active_obj_id = parse_obj_id(getattr(self._win, "_active_obj_id", 1))
         total_frames = int(self._win.current_source_info["frame_count"])
         scan_lo = max(0, lo - 1)
         scan_hi = min(total_frames - 1, hi + 1)
-        existing_map = self._win._mask_store.get_masks_in_range(scan_lo, scan_hi)
+        existing_map = self._win._mask_store.get_masks_in_range(
+            scan_lo, scan_hi, obj_id=active_obj_id
+        )
         non_empty = [f for f, m in existing_map.items() if int(np.count_nonzero(m)) > 0]
         gaps = find_mask_gaps(lo, hi, non_empty, total_frames=total_frames)
         if not gaps:
@@ -557,7 +561,9 @@ class EditController:
             for seg in segs:
                 steps.append((seg, gap.seed_frame, (gap.gap_start, gap.gap_end)))
 
-        self._win._launch_tracking_job("Fill Mask Gaps", steps, total_gap_frames)
+        self._win._launch_tracking_job(
+            "Fill Mask Gaps", steps, total_gap_frames, active_obj_id=active_obj_id
+        )
         return total_gap_frames
 
     def undo_prompt(self) -> None:

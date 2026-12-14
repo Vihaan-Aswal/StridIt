@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from vmt.core.identity import APP_NAME
+from vmt.core.ipc_schemas import parse_obj_id
 from vmt.core.protocol import Message
 from vmt.core.shm import FrameDescriptor, read_shm_frame
 
@@ -356,9 +357,15 @@ def handle_supervisor_event(win: MainWindow, role: str, msg: Message) -> None:
             return
         mask_u8 = np.frombuffer(raw, dtype=np.uint8).reshape((desc.h, desc.w)).copy()
         area_px = int(msg.payload.get("area_px", 0))
-        if win._mask_store is not None and win._mask_store.put_mask(fidx, mask_u8, key_flag="ai"):
-            win._mask_store.delete_alpha(fidx)
-        win._track_mask_sig.emit(run_id, fidx, mask_u8, area_px)
+        ev_obj_id = parse_obj_id(msg.payload.get("obj_id", 1))
+        if win._mask_store is not None and win._mask_store.put_mask(
+            fidx, mask_u8, key_flag="ai", obj_id=ev_obj_id
+        ):
+            win._mask_store.delete_alpha(fidx, obj_id=ev_obj_id)
+        # Strip/preview track the active layer only (Stage 3B); other subjects
+        # are stored silently under their own obj_id.
+        if ev_obj_id == parse_obj_id(getattr(win, "_active_obj_id", 1)):
+            win._track_mask_sig.emit(run_id, fidx, mask_u8, area_px)
     elif msg.name == "progress":
         run_id = win._active_track_run_id
         if run_id is None or win._cancelling_track:

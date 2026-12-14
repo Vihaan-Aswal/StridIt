@@ -22,7 +22,7 @@ from vmt.core.errors import (
     exception_to_vmt_error,
     format_error_for_user,
 )
-from vmt.core.ipc_schemas import ExportStartCmd
+from vmt.core.ipc_schemas import ExportStartCmd, parse_obj_id
 from vmt.core.jobs import JobContext
 from vmt.core.shm import PixelFormat, ShmSenderChannel
 from vmt.pipeline.compositing import (
@@ -30,13 +30,22 @@ from vmt.pipeline.compositing import (
     apply_edge_finishing_f32,
     apply_edge_finishing_u8,
     apply_edge_finishing_u16,
+    combine_alphas,
     estimate_foreground_rgb,
     estimate_foreground_rgb_f32,
     pack_gbrapf32le,
+    separate_output_paths,
     srgb_to_linear_f32,
+    validate_layer_scope,
 )
 from vmt.pipeline.matting import CropBox, paste_alpha_to_full_frame
-from vmt.pipeline.presets import select_export_frame_rate
+from vmt.pipeline.presets import (
+    check_free_space,
+    estimate_export,
+    get_preset_spec,
+    select_export_frame_rate,
+)
+from vmt.pipeline.project import SubjectLayer, default_subject_layer, visible_layer_obj_ids
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +59,34 @@ class ExportController:
 
     def __init__(self, win: MainWindow) -> None:
         self._win = win
+
+    def _active_obj_id(self) -> int:
+        return parse_obj_id(getattr(self._win, "_active_obj_id", 1))
+
+    def _win_layers(self) -> tuple[SubjectLayer, ...]:
+        layers = getattr(self._win, "_subject_layers", None)
+        if isinstance(layers, (list, tuple)) and layers:
+            return tuple(layers)
+        return (default_subject_layer(1),)
+
+    def _resolve_export_obj_ids(
+        self, scope: str, active_obj_id: int, target_obj_ids: tuple[int, ...]
+    ) -> tuple[int, ...]:
+        """Obj_ids for a scope: active=[active]; combined/separate=visible layers."""
+        if scope == "active":
+            return (active_obj_id,)
+        layers = self._win_layers()
+        visible = visible_layer_obj_ids(layers, target_obj_ids)
+        if visible:
+            return visible
+        store = self._win._mask_store
+        if store is not None:
+            stored = tuple(
+                oid for oid in store.list_obj_ids() if not target_obj_ids or oid in target_obj_ids
+            )
+            if stored:
+                return stored
+        return (active_obj_id,)
 
     def _on_export_dialog(self) -> None:
         if self._win.current_source_info is None:
@@ -112,37 +149,74 @@ class ExportController:
         proxy_h = self._win._mask_store.height if self._win._mask_store is not None else h
         edge_full = edge_proxy.scaled(h / max(1, proxy_h))
         do_defringe = bool(request.defringe_enabled)
+        layer_scope = validate_layer_scope(request.layer_scope)
+        if isinstance(request.active_obj_id, int) and request.active_obj_id >= 1:
+            active_obj_id = request.active_obj_id
+        else:
+            active_obj_id = self._active_obj_id()
+        export_obj_ids = self._resolve_export_obj_ids(
+            layer_scope, active_obj_id, tuple(request.target_obj_ids)
+        )
+        layer_names = {layer.obj_id: layer.name for layer in self._win_layers()}
 
-        def _load_full_alpha_u8(idx: int, fw: int, fh: int) -> NDArray[np.uint8]:
-            if self._win._mask_store is not None:
-                if request.quality == "final":
-                    crop_entry = self._win._mask_store.get_crop_alpha(idx)
-                    if crop_entry is not None and (crop_entry.full_w, crop_entry.full_h) == (
+        def _try_load_full_alpha_u8(
+            idx: int, fw: int, fh: int, obj_id: int
+        ) -> NDArray[np.uint8] | None:
+            if self._win._mask_store is None:
+                return None
+            if request.quality == "final":
+                crop_entry = self._win._mask_store.get_crop_alpha(idx, obj_id=obj_id)
+                if crop_entry is not None and (crop_entry.full_w, crop_entry.full_h) == (
+                    fw,
+                    fh,
+                ):
+                    return paste_alpha_to_full_frame(
+                        crop_entry.alpha_u8,
+                        CropBox(*crop_entry.crop_box),
                         fw,
                         fh,
-                    ):
-                        return paste_alpha_to_full_frame(
-                            crop_entry.alpha_u8,
-                            CropBox(*crop_entry.crop_box),
-                            fw,
-                            fh,
-                        )
-                    alpha = self._win._mask_store.get_alpha(idx)
-                    if alpha is not None:
-                        if alpha.shape != (fh, fw):
-                            up = cv2.resize(alpha, (fw, fh), interpolation=cv2.INTER_CUBIC)
-                            return np.ascontiguousarray(up, dtype=np.uint8)
-                        return alpha
-                stored = self._win._mask_store.get_mask(idx)
-                if stored is not None:
-                    if stored.shape != (fh, fw):
-                        up = cv2.resize(stored, (fw, fh), interpolation=cv2.INTER_LINEAR)
+                    )
+                alpha = self._win._mask_store.get_alpha(idx, obj_id=obj_id)
+                if alpha is not None:
+                    if alpha.shape != (fh, fw):
+                        up = cv2.resize(alpha, (fw, fh), interpolation=cv2.INTER_CUBIC)
                         return np.ascontiguousarray(up, dtype=np.uint8)
-                    return stored
-            return np.full((fh, fw), 255, dtype=np.uint8)
+                    return alpha
+            stored = self._win._mask_store.get_mask(idx, obj_id=obj_id)
+            if stored is not None:
+                if stored.shape != (fh, fw):
+                    up = cv2.resize(stored, (fw, fh), interpolation=cv2.INTER_LINEAR)
+                    return np.ascontiguousarray(up, dtype=np.uint8)
+                return stored
+            return None
 
-        def _default_provider(idx: int, fw: int, fh: int, pfmt: str) -> bytes:
-            alpha_u8 = _load_full_alpha_u8(idx, fw, fh)
+        def _load_full_alpha_u8(
+            idx: int, fw: int, fh: int, obj_id: int = 1, combined_ids: tuple[int, ...] = ()
+        ) -> NDArray[np.uint8]:
+            if combined_ids:
+                # Combined scope: np.maximum union BEFORE edge finishing /
+                # de-fringe (applied downstream on the combined alpha).
+                combined = combine_alphas(
+                    _try_load_full_alpha_u8(idx, fw, fh, oid) for oid in combined_ids
+                )
+                if combined is not None:
+                    return combined
+                return np.full((fh, fw), 255, dtype=np.uint8)
+            loaded = _try_load_full_alpha_u8(idx, fw, fh, obj_id)
+            return loaded if loaded is not None else np.full((fh, fw), 255, dtype=np.uint8)
+
+        def _make_default_provider(
+            obj_id: int, combined_ids: tuple[int, ...] = ()
+        ) -> Callable[[int, int, int, str], bytes]:
+            def _default_provider(idx: int, fw: int, fh: int, pfmt: str) -> bytes:
+                alpha_u8 = _load_full_alpha_u8(idx, fw, fh, obj_id, combined_ids)
+                return _finish_frame(idx, fw, fh, pfmt, alpha_u8)
+
+            return _default_provider
+
+        def _finish_frame(
+            idx: int, fw: int, fh: int, pfmt: str, alpha_u8: NDArray[np.uint8]
+        ) -> bytes:
             if pfmt == "grayf32":
                 return (
                     apply_edge_finishing_f32(
@@ -228,7 +302,56 @@ class ExportController:
             ).astype(np.uint8)
             return comp.tobytes()
 
-        provider = frame_provider if frame_provider is not None else _default_provider
+        try:
+            is_sequence_preset = (
+                request.mode == "matte" and get_preset_spec(request.preset).is_sequence
+            )
+        except Exception:
+            is_sequence_preset = False
+        if layer_scope == "separate":
+            existing: list[Path] = []
+            parent_dir = request.dest.parent
+            if parent_dir.is_dir():
+                existing = [p for p in parent_dir.iterdir() if p.name.startswith(request.dest.stem)]
+            separate_dests = separate_output_paths(
+                request.dest,
+                [(oid, layer_names.get(oid, f"Subject {oid}")) for oid in export_obj_ids],
+                is_sequence=is_sequence_preset,
+                existing=existing,
+            )
+            export_plan: list[
+                tuple[Path, Callable[[int, int, int, str], bytes], tuple[int, ...], bool]
+            ] = [
+                (
+                    dest,
+                    frame_provider if frame_provider is not None else _make_default_provider(oid),
+                    (oid,),
+                    False,
+                )
+                for oid, dest in zip(export_obj_ids, separate_dests, strict=True)
+            ]
+        elif layer_scope == "combined":
+            export_plan = [
+                (
+                    request.dest,
+                    frame_provider
+                    if frame_provider is not None
+                    else _make_default_provider(active_obj_id, export_obj_ids),
+                    export_obj_ids,
+                    False,
+                )
+            ]
+        else:
+            export_plan = [
+                (
+                    request.dest,
+                    frame_provider
+                    if frame_provider is not None
+                    else _make_default_provider(active_obj_id),
+                    (active_obj_id,),
+                    frame_provider is None,
+                )
+            ]
 
         self._win.last_error_message = None
         self._win.last_export_path = None
@@ -250,9 +373,54 @@ class ExportController:
                         self._win.supervisor.stop_worker("export", timeout=0.4)
 
         def _run_export(ctx: JobContext) -> None:
+            emitted = False
+            try:
+                # FR-E04 cumulative disk preflight (separate = N outputs).
+                est = estimate_export(
+                    request.preset,
+                    w,
+                    h,
+                    request.frame_count,
+                    fps=fps_num / float(fps_den) if fps_den > 0 else 24.0,
+                    mode=request.mode,
+                )
+                check_free_space(
+                    request.dest.parent,
+                    est.bytes_est * len(export_plan),
+                    reserve_bytes=request.reserve_bytes,
+                )
+                final_path_str = ""
+                for dest, provider, matte_ids, overlapped_ok in export_plan:
+                    ctx.check_cancelled()
+                    final_path_str = _run_export_one(ctx, dest, provider, matte_ids, overlapped_ok)
+                emitted = True
+                self._win._export_done_sig.emit(final_path_str)
+            except CancelledError:
+                emitted = True
+                self._win._export_cancelled_sig.emit()
+                raise
+            except VmtError as exc:
+                emitted = True
+                self._win._export_failed_sig.emit("Export Failed", format_error_for_user(exc))
+                raise
+            except Exception as exc:
+                emitted = True
+                err = exception_to_vmt_error(exc)
+                self._win._export_failed_sig.emit("Export Failed", format_error_for_user(err))
+                raise
+            finally:
+                if not emitted:
+                    self._win._export_cancelled_sig.emit()
+
+        def _run_export_one(
+            ctx: JobContext,
+            dest: Path,
+            provider: Callable[[int, int, int, str], bytes],
+            matte_obj_ids: tuple[int, ...],
+            overlapped_ok: bool,
+        ) -> str:
             partial_path: Path | None = None
             t0 = time.perf_counter()
-            emitted = False
             try:
                 needs_matte = False
                 end_f = request.start_frame + request.frame_count - 1
@@ -263,9 +431,10 @@ class ExportController:
                     and self._win.hardware.ai_ready
                 ):
                     needs_matte = any(
-                        not self._win._mask_store.has_alpha(f)
-                        and (m := self._win._mask_store.get_mask(f)) is not None
+                        not self._win._mask_store.has_alpha(f, obj_id=oid)
+                        and (m := self._win._mask_store.get_mask(f, obj_id=oid)) is not None
                         and int(np.count_nonzero(m)) > 0
+                        for oid in matte_obj_ids
                         for f in range(request.start_frame, end_f + 1)
                     )
 
@@ -277,7 +446,7 @@ class ExportController:
                     ExportStartCmd(
                         mode=request.mode,
                         preset=request.preset,
-                        dest=str(request.dest),
+                        dest=str(dest),
                         w=w,
                         h=h,
                         fps_num=fps_num,
@@ -295,12 +464,19 @@ class ExportController:
                         else None,
                         overwrite=request.overwrite,
                         reserve_bytes=request.reserve_bytes,
+                        layer_scope=layer_scope,
+                        target_obj_ids=tuple(export_obj_ids),
                     ).to_dict(),
                 ).result(timeout=15.0)
                 partial_path = Path(str(start_res.payload["partial_path"]))
                 session.register_partial(partial_path)
 
-                if needs_matte and request.mode == "matte" and self._win._mask_store is not None:
+                if (
+                    overlapped_ok
+                    and needs_matte
+                    and request.mode == "matte"
+                    and self._win._mask_store is not None
+                ):
                     # Overlapped GPU matting + CPU FFmpeg export (v0.2-B, D-07 single GPU worker)
                     self._win._status_msg_sig.emit("JOBS: Matting & exporting (Final Quality)...")
                     frame_q: queue.Queue[tuple[int, NDArray[np.uint8]] | None] = queue.Queue(
@@ -384,6 +560,7 @@ class ExportController:
                             h,
                             request.matting_budget_mp,
                             on_finalized_frame=_on_finalized,
+                            obj_id=matte_obj_ids[0] if matte_obj_ids else active_obj_id,
                         )
                         if cancelled_matte or ctx.cancelled:
                             raise CancelledError("Export cancelled during matting")
@@ -406,18 +583,20 @@ class ExportController:
                 else:
                     if needs_matte and self._win._mask_store is not None:
                         self._win._status_msg_sig.emit("JOBS: Refining matte (Final Quality)...")
-                        _cnt, cancelled_matte = self._win._run_matting_range_blocking(
-                            ctx,
-                            session,
-                            self._win._mask_store,
-                            request.start_frame,
-                            end_f,
-                            w,
-                            h,
-                            request.matting_budget_mp,
-                        )
-                        if cancelled_matte or ctx.cancelled:
-                            raise CancelledError("Export cancelled during matting")
+                        for oid in matte_obj_ids:
+                            _cnt, cancelled_matte = self._win._run_matting_range_blocking(
+                                ctx,
+                                session,
+                                self._win._mask_store,
+                                request.start_frame,
+                                end_f,
+                                w,
+                                h,
+                                request.matting_budget_mp,
+                                obj_id=oid,
+                            )
+                            if cancelled_matte or ctx.cancelled:
+                                raise CancelledError("Export cancelled during matting")
 
                     with ShmSenderChannel(session.session_id, "export") as chan:
                         for offset in range(request.frame_count):
@@ -445,9 +624,8 @@ class ExportController:
                 )
                 if partial_path is not None:
                     session.clear_partial(partial_path)
-                emitted = True
-                self._win._export_done_sig.emit(str(fin.payload["path"]))
-            except CancelledError:
+                return str(fin.payload["path"])
+            except BaseException:
                 with contextlib.suppress(Exception):
                     if self._win.supervisor.is_running("export"):
                         self._win.supervisor.send_command("export", "export.abort", {}).result(
@@ -455,35 +633,7 @@ class ExportController:
                         )
                 if partial_path is not None:
                     session.clear_partial(partial_path)
-                emitted = True
-                self._win._export_cancelled_sig.emit()
                 raise
-            except VmtError as exc:
-                with contextlib.suppress(Exception):
-                    if self._win.supervisor.is_running("export"):
-                        self._win.supervisor.send_command("export", "export.abort", {}).result(
-                            timeout=2.0
-                        )
-                if partial_path is not None:
-                    session.clear_partial(partial_path)
-                emitted = True
-                self._win._export_failed_sig.emit("Export Failed", format_error_for_user(exc))
-                raise
-            except Exception as exc:
-                with contextlib.suppress(Exception):
-                    if self._win.supervisor.is_running("export"):
-                        self._win.supervisor.send_command("export", "export.abort", {}).result(
-                            timeout=2.0
-                        )
-                if partial_path is not None:
-                    session.clear_partial(partial_path)
-                err = exception_to_vmt_error(exc)
-                emitted = True
-                self._win._export_failed_sig.emit("Export Failed", format_error_for_user(err))
-                raise
-            finally:
-                if not emitted:
-                    self._win._export_cancelled_sig.emit()
 
         job_id = self._win.jobs.submit(
             f"Export {request.dest.name}",

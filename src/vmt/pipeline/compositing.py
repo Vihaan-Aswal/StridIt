@@ -12,7 +12,10 @@ Clean-room NumPy/OpenCV implementation:
 from __future__ import annotations
 
 import functools
+import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 import cv2
@@ -22,6 +25,87 @@ from numpy.typing import NDArray
 from vmt.core.errors import BadInputError
 
 AlphaMode = Literal["straight", "premultiplied"]
+LayerScope = Literal["active", "combined", "separate"]
+LAYER_SCOPES: tuple[LayerScope, ...] = ("active", "combined", "separate")
+
+
+def validate_layer_scope(scope: str) -> LayerScope:
+    """Return ``scope`` when valid, else raise ``BadInputError`` (Stage 3B)."""
+    if scope not in LAYER_SCOPES:
+        raise BadInputError(f"layer_scope must be one of {LAYER_SCOPES}, got {scope!r}")
+    return scope
+
+
+def combine_alphas(
+    alphas: Iterable[NDArray[np.uint8] | None],
+) -> NDArray[np.uint8] | None:
+    """Per-pixel ``np.maximum`` (screen-union) of per-layer alphas; ``None`` if all empty."""
+    combined: NDArray[np.uint8] | None = None
+    for alpha in alphas:
+        if alpha is None:
+            continue
+        combined = alpha if combined is None else np.maximum(combined, alpha)
+    return None if combined is None else np.ascontiguousarray(combined, dtype=np.uint8)
+
+
+_SLUG_RE = re.compile(r"[^a-z0-9]+")
+_SLUG_MAX = 40
+
+
+def sanitize_layer_slug(name: str, obj_id: int) -> str:
+    """Filesystem-safe layer slug for separate exports: ``<stem>_<slug>.<ext>``."""
+    slug = _SLUG_RE.sub("_", str(name).strip().lower()).strip("_")
+    slug = re.sub(r"_+", "_", slug)[:_SLUG_MAX].strip("_")
+    return slug if slug else f"subject{obj_id}"
+
+
+def separate_output_paths(
+    dest: Path,
+    layers: Iterable[tuple[int, str]] | Mapping[int, str],
+    *,
+    is_sequence: bool = False,
+    existing: Iterable[Path] = (),
+) -> list[Path]:
+    """Per-visible-layer destinations with slug sanitization + collision dedup.
+
+    File dest ``clip.mov`` -> ``clip_<slug>.mov``; sequence dest folder
+    ``clip_matte`` -> sibling folder ``clip_matte_<slug>``. Duplicate slugs
+    (or names already in ``existing``) gain ``_obj<id>`` then ``_2``/``_3``…
+    suffixes. Paths only — atomic ``.partial`` writes happen in ExportSession.
+    """
+    items = list(layers.items()) if isinstance(layers, Mapping) else list(layers)
+    taken: set[str] = {str(p).lower() for p in existing}
+    out: list[Path] = []
+    for obj_id, name in items:
+        slug = sanitize_layer_slug(name, obj_id)
+        if is_sequence:
+            candidate = dest.with_name(f"{dest.name}_{slug}")
+        elif dest.suffix:
+            candidate = dest.with_name(f"{dest.stem}_{slug}{dest.suffix}")
+        else:
+            candidate = dest.with_name(f"{dest.name}_{slug}")
+        if str(candidate).lower() in taken:
+            with_obj = (
+                dest.with_name(f"{dest.name}_{slug}_obj{obj_id}")
+                if is_sequence or not dest.suffix
+                else dest.with_name(f"{dest.stem}_{slug}_obj{obj_id}{dest.suffix}")
+            )
+            candidate = with_obj
+        counter = 2
+        while str(candidate).lower() in taken:
+            if counter == 2:
+                base = candidate
+            else:
+                base = candidate.with_name(f"{candidate.stem}_{counter - 1}")
+            if is_sequence:
+                candidate = base.with_name(f"{base.name}_{counter}")
+            else:
+                candidate = base.with_name(f"{base.stem}_{counter}{base.suffix}")
+            counter += 1
+        taken.add(str(candidate).lower())
+        out.append(candidate)
+    return out
+
 
 EDGE_FEATHER_MIN = 0.0
 EDGE_FEATHER_MAX = 20.0

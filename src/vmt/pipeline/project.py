@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import zlib
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -159,6 +160,31 @@ def default_subject_layer(obj_id: int) -> SubjectLayer:
     return SubjectLayer(
         obj_id=obj_id, name=f"Subject {obj_id}", color_rgb=default_layer_color(obj_id)
     )
+
+
+def resolve_active_obj_id(layers: Iterable[SubjectLayer], requested: int | None) -> int:
+    """Active obj_id: ``requested`` when it names a layer, else first layer (else 1)."""
+    layer_ids = [layer.obj_id for layer in layers]
+    if isinstance(requested, int) and not isinstance(requested, bool) and requested in layer_ids:
+        return requested
+    return layer_ids[0] if layer_ids else 1
+
+
+def visible_layer_obj_ids(
+    layers: Iterable[SubjectLayer], target_obj_ids: Iterable[int] = ()
+) -> tuple[int, ...]:
+    """Visible layer obj_ids in layer order, optionally restricted to ``target_obj_ids``."""
+    targets = {oid for oid in target_obj_ids if isinstance(oid, int) and oid >= 1}
+    return tuple(
+        layer.obj_id
+        for layer in layers
+        if layer.visible and (not targets or layer.obj_id in targets)
+    )
+
+
+def locked_layer_obj_ids(layers: Iterable[SubjectLayer]) -> frozenset[int]:
+    """Obj_ids whose layer is locked (never overwritten by tracking/matting)."""
+    return frozenset(layer.obj_id for layer in layers if layer.locked)
 
 
 @dataclass(frozen=True)

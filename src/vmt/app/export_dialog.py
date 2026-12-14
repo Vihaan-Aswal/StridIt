@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from vmt.core.errors import DiskFullError
-from vmt.pipeline.compositing import AlphaMode
+from vmt.pipeline.compositing import AlphaMode, LayerScope
 from vmt.pipeline.presets import (
     DEFAULT_RESERVE_BYTES,
     MATTE_PRESETS,
@@ -52,6 +52,9 @@ class ExportRequest:
     matting_budget_mp: float = 0.42
     alpha_mode: AlphaMode = "premultiplied"
     defringe_enabled: bool = False
+    layer_scope: LayerScope = "active"
+    target_obj_ids: tuple[int, ...] = ()
+    active_obj_id: int = 0  # 0 = resolve from MainWindow._active_obj_id at export
 
 
 def _parse_fps(info: dict[str, Any]) -> float:
