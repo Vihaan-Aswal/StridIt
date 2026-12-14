@@ -209,6 +209,8 @@ class TimelineWidget(QFrame):
         self.strip.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.strip.customContextMenuRequested.connect(self._on_strip_context_menu)
         self.slider = QSlider(Qt.Orientation.Horizontal, center_col)
+        # Keep the scrub slider usable when transport controls widen the bar (T-U07).
+        self.slider.setMinimumWidth(100)
         self.slider.setMinimum(0)
         self.slider.setMaximum(0)
         self.slider.valueChanged.connect(self._on_slider_changed)

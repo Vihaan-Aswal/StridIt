@@ -229,7 +229,10 @@ def test_clear_frame_clear_range_fill_adjacent_and_ui_layout(
         name: str,
         steps: list[object],
         total_display: int,
+        *,
+        active_obj_id: int = 1,
     ) -> str:
+        assert active_obj_id == 1
         launched_gaps.append((name, steps, total_display))
         return "fake-job"
 
@@ -276,7 +279,10 @@ def test_range_aware_tracking_seeds_write_bounds_and_ai_gap_fill(
         name: str,
         steps: list[tuple[object, int, tuple[int, int]]],
         total_display: int,
+        *,
+        active_obj_id: int = 1,
     ) -> str:
+        assert active_obj_id == 1
         recorded.append((name, steps, total_display))
         return "job-1"
 

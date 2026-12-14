@@ -95,10 +95,31 @@ def _compose_overlay_region(
         full_fg = sub_mask == 255
         if np.any(full_fg):
             tint_u16 = np.array(tint_rgb, dtype=np.uint16)
-            sub_out[full_fg] = (
-                (sub_out[full_fg].astype(np.uint16) * np.uint16(141) + tint_u16 * np.uint16(115))
-                >> 8
-            ).astype(np.uint8)
+            if sub_out.flags.c_contiguous:
+                # LUT form of the per-element blend below (identical integer
+                # math per pixel); explicit indices avoid boolean-index
+                # gather/scatter over the full frame on the GUI thread.
+                lut = (
+                    (
+                        np.arange(256, dtype=np.uint16)[:, None] * np.uint16(141)
+                        + tint_u16[None, :] * np.uint16(115)
+                    )
+                    >> 8
+                ).astype(np.uint8)
+                flat = sub_out.reshape(-1, 3)
+                idx = np.flatnonzero(full_fg.ravel())
+                vals = flat[idx]
+                flat[idx] = np.stack(
+                    [lut[vals[:, 0], 0], lut[vals[:, 1], 1], lut[vals[:, 2], 2]], axis=1
+                )
+            else:
+                sub_out[full_fg] = (
+                    (
+                        sub_out[full_fg].astype(np.uint16) * np.uint16(141)
+                        + tint_u16 * np.uint16(115)
+                    )
+                    >> 8
+                ).astype(np.uint8)
         semi = (sub_mask > 0) & (sub_mask < 255)
         if np.any(semi):
             tint_u16 = np.array(tint_rgb, dtype=np.uint16)
@@ -464,8 +485,13 @@ class ViewerWidget(QWidget):
         image: QImage,
         *,
         mask_u8: NDArray[np.uint8] | None = None,
+        inactive_masks: Mapping[int, NDArray[np.uint8] | None] | None = None,
     ) -> None:
-        """Display ``image`` (and optional ``mask_u8``) for frame ``index``."""
+        """Display ``image`` (and optional ``mask_u8``) for frame ``index``.
+
+        ``inactive_masks`` (when given) replaces the inactive-layer masks
+        before the single composite rebuild, so callers never rebuild twice.
+        """
         if self._prompt_frame_index != index:
             self._points = []
             self._box = None
@@ -476,6 +502,10 @@ class ViewerWidget(QWidget):
         self._comp_buf = None
         self._comp_mode = ""
         self._invalidate_inactive_overlay()
+        if inactive_masks is not None:
+            self._inactive_masks = {
+                int(oid): mask for oid, mask in inactive_masks.items() if mask is not None
+            }
         self._mask_u8 = mask_u8
         self._rebuild_composite()
         self.update()

@@ -890,8 +890,7 @@ class MainWindow(QMainWindow):
                 if layer_mask is not None:
                     inactive_masks[layer.obj_id] = layer_mask
         pts, box = self._frame_prompts.get(index, ([], None))
-        self.viewer_panel.set_frame(index, image, mask_u8=mask_u8)
-        self.viewer_panel.set_inactive_layer_masks(inactive_masks)
+        self.viewer_panel.set_frame(index, image, mask_u8=mask_u8, inactive_masks=inactive_masks)
         self.viewer_panel.set_prompts(pts, box, frame_index=index)
 
     def _on_reveal_export(self) -> None:
