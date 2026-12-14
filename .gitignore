@@ -45,3 +45,6 @@ footage/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local dev tools (portable ffmpeg/ffprobe)
+tools/

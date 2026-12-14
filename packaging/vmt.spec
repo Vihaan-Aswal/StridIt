@@ -7,6 +7,7 @@ Executable name and bundle folder are sourced exclusively from src/vmt/core/iden
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import sys
 from pathlib import Path
@@ -26,12 +27,14 @@ from vmt.core.identity import THIRD_PARTY_LICENSES_FILENAME, UI_EXECUTABLE_NAME
 
 EXE_STEM = Path(UI_EXECUTABLE_NAME).stem
 DOWNLOADS_ROOT = Path(r"D:\Video Masking Project Downloads")
+_REPO_FFMPEG_BIN = REPO_ROOT / "tools" / "ffmpeg"
 _FFMPEG_ESSENTIALS_BIN = DOWNLOADS_ROOT / "tools" / "ffmpeg_essentials" / "bin"
-FFMPEG_BIN = (
-    _FFMPEG_ESSENTIALS_BIN
-    if (_FFMPEG_ESSENTIALS_BIN / "ffmpeg.exe").is_file()
-    else (DOWNLOADS_ROOT / "tools" / "ffmpeg" / "bin")
-)
+if (_REPO_FFMPEG_BIN / "ffmpeg.exe").is_file():
+    FFMPEG_BIN = _REPO_FFMPEG_BIN
+elif (_FFMPEG_ESSENTIALS_BIN / "ffmpeg.exe").is_file():
+    FFMPEG_BIN = _FFMPEG_ESSENTIALS_BIN
+else:
+    FFMPEG_BIN = DOWNLOADS_ROOT / "tools" / "ffmpeg" / "bin"
 LICENSES_FILE = Path(
     os.environ.get(
         "VMT_LICENSES_FILE",
@@ -74,12 +77,19 @@ hiddenimports += collect_submodules("torchvision")
 hiddenimports += collect_submodules("sam2")
 hiddenimports += collect_submodules("matanyone_e")
 
+def _pkg_parent(pkg_name: str, fallback: Path) -> str:
+    spec = importlib.util.find_spec(pkg_name)
+    if spec is not None and spec.submodule_search_locations:
+        return str(Path(list(spec.submodule_search_locations)[0]).resolve().parent)
+    return str(fallback)
+
+
 a = Analysis(
     [str(REPO_ROOT / "packaging" / "vmt_launcher.py")],
     pathex=[
         str(SRC_DIR),
-        str(DOWNLOADS_ROOT / "src" / "EdgeTAM"),
-        str(DOWNLOADS_ROOT / "src" / "MatAnyone-E"),
+        _pkg_parent("sam2", DOWNLOADS_ROOT / "src" / "EdgeTAM"),
+        _pkg_parent("matanyone_e", DOWNLOADS_ROOT / "src" / "MatAnyone-E"),
     ],
     binaries=binaries,
     datas=datas,
