@@ -203,6 +203,7 @@ class MaskPatchEdit:
     prev_strip_state: str | None
     new_strip_state: str | None
     had_alpha_before: bool = False
+    obj_id: int = 1
 
     @property
     def byte_size(self) -> int:
@@ -218,6 +219,7 @@ class PromptEdit:
     before_box: tuple[float, float, float, float] | None
     after_points: tuple[tuple[float, float, int], ...]
     after_box: tuple[float, float, float, float] | None
+    obj_id: int = 1
 
     @property
     def byte_size(self) -> int:
@@ -231,11 +233,21 @@ class BatchMaskEdit:
     edits: tuple[MaskPatchEdit, ...]
 
     @property
+    def obj_id(self) -> int:
+        """Owning ``obj_id`` (first edit's; batches are single-object by construction)."""
+        return self.edits[0].obj_id if self.edits else 1
+
+    @property
     def byte_size(self) -> int:
         return sum(e.byte_size for e in self.edits) + 64
 
 
 EditRecord = MaskPatchEdit | PromptEdit | BatchMaskEdit
+
+
+def record_obj_id(record: EditRecord) -> int:
+    """Return the ``obj_id`` that owns ``record`` (default 1 for legacy entries)."""
+    return record.obj_id
 
 
 def make_mask_patch_edit(
@@ -250,6 +262,7 @@ def make_mask_patch_edit(
     new_key_flag: str | None = "locked",
     new_strip_state: str | None = "locked",
     had_alpha_before: bool = False,
+    obj_id: int = 1,
 ) -> MaskPatchEdit:
     """Create a compressed ROI patch record from ``before_u8`` and ``after_u8``."""
     x0, y0, x1, y1 = roi
@@ -266,6 +279,7 @@ def make_mask_patch_edit(
         prev_strip_state=prev_strip_state,
         new_strip_state=new_strip_state,
         had_alpha_before=had_alpha_before,
+        obj_id=obj_id,
     )
 
 
@@ -322,17 +336,40 @@ class MaskUndoStack:
         self._redo.clear()
         self._enforce_limits()
 
-    def undo(self) -> EditRecord | None:
-        if not self._undo:
+    @staticmethod
+    def _validate_obj_id(obj_id: int | None) -> None:
+        if obj_id is not None and obj_id < 1:
+            raise BadInputError(f"obj_id must be >= 1, got {obj_id}")
+
+    @staticmethod
+    def _pop_matching(stack: list[EditRecord], obj_id: int | None) -> EditRecord | None:
+        """Pop the newest record; when ``obj_id`` is given, only a record for that layer.
+
+        Layer-scoped pop leaves other layers' entries (and their relative order)
+        untouched, so undo after a layer switch can only target the edited layer.
+        """
+        if obj_id is None:
+            return stack.pop() if stack else None
+        for idx in range(len(stack) - 1, -1, -1):
+            if record_obj_id(stack[idx]) == obj_id:
+                return stack.pop(idx)
+        return None
+
+    def undo(self, obj_id: int | None = None) -> EditRecord | None:
+        """Pop the newest undo record (newest for ``obj_id`` when given)."""
+        self._validate_obj_id(obj_id)
+        rec = self._pop_matching(self._undo, obj_id)
+        if rec is None:
             return None
-        rec = self._undo.pop()
         self._redo.append(rec)
         return rec
 
-    def redo(self) -> EditRecord | None:
-        if not self._redo:
+    def redo(self, obj_id: int | None = None) -> EditRecord | None:
+        """Pop the newest redo record (newest for ``obj_id`` when given)."""
+        self._validate_obj_id(obj_id)
+        rec = self._pop_matching(self._redo, obj_id)
+        if rec is None:
             return None
-        rec = self._redo.pop()
         self._undo.append(rec)
         self._enforce_limits()
         return rec
