@@ -530,3 +530,101 @@ def test_mask_store_concurrent_rlock_safety(tmp_path: Path) -> None:
     assert errors == []
     store.clear_alpha()
     assert store.has_alpha(0) is False
+
+
+def test_true_luma_mean_zero_alloc_exactness() -> None:
+    """Run in subprocess so the main unit-test process never imports torch."""
+    code = (
+        "import torch\n"
+        "from vmt.workers.tracker import _SAM2_IMG_MEAN, _SAM2_IMG_STD, _true_luma_mean\n"
+        "mean = torch.tensor(_SAM2_IMG_MEAN, dtype=torch.float32)[:, None, None]\n"
+        "std = torch.tensor(_SAM2_IMG_STD, dtype=torch.float32)[:, None, None]\n"
+        "black_norm = (torch.zeros((3, 16, 16), dtype=torch.float32) - mean) / std\n"
+        "white_norm = (torch.ones((3, 16, 16), dtype=torch.float32) - mean) / std\n"
+        "assert abs(_true_luma_mean(black_norm) - 0.0) < 1e-4\n"
+        "assert abs(_true_luma_mean(white_norm) - 255.0) < 1e-4\n"
+        "raw = torch.rand((3, 32, 32), dtype=torch.float32)\n"
+        "norm = (raw - mean) / std\n"
+        "assert abs(_true_luma_mean(norm) - float(raw.mean().item()) * 255.0) < 1e-3\n"
+    )
+    src_dir = Path(__file__).resolve().parents[2] / "src"
+    env = dict(os.environ)
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = str(src_dir) + (os.pathsep + existing if existing else "")
+    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+
+
+def test_vram_guard_nvml_init_called_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    import types
+
+    from vmt.workers import vram_guard
+
+    init_calls = 0
+
+    def _init() -> None:
+        nonlocal init_calls
+        init_calls += 1
+
+    fake_pynvml = types.SimpleNamespace(
+        nvmlInit=_init,
+        nvmlShutdown=lambda: None,
+        nvmlDeviceGetHandleByIndex=lambda _i: object(),
+        nvmlDeviceGetMemoryInfo=lambda _h: types.SimpleNamespace(total=4000, used=1000, free=3000),
+    )
+    monkeypatch.setitem(sys.modules, "pynvml", fake_pynvml)
+    monkeypatch.setattr(vram_guard, "_NVML_INITIALIZED", False)
+
+    assert vram_guard._query_nvml_bytes(0) == (4000, 1000, 3000)
+    assert vram_guard._query_nvml_bytes(0) == (4000, 1000, 3000)
+    assert vram_guard._query_nvml_bytes(0) == (4000, 1000, 3000)
+    assert init_calls == 1
+
+
+def test_tracker_open_segment_shm_multibatch_ingestion() -> None:
+    """Run in subprocess so the main unit-test process never imports torch."""
+    code = (
+        "import os, numpy as np, torch\n"
+        "from vmt.core.protocol import make_command\n"
+        "from vmt.core.shm import ShmChunkBuffer\n"
+        "from vmt.workers.tracker import TrackerWorker\n"
+        "from vmt.workers.vram_guard import VramGuard\n"
+        "worker = TrackerWorker()\n"
+        "captured = {}\n"
+        "class _FakePredictor:\n"
+        "    image_size = 16\n"
+        "    def init_state(self, *, video_path, offload_video_to_cpu):\n"
+        "        from sam2 import sam2_video_predictor as sam2_vp\n"
+        "        imgs, h, w = sam2_vp.load_video_frames(video_path=video_path)\n"
+        "        captured['images'] = imgs\n"
+        "        captured['hw'] = (h, w)\n"
+        "        captured['offload'] = offload_video_to_cpu\n"
+        "        return {'images': imgs, 'num_frames': len(imgs)}\n"
+        "worker._predictor = _FakePredictor()\n"
+        "worker._guard = VramGuard()\n"
+        "worker._guard.release_cache = lambda: None\n"
+        "w, h = 16, 16\n"
+        "shm_name = f'vmt_test_seg_{os.getpid()}'\n"
+        "with ShmChunkBuffer(shm_name, 2 * h * w * 3, create=True) as buf:\n"
+        "    view = np.ndarray((2, h, w, 3), dtype=np.uint8, buffer=buf.buf)\n"
+        "    view[0] = 0; view[1] = 255\n"
+        "    r1 = worker._handle_open_segment_shm(make_command('track.open_segment_shm', {\n"
+        "        'shm_name': buf.name, 'start': 10, 'count': 2, 'total_count': 3,\n"
+        "        'frame_offset': 0, 'w': w, 'h': h, 'finalize': False}))\n"
+        "    assert r1['finalized'] is False\n"
+        "    view[0] = 128\n"
+        "    r2 = worker._handle_open_segment_shm(make_command('track.open_segment_shm', {\n"
+        "        'shm_name': buf.name, 'start': 10, 'count': 1, 'total_count': 3,\n"
+        "        'frame_offset': 2, 'w': w, 'h': h, 'finalize': True}))\n"
+        "    assert r2['finalized'] is True\n"
+        "imgs = captured['images']\n"
+        "assert isinstance(imgs, torch.Tensor) and tuple(imgs.shape) == (3, 3, 16, 16)\n"
+        "assert captured['hw'] == (16, 16)\n"
+        "assert worker._seg_start == 10 and worker._seg_count == 3\n"
+    )
+    src_dir = Path(__file__).resolve().parents[2] / "src"
+    env = dict(os.environ)
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = str(src_dir) + (os.pathsep + existing if existing else "")
+    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr

@@ -23,10 +23,10 @@ import torch
 from numpy.typing import NDArray
 
 from vmt.core.errors import BadInputError, VmtError, exception_to_vmt_error
-from vmt.core.ipc_schemas import parse_obj_id, parse_obj_ids
+from vmt.core.ipc_schemas import TrackOpenSegmentShmCmd, parse_obj_id, parse_obj_ids
 from vmt.core.models import verify_model_weights
 from vmt.core.protocol import Message
-from vmt.core.shm import FrameDescriptor, ShmSenderChannel, read_shm_frame
+from vmt.core.shm import FrameDescriptor, ShmChunkBuffer, ShmSenderChannel, read_shm_frame
 from vmt.pipeline.mask_hygiene import clean_binary_mask_u8
 from vmt.pipeline.memory_gate import PerObjectMemoryGate
 from vmt.workers.base import WorkerBase
@@ -153,12 +153,15 @@ def _true_luma_mean(img_t: Any) -> float:
     Un-normalizes with the exact SAM2 mean/std above, so a pure-black frame gives
     ~0.0 (the previous ``std * 100`` proxy gave ~13.3 for black, above the gate's
     4.0 black threshold, because per-channel offsets create nonzero overall std).
+    Reduces spatially before un-normalizing (linearity of mean) to avoid a 12 MB
+    per-frame temporary tensor allocation.
     """
     t = img_t.float()
     if t.ndim == 3 and t.shape[0] == 3:
-        mean = torch.tensor(_SAM2_IMG_MEAN, dtype=torch.float32, device=t.device)[:, None, None]
-        std = torch.tensor(_SAM2_IMG_STD, dtype=torch.float32, device=t.device)[:, None, None]
-        t = t * std + mean
+        ch_means = t.mean(dim=(1, 2))
+        mean = torch.tensor(_SAM2_IMG_MEAN, dtype=torch.float32, device=ch_means.device)
+        std = torch.tensor(_SAM2_IMG_STD, dtype=torch.float32, device=ch_means.device)
+        return float((ch_means * std + mean).mean().item()) * 255.0
     return float(t.mean().item()) * 255.0
 
 
@@ -250,6 +253,35 @@ def _offline_timm_backbone() -> Any:
         timm_models.create_model = orig_models
 
 
+@contextlib.contextmanager
+def _inject_preloaded_frames(images: torch.Tensor, h: int, w: int) -> Any:
+    """Temporarily replace ``load_video_frames`` so ``init_state`` uses preloaded SHM tensors."""
+    patched: list[tuple[Any, Any]] = []
+    try:
+        import sam2.sam2_video_predictor as sam2_vp  # type: ignore[import-not-found]
+    except ImportError:
+        sam2_vp = None
+    try:
+        import sam2.utils.misc as sam2_misc  # type: ignore[import-not-found]
+    except ImportError:
+        sam2_misc = None
+
+    def _return_preloaded(*_args: Any, **_kwargs: Any) -> tuple[torch.Tensor, int, int]:
+        return images, h, w
+
+    if sam2_vp is not None and hasattr(sam2_vp, "load_video_frames"):
+        patched.append((sam2_vp, sam2_vp.load_video_frames))
+        sam2_vp.load_video_frames = _return_preloaded
+    if sam2_misc is not None and hasattr(sam2_misc, "load_video_frames"):
+        patched.append((sam2_misc, sam2_misc.load_video_frames))
+        sam2_misc.load_video_frames = _return_preloaded
+    try:
+        yield
+    finally:
+        for mod, orig in patched:
+            mod.load_video_frames = orig
+
+
 def _percentile(values: list[float], pct: float) -> float:
     if not values:
         return 0.0
@@ -273,12 +305,18 @@ class TrackerWorker(WorkerBase):
         self._seg_count: int = 0
         self._proxy_w: int = 0
         self._proxy_h: int = 0
+        self._staging_images: torch.Tensor | None = None
+        self._staging_start: int = 0
+        self._staging_total: int = 0
+        self._staging_w: int = 0
+        self._staging_h: int = 0
 
         self._cancel_event = threading.Event()
         self._prop_thread: threading.Thread | None = None
 
         self.register("track.load", self._handle_load)
         self.register("track.open_segment", self._handle_open_segment)
+        self.register("track.open_segment_shm", self._handle_open_segment_shm)
         self.register("track.prompt", self._handle_prompt)
         self.register("track.propagate", self._handle_propagate)
         self.register("track.cancel", self._handle_cancel)
@@ -394,6 +432,98 @@ class TrackerWorker(WorkerBase):
         self._proxy_w = w
         self._proxy_h = h
         return {"start": start, "count": count, "w": w, "h": h}
+
+    def _handle_open_segment_shm(self, msg: Message) -> dict[str, Any]:
+        """Ingest proxy RGB24 frames from SHM into EdgeTAM without JPEG disk I/O."""
+        if self._predictor is None or self._guard is None:
+            raise BadInputError("Tracker model is not loaded; call track.load first")
+        cmd = TrackOpenSegmentShmCmd.from_dict(msg.payload)
+        img_size = int(getattr(self._predictor, "image_size", 1024))
+
+        if cmd.frame_offset == 0:
+            self._stop_propagation()
+            self._state = None
+            self._staging_images = None
+            self._guard.release_cache()
+            if torch.cuda.is_available():
+                torch.cuda.reset_peak_memory_stats()
+            self._staging_images = torch.empty(
+                (cmd.total_count, 3, img_size, img_size), dtype=torch.float32
+            )
+            self._staging_start = cmd.start
+            self._staging_total = cmd.total_count
+            self._staging_w = cmd.w
+            self._staging_h = cmd.h
+        elif (
+            self._staging_images is None
+            or self._staging_total != cmd.total_count
+            or self._staging_start != cmd.start
+            or self._staging_w != cmd.w
+            or self._staging_h != cmd.h
+        ):
+            raise BadInputError(
+                "track.open_segment_shm batch does not match active staging segment"
+            )
+
+        assert self._staging_images is not None
+        need_bytes = cmd.count * cmd.h * cmd.w * 3
+        img_mean = torch.tensor(_SAM2_IMG_MEAN, dtype=torch.float32)[:, None, None]
+        img_std = torch.tensor(_SAM2_IMG_STD, dtype=torch.float32)[:, None, None]
+
+        try:
+            with ShmChunkBuffer(cmd.shm_name, create=False) as shm_buf:
+                if need_bytes > shm_buf.nbytes:
+                    raise BadInputError(
+                        f"SHM buffer {cmd.shm_name!r} too small ({shm_buf.nbytes} < {need_bytes})"
+                    )
+                src_view = np.ndarray(
+                    (cmd.count, cmd.h, cmd.w, 3), dtype=np.uint8, buffer=shm_buf.buf
+                )
+                for i in range(cmd.count):
+                    rgb = src_view[i]
+                    if rgb.shape[0] != img_size or rgb.shape[1] != img_size:
+                        rgb_r = cv2.resize(
+                            rgb, (img_size, img_size), interpolation=cv2.INTER_LINEAR
+                        )
+                    else:
+                        rgb_r = rgb
+                    t = (
+                        torch.from_numpy(np.ascontiguousarray(rgb_r))
+                        .permute(2, 0, 1)
+                        .to(dtype=torch.float32)
+                        .mul_(1.0 / 255.0)
+                    )
+                    t.sub_(img_mean).div_(img_std)
+                    self._staging_images[cmd.frame_offset + i] = t
+        except BaseException:
+            self._staging_images = None
+            raise
+
+        if cmd.finalize:
+            images = self._staging_images
+            self._staging_images = None
+            with (
+                self._guard.guard_cuda_oom(),
+                torch.inference_mode(),
+                _inject_preloaded_frames(images, cmd.h, cmd.w),
+            ):
+                state = self._predictor.init_state(
+                    video_path="<shm>",
+                    offload_video_to_cpu=True,
+                )
+            self._state = state
+            self._seg_start = cmd.start
+            self._seg_count = cmd.total_count
+            self._proxy_w = cmd.w
+            self._proxy_h = cmd.h
+
+        return {
+            "start": cmd.start,
+            "count": cmd.total_count,
+            "w": cmd.w,
+            "h": cmd.h,
+            "finalized": cmd.finalize,
+        }
 
     def _handle_prompt(self, msg: Message) -> dict[str, Any]:
         if (
@@ -743,6 +873,7 @@ class TrackerWorker(WorkerBase):
     def _handle_close_segment(self, _msg: Message) -> dict[str, Any]:
         self._stop_propagation()
         self._state = None
+        self._staging_images = None
         if self._guard is not None:
             self._guard.release_cache()
         return {}
@@ -750,6 +881,7 @@ class TrackerWorker(WorkerBase):
     def _unload_all(self) -> None:
         self._stop_propagation()
         self._state = None
+        self._staging_images = None
         self._predictor = None
         if self._guard is not None:
             self._guard.release_cache()

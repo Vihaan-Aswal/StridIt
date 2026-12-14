@@ -77,6 +77,39 @@ def test_mask_store_roundtrip_locked_protection_and_corruption_discard(tmp_path:
     assert reloaded.get_mask(5) is None
 
 
+def test_mask_store_chunk_cache_avoids_redundant_reads_and_invalidates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = MaskStore(tmp_path, width=64, height=36, chunk_size=32, cache_key="k_cache")
+    batch: dict[int, tuple[np.ndarray, str]] = {}
+    for fidx in range(32):
+        m = np.zeros((36, 64), dtype=np.uint8)
+        m[fidx % 30 : fidx % 30 + 4, 10:30] = 255
+        batch[fidx] = (m, "ai")
+    assert store.put_masks_batch(batch) == 32  # type: ignore[arg-type]
+
+    reloaded = MaskStore(tmp_path, width=64, height=36, chunk_size=32, cache_key="k_cache")
+    read_calls = 0
+    orig_read_bytes = Path.read_bytes
+
+    def _counting_read_bytes(self: Path) -> bytes:
+        nonlocal read_calls
+        if self.suffix == ".vmk":
+            read_calls += 1
+        return orig_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", _counting_read_bytes)
+
+    for fidx in range(32):
+        got = reloaded.get_mask(fidx)
+        assert got is not None and np.array_equal(got, batch[fidx][0])
+    assert read_calls == 1
+
+    # Clearing evicts the cache cleanly
+    reloaded.clear()
+    assert reloaded.get_mask(0) is None
+
+
 def test_plan_segments_forward_backward_and_overlap() -> None:
     # Single segment
     s1 = plan_segments(0, 59, anchor_frame=0, max_segment_frames=300)

@@ -6,6 +6,7 @@ import contextlib
 import logging
 import threading
 import time
+import uuid
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -13,22 +14,25 @@ import numpy as np
 from numpy.typing import NDArray
 
 from vmt.app.controllers.job_state import UiJobState
+from vmt.app.controllers.shell_builder import flush_track_mask_buffer
 from vmt.core.errors import (
     CancelledError,
     VmtError,
     exception_to_vmt_error,
     format_error_for_user,
 )
+from vmt.core.identity import shm_block_name
 from vmt.core.ipc_schemas import (
-    MediaProxySegmentCmd,
+    MediaProxySegmentShmCmd,
     TrackLoadCmd,
+    TrackOpenSegmentShmCmd,
     TrackPromptCmd,
     TrackPropagateCmd,
     parse_obj_id,
 )
 from vmt.core.jobs import JobContext
 from vmt.core.models import inspect_model_status
-from vmt.core.shm import FrameDescriptor, ShmSenderChannel, read_shm_frame
+from vmt.core.shm import FrameDescriptor, ShmChunkBuffer, ShmSenderChannel, read_shm_frame
 from vmt.core.workspace import SessionHandle
 from vmt.pipeline.metrics import detect_area_jump_frames
 from vmt.pipeline.project import SubjectLayer, default_subject_layer, locked_layer_obj_ids
@@ -191,6 +195,55 @@ class TrackController:
         if self._win.job_state.state == UiJobState.PREWARMING:
             self._win.job_state.finish("JOBS: idle")
 
+    def _open_tracker_segment_shm(
+        self,
+        session: SessionHandle,
+        store: Any,
+        start: int,
+        count: int,
+        *,
+        ctx: JobContext | None = None,
+    ) -> None:
+        """Stream ``[start, start + count)`` proxy frames from MediaWorker to GpuWorker via SHM."""
+        frame_bytes = max(1, int(store.width) * int(store.height) * 3)
+        max_shm_bytes = 192 * 1024 * 1024
+        batch_frames = min(count, max(1, max_shm_bytes // frame_bytes))
+        buf_bytes = batch_frames * frame_bytes
+        tag = uuid.uuid4().hex[:6]
+        shm_name = shm_block_name(session.session_id, f"ts{tag}", start)
+
+        with ShmChunkBuffer(shm_name, buf_bytes, create=True) as shm_buf:
+            for offset in range(0, count, batch_frames):
+                if ctx is not None:
+                    ctx.check_cancelled()
+                batch_n = min(batch_frames, count - offset)
+                self._win.supervisor.send_command(
+                    "media",
+                    "media.proxy_segment_shm",
+                    MediaProxySegmentShmCmd(
+                        start=start + offset,
+                        count=batch_n,
+                        shm_name=shm_buf.name,
+                        frame_offset=0,
+                    ).to_dict(),
+                ).result(timeout=90.0)
+                if ctx is not None:
+                    ctx.check_cancelled()
+                self._win.supervisor.send_command(
+                    "gpu",
+                    "track.open_segment_shm",
+                    TrackOpenSegmentShmCmd(
+                        shm_name=shm_buf.name,
+                        start=start,
+                        count=batch_n,
+                        total_count=count,
+                        frame_offset=offset,
+                        w=int(store.width),
+                        h=int(store.height),
+                        finalize=(offset + batch_n >= count),
+                    ).to_dict(),
+                ).result(timeout=90.0)
+
     def _run_prompt_async(self, frame_idx: int) -> None:
         if (
             self._win.current_source_info is None
@@ -224,27 +277,8 @@ class TrackController:
                             self._win._ensure_tracker_loaded(session)
                             seg = self._win._loaded_tracker_seg
                             if seg != (target_frame, 1):
-                                seg_dir = session.session_dir / f"track_prompt_{target_frame}"
                                 self._win._status_msg_sig.emit("JOBS: Preparing frame...")
-                                self._win.supervisor.send_command(
-                                    "media",
-                                    "media.proxy_segment",
-                                    {
-                                        "start": target_frame,
-                                        "count": 1,
-                                        "dir": str(seg_dir),
-                                    },
-                                ).result(timeout=90.0)
-                                self._win._status_msg_sig.emit("JOBS: Initializing tracker...")
-                                self._win.supervisor.send_command(
-                                    "gpu",
-                                    "track.open_segment",
-                                    {
-                                        "dir": str(seg_dir),
-                                        "start": target_frame,
-                                        "count": 1,
-                                    },
-                                ).result(timeout=90.0)
+                                self._open_tracker_segment_shm(session, store, target_frame, 1)
                                 self._win._loaded_tracker_seg = (target_frame, 1)
 
                             pts, box = self._win._frame_prompts.get(target_frame, ([], None))
@@ -511,6 +545,8 @@ class TrackController:
         self._win._active_track_run_id = run_id
         self._win._cancelling_track = False
         self._win._last_track_preview_t = 0.0
+        with self._win._track_buffer_lock:
+            self._win._track_mask_buffer.clear()
 
         self._win.job_state.begin_tracking(total_display_frames, "JOBS: Tracking (0%)")
 
@@ -534,25 +570,12 @@ class TrackController:
                 self._win._ensure_tracker_loaded(session)
                 ctx.check_cancelled()
                 with ShmSenderChannel(session.session_id, "track_ho") as ho_chan:
-                    for step_idx, (seg, anchor_f, write_bounds) in enumerate(steps):
+                    for _step_idx, (seg, anchor_f, write_bounds) in enumerate(steps):
                         ctx.check_cancelled()
                         self._win._active_track_write_bounds = write_bounds
-                        seg_dir = session.session_dir / f"track_seg_{step_idx}_{seg.segment_index}"
-                        self._win.supervisor.send_command(
-                            "media",
-                            "media.proxy_segment",
-                            MediaProxySegmentCmd(
-                                start=seg.start_frame,
-                                count=seg.count,
-                                dir=str(seg_dir),
-                            ).to_dict(),
-                        ).result(timeout=90.0)
-                        ctx.check_cancelled()
-                        self._win.supervisor.send_command(
-                            "gpu",
-                            "track.open_segment",
-                            {"dir": str(seg_dir), "start": seg.start_frame, "count": seg.count},
-                        ).result(timeout=90.0)
+                        self._open_tracker_segment_shm(
+                            session, store, seg.start_frame, seg.count, ctx=ctx
+                        )
                         self._win._loaded_tracker_seg = (seg.start_frame, seg.count)
                         ctx.check_cancelled()
 
@@ -644,6 +667,7 @@ class TrackController:
                                 was_cancelled = True
                                 break
 
+                        flush_track_mask_buffer(self._win)
                         if self._win._track_error_msg:
                             raise RuntimeError(self._win._track_error_msg)
                         total_tracked += seg.count

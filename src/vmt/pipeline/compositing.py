@@ -241,6 +241,21 @@ def apply_edge_finishing_u16(
     return np.ascontiguousarray(np.round(a_f32 * 65535.0), dtype=np.uint16)
 
 
+_SRGB_U8_STEPS = np.arange(256, dtype=np.float32) * (1.0 / 255.0)
+_SRGB_U8_TO_LINEAR_LUT: NDArray[np.float32] = np.ascontiguousarray(
+    np.clip(
+        np.where(
+            _SRGB_U8_STEPS <= 0.04045,
+            _SRGB_U8_STEPS / 12.92,
+            np.power((_SRGB_U8_STEPS + 0.055) / 1.055, 2.4),
+        ),
+        0.0,
+        1.0,
+    ),
+    dtype=np.float32,
+)
+
+
 def srgb_to_linear_f32(rgb: NDArray[Any]) -> NDArray[np.float32]:
     """Convert sRGB values to linear-light float32 in ``[0.0, 1.0]`` (exact EOTF).
 
@@ -252,13 +267,12 @@ def srgb_to_linear_f32(rgb: NDArray[Any]) -> NDArray[np.float32]:
     """
     arr = np.asarray(rgb)
     if arr.dtype == np.uint8:
-        c = arr.astype(np.float32) * (1.0 / 255.0)
-    else:
-        c = np.clip(
-            np.nan_to_num(arr.astype(np.float32), nan=0.0, posinf=1.0, neginf=0.0),
-            0.0,
-            1.0,
-        )
+        return np.ascontiguousarray(_SRGB_U8_TO_LINEAR_LUT[arr], dtype=np.float32)
+    c = np.clip(
+        np.nan_to_num(arr.astype(np.float32), nan=0.0, posinf=1.0, neginf=0.0),
+        0.0,
+        1.0,
+    )
     linear = np.where(
         c <= 0.04045,
         c / 12.92,

@@ -17,7 +17,7 @@ import numpy as np
 
 from vmt.core.config import load_config
 from vmt.core.errors import BadInputError
-from vmt.core.ipc_schemas import MediaCropChunkShmCmd
+from vmt.core.ipc_schemas import MediaCropChunkShmCmd, MediaProxySegmentShmCmd
 from vmt.core.protocol import Message
 from vmt.core.shm import ShmChunkBuffer, ShmSenderChannel
 from vmt.pipeline.cache import compute_proxy_cache_budget_bytes
@@ -63,6 +63,7 @@ class MediaWorker(WorkerBase):
         self.register("media.frame", self._handle_frame)
         self.register("media.full_frame", self._handle_full_frame)
         self.register("media.proxy_segment", self._handle_proxy_segment)
+        self.register("media.proxy_segment_shm", self._handle_proxy_segment_shm)
         self.register("media.crop_chunk_shm", self._handle_crop_chunk_shm)
         self.register("media.close", self._handle_close)
         self.register("shm.ack", self._handle_shm_ack)
@@ -190,6 +191,35 @@ class MediaWorker(WorkerBase):
             (out_dir / f"{offset:05d}.jpg").write_bytes(jpeg_bytes)
 
         return {"dir": str(out_dir), "count": count}
+
+    def _handle_proxy_segment_shm(self, msg: Message) -> dict[str, Any]:
+        """Write proxy RGB24 frames directly into a caller-owned SHM chunk buffer (zero disk)."""
+        decoder, proxy, _shm = self._require_open()
+        cmd = MediaProxySegmentShmCmd.from_dict(msg.payload)
+        self._validate_range(decoder, cmd.start, cmd.count)
+
+        first = proxy.get_frame(cmd.start, max_h=cmd.max_h)
+        th, tw = int(first.shape[0]), int(first.shape[1])
+        frame_bytes = tw * th * 3
+        end_byte = (cmd.frame_offset + cmd.count) * frame_bytes
+
+        with ShmChunkBuffer(cmd.shm_name, create=False) as shm_buf:
+            if end_byte > shm_buf.nbytes:
+                raise BadInputError(
+                    f"SHM buffer {cmd.shm_name!r} too small ({shm_buf.nbytes} < {end_byte})"
+                )
+            dest_view = np.ndarray(
+                (cmd.frame_offset + cmd.count, th, tw, 3),
+                dtype=np.uint8,
+                buffer=shm_buf.buf,
+            )
+            dest_view[cmd.frame_offset] = first
+            for offset in range(1, cmd.count):
+                dest_view[cmd.frame_offset + offset] = proxy.get_frame(
+                    cmd.start + offset, max_h=cmd.max_h
+                )
+
+        return {"shm_name": cmd.shm_name, "count": cmd.count, "w": tw, "h": th}
 
     def _handle_crop_chunk_shm(self, msg: Message) -> dict[str, Any]:
         """Decode and crop frames directly into a caller-owned SHM chunk buffer (v0.2-B)."""

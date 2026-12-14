@@ -1,4 +1,4 @@
-"""MatAnyone 2 chunk matting, 24f preview, and cooperative cancel control (v0.2-A)."""
+"""MatAnyone-E chunk matting, 24f preview, and cooperative cancel control (v0.2-A)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import logging
 import time
 import uuid
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import TYPE_CHECKING
 
@@ -60,7 +61,7 @@ if TYPE_CHECKING:
 
 
 class MatteController:
-    """MatAnyone 2 chunk matting, 24f preview, and cooperative cancel control (v0.2-A)."""
+    """MatAnyone-E chunk matting, 24f preview, and cooperative cancel control (v0.2-A)."""
 
     def __init__(self, win: MainWindow) -> None:
         self._win = win
@@ -194,12 +195,13 @@ class MatteController:
         chunk_local_dirty: bool = False,
         obj_id: int = 1,
     ) -> tuple[int, bool]:
-        """Run planned MatAnyone 2 chunks for one ``obj_id`` on ``[start_f, end_f]``."""
+        """Run planned MatAnyone-E chunks for one ``obj_id`` on ``[start_f, end_f]``."""
         obj_id = parse_obj_id(obj_id)
+        masks_by_frame = store.get_masks_in_range(start_f, end_f, obj_id=obj_id)
         all_chunks = plan_matting_chunks(
             start_f,
             end_f,
-            lambda idx: store.get_mask(idx, obj_id=obj_id),
+            masks_by_frame.get,
             store.width,
             store.height,
             full_w,
@@ -220,7 +222,7 @@ class MatteController:
                 all_chunks = plan_matting_chunks(
                     start_f,
                     end_f,
-                    lambda idx: store.get_mask(idx, obj_id=obj_id),
+                    masks_by_frame.get,
                     store.width,
                     store.height,
                     full_w,
@@ -254,7 +256,7 @@ class MatteController:
                     if (obj_id, f) in self._win._dirty_matte_frames
                     or (
                         not store.has_alpha(f, obj_id=obj_id)
-                        and (m := store.get_mask(f, obj_id=obj_id)) is not None
+                        and (m := masks_by_frame.get(f)) is not None
                         and int(np.count_nonzero(m)) > 0
                     )
                 }
@@ -299,6 +301,43 @@ class MatteController:
                 on_finalized_frame(next_emit_frame, arr)
                 next_emit_frame += 1
 
+        def _fill_crop_shm(plan: MattingChunkPlan, in_buf: ShmChunkBuffer) -> None:
+            assert plan.crop_box is not None
+            crop_batch_size = 4
+            for sub_offset in range(0, plan.count, crop_batch_size):
+                ctx.check_cancelled()
+                batch_n = min(crop_batch_size, plan.count - sub_offset)
+                crop_fut = self._win.supervisor.send_command(
+                    "media",
+                    "media.crop_chunk_shm",
+                    MediaCropChunkShmCmd(
+                        start=plan.start_frame + sub_offset,
+                        count=batch_n,
+                        box=(
+                            plan.crop_box.x0,
+                            plan.crop_box.y0,
+                            plan.crop_box.x1,
+                            plan.crop_box.y1,
+                        ),
+                        out_w=plan.matte_w,
+                        out_h=plan.matte_h,
+                        shm_name=in_buf.name,
+                        frame_offset=sub_offset,
+                    ).to_dict(),
+                )
+                crop_deadline = time.monotonic() + 180.0
+                while True:
+                    if ctx.cancelled:
+                        raise CancelledError("Matting cancelled during crop preparation")
+                    rem = crop_deadline - time.monotonic()
+                    if rem <= 0.0:
+                        raise FutureTimeoutError("Timed out preparing matting crop chunk")
+                    try:
+                        crop_fut.result(timeout=min(0.05, rem))
+                        break
+                    except FutureTimeoutError:
+                        continue
+
         def _seed_from_existing_store(seed_f: int) -> NDArray[np.uint8] | None:
             ce = store.get_crop_alpha(seed_f, obj_id=obj_id)
             if ce is not None and (ce.full_w, ce.full_h) == (full_w, full_h):
@@ -313,233 +352,291 @@ class MatteController:
                 return pa
             return None
 
-        for idx_in_list, plan in enumerate(chunks):
-            ctx.check_cancelled()
-            if plan.empty or plan.crop_box is None:
-                tail_full_alphas.clear()
-                _flush_export_up_to(plan.end_frame)
-                continue
+        pending_save: Future[None] | None = None
+        prefetched: tuple[int, ShmChunkBuffer, Future[None]] | None = None
 
-            if plan.overlap_prev > 0 and plan.seed_frame in tail_full_alphas:
-                seed_crop = prepare_seed_alpha_crop(
-                    tail_full_alphas[plan.seed_frame],
-                    plan.crop_box,
-                    plan.matte_w,
-                    plan.matte_h,
-                )
-            elif (
-                plan.overlap_prev > 0
-                and (existing_seed := _seed_from_existing_store(plan.seed_frame)) is not None
-            ):
-                tail_full_alphas[plan.seed_frame] = existing_seed
-                seed_crop = prepare_seed_alpha_crop(
-                    existing_seed,
-                    plan.crop_box,
-                    plan.matte_w,
-                    plan.matte_h,
-                )
-            else:
-                seed_mask = store.get_mask(plan.seed_frame, obj_id=obj_id)
-                if seed_mask is None:
-                    _flush_export_up_to(plan.end_frame)
-                    continue
-                if store.get_key_flag(plan.seed_frame, obj_id=obj_id) != "locked":
-                    seed_mask = clean_seed_mask_for_matting(seed_mask)
-                seed_crop = prepare_first_mask_crop(
-                    seed_mask,
-                    plan.crop_box,
-                    plan.matte_w,
-                    plan.matte_h,
-                    full_w,
-                    full_h,
-                )
+        def _wait_pending_save() -> None:
+            nonlocal pending_save
+            if pending_save is not None:
+                fut = pending_save
+                pending_save = None
+                fut.result()
 
-            in_bytes = plan.count * plan.matte_w * plan.matte_h * 3
+        def _discard_prefetch() -> None:
+            nonlocal prefetched
+            if prefetched is not None:
+                _pidx, pbuf, pfut = prefetched
+                prefetched = None
+                with contextlib.suppress(Exception):
+                    pfut.result(timeout=5.0)
+                with contextlib.suppress(Exception):
+                    pbuf.close()
 
-            alpha_crops: list[NDArray[np.uint8] | None] = []
-            tag = uuid.uuid4().hex[:6]
-            in_name = shm_block_name(session.session_id, f"mi{tag}", plan.chunk_index)
-            seed_name = shm_block_name(session.session_id, f"ms{tag}", plan.chunk_index)
-            out_name = shm_block_name(session.session_id, f"mo{tag}", plan.chunk_index)
-            seed_bytes = plan.matte_w * plan.matte_h
-            out_bytes = plan.count * plan.matte_w * plan.matte_h
-            with (
-                ShmChunkBuffer(in_name, in_bytes, create=True) as in_buf,
-                ShmChunkBuffer(seed_name, seed_bytes, create=True) as seed_buf,
-                ShmChunkBuffer(out_name, out_bytes, create=True) as out_buf,
-            ):
-                seed_view = np.ndarray(
-                    (plan.matte_h, plan.matte_w), dtype=np.uint8, buffer=seed_buf.buf
-                )
-                seed_view[:] = seed_crop
-
-                crop_batch_size = 4
-                for sub_offset in range(0, plan.count, crop_batch_size):
+        with (
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="vmt-matte-save") as save_pool,
+            ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="vmt-matte-prefetch"
+            ) as prefetch_pool,
+        ):
+            try:
+                for idx_in_list, plan in enumerate(chunks):
                     ctx.check_cancelled()
-                    batch_n = min(crop_batch_size, plan.count - sub_offset)
-                    crop_fut = self._win.supervisor.send_command(
-                        "media",
-                        "media.crop_chunk_shm",
-                        MediaCropChunkShmCmd(
-                            start=plan.start_frame + sub_offset,
-                            count=batch_n,
-                            box=(
-                                plan.crop_box.x0,
-                                plan.crop_box.y0,
-                                plan.crop_box.x1,
-                                plan.crop_box.y1,
-                            ),
-                            out_w=plan.matte_w,
-                            out_h=plan.matte_h,
-                            shm_name=in_buf.name,
-                            frame_offset=sub_offset,
-                        ).to_dict(),
-                    )
-                    crop_deadline = time.monotonic() + 180.0
-                    while True:
-                        if ctx.cancelled:
-                            raise CancelledError("Matting cancelled during crop preparation")
-                        rem = crop_deadline - time.monotonic()
-                        if rem <= 0.0:
-                            raise FutureTimeoutError("Timed out preparing matting crop chunk")
-                        try:
-                            crop_fut.result(timeout=min(0.05, rem))
-                            break
-                        except FutureTimeoutError:
-                            continue
-                ctx.check_cancelled()
+                    if plan.empty or plan.crop_box is None:
+                        tail_full_alphas.clear()
+                        _flush_export_up_to(plan.end_frame)
+                        continue
 
-                self._win._matte_done_event.clear()
-                self._win._matte_error_msg = None
-                run_fut = self._win.supervisor.send_command(
-                    "gpu",
-                    "matte.run_chunk_shm",
-                    MatteRunChunkShmCmd(
-                        in_shm=in_buf.name,
-                        seed_shm=seed_buf.name,
-                        out_shm=out_buf.name,
-                        w=plan.matte_w,
-                        h=plan.matte_h,
-                        count=plan.count,
-                        warmup=2,
-                    ).to_dict(),
-                )
-
-                while not self._win._matte_done_event.wait(timeout=0.05):
-                    if run_fut.done() and run_fut.exception() is not None:
-                        run_fut.result()
-                    if ctx.cancelled:
-                        self._win._force_stop_matting_worker()
-                        was_cancelled = True
-                        break
-
-                if self._win._matte_error_msg:
-                    raise RuntimeError(self._win._matte_error_msg)
-                if was_cancelled or ctx.cancelled:
-                    was_cancelled = True
-                    break
-
-                out_view = np.ndarray(
-                    (plan.count, plan.matte_h, plan.matte_w), dtype=np.uint8, buffer=out_buf.buf
-                )
-                alpha_crops = [out_view[offset].copy() for offset in range(plan.count)]
-            proxy_batch: dict[int, NDArray[np.uint8]] = {}
-            crop_batch: dict[int, CropAlphaEntry] = {}
-            box_tuple = (
-                plan.crop_box.x0,
-                plan.crop_box.y0,
-                plan.crop_box.x1,
-                plan.crop_box.y1,
-            )
-
-            for offset, alpha_crop in enumerate(alpha_crops):
-                ctx.check_cancelled()
-                if alpha_crop is None:
-                    continue
-                full_rgb: NDArray[np.uint8] | None = None
-                if self._win.config.refine_edges:
-                    f_desc = FrameDescriptor.from_dict(
-                        self._win.supervisor.send_command(
-                            "media", "media.full_frame", {"index": plan.start_frame + offset}
+                    if plan.overlap_prev > 0 and plan.seed_frame in tail_full_alphas:
+                        seed_crop = prepare_seed_alpha_crop(
+                            tail_full_alphas[plan.seed_frame],
+                            plan.crop_box,
+                            plan.matte_w,
+                            plan.matte_h,
                         )
-                        .result(timeout=30.0)
-                        .payload
-                    )
-                    f_raw = read_shm_frame(f_desc)
-                    self._win.supervisor.send_command("media", "shm.ack", {"shm": f_desc.shm})
-                    full_rgb = (
-                        np.frombuffer(f_raw, dtype=np.uint8).reshape((f_desc.h, f_desc.w, 3)).copy()
-                    )
-                full_alpha = paste_alpha_to_full_frame(
-                    alpha_crop,
-                    plan.crop_box,
-                    full_w,
-                    full_h,
-                    full_rgb=full_rgb,
-                    refine_edges=self._win.config.refine_edges,
-                )
-                fidx = plan.start_frame + offset
-                stored_crop = alpha_crop
-                if offset < plan.overlap_prev and fidx in tail_full_alphas:
-                    full_alpha = blend_overlap_alpha(
-                        tail_full_alphas[fidx],
-                        full_alpha,
-                        offset,
-                        plan.overlap_prev,
-                    )
-                    stored_crop = prepare_seed_alpha_crop(
-                        full_alpha, plan.crop_box, plan.matte_w, plan.matte_h
-                    )
-                elif self._win.config.refine_edges:
-                    stored_crop = np.ascontiguousarray(
-                        full_alpha[
-                            plan.crop_box.y0 : plan.crop_box.y1,
-                            plan.crop_box.x0 : plan.crop_box.x1,
-                        ],
-                        dtype=np.uint8,
-                    )
-                tail_full_alphas[fidx] = full_alpha
-                if on_finalized_frame is not None:
-                    pending_export_alphas[fidx] = full_alpha
+                    else:
+                        _wait_pending_save()
+                        if (
+                            plan.overlap_prev > 0
+                            and (existing_seed := _seed_from_existing_store(plan.seed_frame))
+                            is not None
+                        ):
+                            tail_full_alphas[plan.seed_frame] = existing_seed
+                            seed_crop = prepare_seed_alpha_crop(
+                                existing_seed,
+                                plan.crop_box,
+                                plan.matte_w,
+                                plan.matte_h,
+                            )
+                        else:
+                            seed_mask = store.get_mask(plan.seed_frame, obj_id=obj_id)
+                            if seed_mask is None:
+                                _flush_export_up_to(plan.end_frame)
+                                continue
+                            if store.get_key_flag(plan.seed_frame, obj_id=obj_id) != "locked":
+                                seed_mask = clean_seed_mask_for_matting(seed_mask)
+                            seed_crop = prepare_first_mask_crop(
+                                seed_mask,
+                                plan.crop_box,
+                                plan.matte_w,
+                                plan.matte_h,
+                                full_w,
+                                full_h,
+                            )
 
-                if full_alpha.shape != (store.height, store.width):
-                    resized = cv2.resize(
-                        full_alpha,
-                        (store.width, store.height),
-                        interpolation=cv2.INTER_AREA,
+                    in_bytes = plan.count * plan.matte_w * plan.matte_h * 3
+
+                    alpha_crops: list[NDArray[np.uint8] | None] = []
+                    tag = uuid.uuid4().hex[:6]
+                    in_name = shm_block_name(session.session_id, f"mi{tag}", plan.chunk_index)
+                    seed_name = shm_block_name(session.session_id, f"ms{tag}", plan.chunk_index)
+                    out_name = shm_block_name(session.session_id, f"mo{tag}", plan.chunk_index)
+                    seed_bytes = plan.matte_w * plan.matte_h
+                    out_bytes = plan.count * plan.matte_w * plan.matte_h
+
+                    if prefetched is not None and prefetched[0] == idx_in_list:
+                        _pidx, in_buf_owned, pfut = prefetched
+                        prefetched = None
+                        try:
+                            pfut.result()
+                        except BaseException:
+                            with contextlib.suppress(Exception):
+                                in_buf_owned.close()
+                            raise
+                    else:
+                        _discard_prefetch()
+                        in_buf_owned = ShmChunkBuffer(in_name, in_bytes, create=True)
+                        try:
+                            _fill_crop_shm(plan, in_buf_owned)
+                        except BaseException:
+                            with contextlib.suppress(Exception):
+                                in_buf_owned.close()
+                            raise
+
+                    with (
+                        in_buf_owned as in_buf,
+                        ShmChunkBuffer(seed_name, seed_bytes, create=True) as seed_buf,
+                        ShmChunkBuffer(out_name, out_bytes, create=True) as out_buf,
+                    ):
+                        seed_view = np.ndarray(
+                            (plan.matte_h, plan.matte_w), dtype=np.uint8, buffer=seed_buf.buf
+                        )
+                        seed_view[:] = seed_crop
+                        ctx.check_cancelled()
+
+                        self._win._matte_done_event.clear()
+                        self._win._matte_error_msg = None
+                        run_fut = self._win.supervisor.send_command(
+                            "gpu",
+                            "matte.run_chunk_shm",
+                            MatteRunChunkShmCmd(
+                                in_shm=in_buf.name,
+                                seed_shm=seed_buf.name,
+                                out_shm=out_buf.name,
+                                w=plan.matte_w,
+                                h=plan.matte_h,
+                                count=plan.count,
+                                warmup=2,
+                            ).to_dict(),
+                        )
+
+                        # Prefetch next non-empty chunk's crop decode on MediaWorker
+                        # while GPU mattes the current chunk.
+                        if not ctx.cancelled and prefetched is None:
+                            for nxt_idx in range(idx_in_list + 1, len(chunks)):
+                                nxt = chunks[nxt_idx]
+                                if nxt.empty or nxt.crop_box is None:
+                                    continue
+                                nxt_bytes = nxt.count * nxt.matte_w * nxt.matte_h * 3
+                                nxt_tag = uuid.uuid4().hex[:6]
+                                nxt_name = shm_block_name(
+                                    session.session_id, f"mi{nxt_tag}", nxt.chunk_index
+                                )
+                                nxt_buf = ShmChunkBuffer(nxt_name, nxt_bytes, create=True)
+                                prefetched = (
+                                    nxt_idx,
+                                    nxt_buf,
+                                    prefetch_pool.submit(_fill_crop_shm, nxt, nxt_buf),
+                                )
+                                break
+
+                        while not self._win._matte_done_event.wait(timeout=0.05):
+                            if run_fut.done() and run_fut.exception() is not None:
+                                run_fut.result()
+                            if ctx.cancelled:
+                                self._win._force_stop_matting_worker()
+                                was_cancelled = True
+                                break
+
+                        if self._win._matte_error_msg:
+                            raise RuntimeError(self._win._matte_error_msg)
+                        if was_cancelled or ctx.cancelled:
+                            was_cancelled = True
+                            break
+
+                        out_view = np.ndarray(
+                            (plan.count, plan.matte_h, plan.matte_w),
+                            dtype=np.uint8,
+                            buffer=out_buf.buf,
+                        )
+                        alpha_crops = [out_view[offset].copy() for offset in range(plan.count)]
+
+                    proxy_batch: dict[int, NDArray[np.uint8]] = {}
+                    crop_batch: dict[int, CropAlphaEntry] = {}
+                    box_tuple = (
+                        plan.crop_box.x0,
+                        plan.crop_box.y0,
+                        plan.crop_box.x1,
+                        plan.crop_box.y1,
                     )
-                    proxy_alpha = np.ascontiguousarray(resized, dtype=np.uint8)
-                else:
-                    proxy_alpha = full_alpha
 
-                proxy_batch[fidx] = proxy_alpha
-                crop_batch[fidx] = CropAlphaEntry(
-                    alpha_u8=stored_crop,
-                    crop_box=box_tuple,
-                    full_w=full_w,
-                    full_h=full_h,
-                )
-                self._win._dirty_matte_frames.discard((obj_id, fidx))
-                total_refined += 1
-                if run_id is not None and obj_id == self._active_obj_id():
-                    self._win._matte_frame_sig.emit(run_id, fidx, proxy_alpha)
+                    for offset, alpha_crop in enumerate(alpha_crops):
+                        ctx.check_cancelled()
+                        if alpha_crop is None:
+                            continue
+                        full_rgb: NDArray[np.uint8] | None = None
+                        if self._win.config.refine_edges:
+                            f_desc = FrameDescriptor.from_dict(
+                                self._win.supervisor.send_command(
+                                    "media",
+                                    "media.full_frame",
+                                    {"index": plan.start_frame + offset},
+                                )
+                                .result(timeout=30.0)
+                                .payload
+                            )
+                            f_raw = read_shm_frame(f_desc)
+                            self._win.supervisor.send_command(
+                                "media", "shm.ack", {"shm": f_desc.shm}
+                            )
+                            full_rgb = (
+                                np.frombuffer(f_raw, dtype=np.uint8)
+                                .reshape((f_desc.h, f_desc.w, 3))
+                                .copy()
+                            )
+                        full_alpha = paste_alpha_to_full_frame(
+                            alpha_crop,
+                            plan.crop_box,
+                            full_w,
+                            full_h,
+                            full_rgb=full_rgb,
+                            refine_edges=self._win.config.refine_edges,
+                        )
+                        fidx = plan.start_frame + offset
+                        stored_crop = alpha_crop
+                        if offset < plan.overlap_prev and fidx in tail_full_alphas:
+                            full_alpha = blend_overlap_alpha(
+                                tail_full_alphas[fidx],
+                                full_alpha,
+                                offset,
+                                plan.overlap_prev,
+                            )
+                            stored_crop = prepare_seed_alpha_crop(
+                                full_alpha, plan.crop_box, plan.matte_w, plan.matte_h
+                            )
+                        elif self._win.config.refine_edges:
+                            stored_crop = np.ascontiguousarray(
+                                full_alpha[
+                                    plan.crop_box.y0 : plan.crop_box.y1,
+                                    plan.crop_box.x0 : plan.crop_box.x1,
+                                ],
+                                dtype=np.uint8,
+                            )
+                        tail_full_alphas[fidx] = full_alpha
+                        if on_finalized_frame is not None:
+                            pending_export_alphas[fidx] = full_alpha
 
-            if proxy_batch:
-                store.put_alphas_batch(proxy_batch, obj_id=obj_id)
-            if crop_batch:
-                store.put_crop_alphas_batch(crop_batch, obj_id=obj_id)
+                        if full_alpha.shape != (store.height, store.width):
+                            resized = cv2.resize(
+                                full_alpha,
+                                (store.width, store.height),
+                                interpolation=cv2.INTER_AREA,
+                            )
+                            proxy_alpha = np.ascontiguousarray(resized, dtype=np.uint8)
+                        else:
+                            proxy_alpha = full_alpha
 
-            # Flush finalized frames to overlapped export pipeline before starting next GPU chunk
-            next_plan = chunks[idx_in_list + 1] if idx_in_list + 1 < len(chunks) else None
-            if next_plan is not None and not next_plan.empty and next_plan.overlap_prev > 0:
-                safe_end = next_plan.start_frame - 1
-            else:
-                safe_end = plan.end_frame
-            _flush_export_up_to(safe_end)
+                        proxy_batch[fidx] = proxy_alpha
+                        crop_batch[fidx] = CropAlphaEntry(
+                            alpha_u8=stored_crop,
+                            crop_box=box_tuple,
+                            full_w=full_w,
+                            full_h=full_h,
+                        )
+                        self._win._dirty_matte_frames.discard((obj_id, fidx))
+                        total_refined += 1
+                        if run_id is not None and obj_id == self._active_obj_id():
+                            self._win._matte_frame_sig.emit(run_id, fidx, proxy_alpha)
 
-            # Keep only the tail frames needed to seed/crossfade the next chunk
-            keep_start = max(plan.start_frame, plan.end_frame - DEFAULT_CHUNK_OVERLAP + 1)
-            tail_full_alphas = {k: v for k, v in tail_full_alphas.items() if k >= keep_start}
+                    if proxy_batch or crop_batch:
+                        _wait_pending_save()
+
+                        def _persist_chunk(
+                            pb: dict[int, NDArray[np.uint8]] = proxy_batch,
+                            cb: dict[int, CropAlphaEntry] = crop_batch,
+                        ) -> None:
+                            if pb:
+                                store.put_alphas_batch(pb, obj_id=obj_id)
+                            if cb:
+                                store.put_crop_alphas_batch(cb, obj_id=obj_id)
+
+                        pending_save = save_pool.submit(_persist_chunk)
+
+                    # Flush finalized frames to overlapped export pipeline before next chunk
+                    next_plan = chunks[idx_in_list + 1] if idx_in_list + 1 < len(chunks) else None
+                    if next_plan is not None and not next_plan.empty and next_plan.overlap_prev > 0:
+                        safe_end = next_plan.start_frame - 1
+                    else:
+                        safe_end = plan.end_frame
+                    _flush_export_up_to(safe_end)
+
+                    # Keep only the tail frames needed to seed/crossfade the next chunk
+                    keep_start = max(plan.start_frame, plan.end_frame - DEFAULT_CHUNK_OVERLAP + 1)
+                    tail_full_alphas = {
+                        k: v for k, v in tail_full_alphas.items() if k >= keep_start
+                    }
+            finally:
+                _discard_prefetch()
+                _wait_pending_save()
 
         if not was_cancelled:
             _flush_export_up_to(end_f)
@@ -586,7 +683,7 @@ class MatteController:
         obj_id: int | None = None,
         refine_all_layers: bool = False,
     ) -> str:
-        """Run Final Quality MatAnyone 2 refinement on tracked frames (M5-04, D-07)."""
+        """Run Final Quality MatAnyone-E refinement on tracked frames (M5-04, D-07)."""
         if not self._win.hardware.ai_ready:
             self._win._show_error(
                 "AI Unavailable", self._win.ai_disabled_reason or "GPU unavailable."
@@ -633,9 +730,9 @@ class MatteController:
             )
             return ""
         has_masks = any(
-            (m := store.get_mask(f, obj_id=oid)) is not None and int(np.count_nonzero(m)) > 0
+            int(np.count_nonzero(m)) > 0
             for oid in target_obj_ids
-            for f in range(start_f, end_f + 1)
+            for m in store.get_masks_in_range(start_f, end_f, obj_id=oid).values()
         )
         if not has_masks:
             self._win._show_error(

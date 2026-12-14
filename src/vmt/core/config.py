@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from vmt.core.atomic import atomic_write_json
-from vmt.core.paths import get_config_path, get_models_dir
+from vmt.core.paths import get_config_path, get_default_export_dir, get_models_dir
 
 VALID_QUALITY_DEFAULTS = frozenset({"final", "draft"})
 VALID_MATTING_ENGINES = frozenset({"matanyone_e"})
@@ -59,6 +59,8 @@ class AppConfig:
     log_max_mb: int = 5
     log_files: int = 3
     models_dir: str | None = None
+    default_export_dir: str | None = None
+    first_run_completed: bool = False
     autosave_interval_s: int = 60
     audio_volume: float = 1.0
     audio_muted: bool = False
@@ -66,6 +68,10 @@ class AppConfig:
     def resolved_models_dir(self) -> Path:
         """Return the resolved models directory path."""
         return get_models_dir(self.models_dir)
+
+    def resolved_default_export_dir(self) -> Path:
+        """Return the resolved default export directory path."""
+        return get_default_export_dir(self.default_export_dir)
 
 
 def _require_bool(raw: dict[str, Any], key: str, default: bool) -> bool:
@@ -148,6 +154,12 @@ def validate_config_dict(raw: dict[str, Any]) -> AppConfig:
     if models_dir is not None and (not isinstance(models_dir, str) or not models_dir.strip()):
         raise ConfigValidationError("models_dir must be a non-empty path string or null")
 
+    default_export_dir = raw.get("default_export_dir", defaults.default_export_dir)
+    if default_export_dir is not None and (
+        not isinstance(default_export_dir, str) or not default_export_dir.strip()
+    ):
+        raise ConfigValidationError("default_export_dir must be a non-empty path string or null")
+
     return AppConfig(
         keep_session_for_resume=_require_bool(
             raw, "keep_session_for_resume", defaults.keep_session_for_resume
@@ -171,6 +183,8 @@ def validate_config_dict(raw: dict[str, Any]) -> AppConfig:
         log_max_mb=_require_int(raw, "log_max_mb", defaults.log_max_mb, min_val=1, max_val=50),
         log_files=_require_int(raw, "log_files", defaults.log_files, min_val=1, max_val=10),
         models_dir=models_dir,
+        default_export_dir=default_export_dir,
+        first_run_completed=_require_bool(raw, "first_run_completed", defaults.first_run_completed),
         autosave_interval_s=_require_int(
             raw, "autosave_interval_s", defaults.autosave_interval_s, min_val=10, max_val=600
         ),

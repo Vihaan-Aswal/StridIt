@@ -5,9 +5,11 @@ Lives under ``src/vmt/workers/`` so ``src/vmt/app/`` never imports ``torch`` or 
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import gc
 import logging
+import threading
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -38,17 +40,42 @@ class VramSnapshot:
     torch_peak_allocated_bytes: int
 
 
-def _query_nvml_bytes(device_index: int) -> tuple[int, int, int]:
-    import pynvml  # type: ignore[import-untyped]
+_NVML_LOCK = threading.Lock()
+_NVML_INITIALIZED = False
 
-    pynvml.nvmlInit()
-    try:
-        handle = pynvml.nvmlDeviceGetHandleByIndex(device_index)
-        info = pynvml.nvmlDeviceGetMemoryInfo(handle)
-        return int(info.total), int(info.used), int(info.free)
-    finally:
+
+def _shutdown_nvml() -> None:
+    global _NVML_INITIALIZED
+    with _NVML_LOCK:
+        if not _NVML_INITIALIZED:
+            return
+        _NVML_INITIALIZED = False
         with contextlib.suppress(Exception):
+            import pynvml  # type: ignore[import-untyped]
+
             pynvml.nvmlShutdown()
+
+
+atexit.register(_shutdown_nvml)
+
+
+def _query_nvml_bytes(device_index: int) -> tuple[int, int, int]:
+    global _NVML_INITIALIZED
+    import pynvml
+
+    with _NVML_LOCK:
+        if not _NVML_INITIALIZED:
+            pynvml.nvmlInit()
+            _NVML_INITIALIZED = True
+        try:
+            handle = pynvml.nvmlDeviceGetHandleByIndex(device_index)
+            info = pynvml.nvmlDeviceGetMemoryInfo(handle)
+            return int(info.total), int(info.used), int(info.free)
+        except Exception:
+            _NVML_INITIALIZED = False
+            with contextlib.suppress(Exception):
+                pynvml.nvmlShutdown()
+            raise
 
 
 class VramGuard:

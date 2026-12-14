@@ -48,6 +48,7 @@ class GpuWorker(WorkerBase):
         # Register tracker commands
         self.register("track.load", self._handle_track_load)
         self.register("track.open_segment", self._tracker._handle_open_segment)
+        self.register("track.open_segment_shm", self._tracker._handle_open_segment_shm)
         self.register("track.prompt", self._tracker._handle_prompt)
         self.register("track.propagate", self._tracker._handle_propagate)
         self.register("track.cancel", self._tracker._handle_cancel)

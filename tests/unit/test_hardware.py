@@ -69,6 +69,8 @@ def test_probe_hardware_handles_missing_nvml(
 def test_probe_hardware_live_reference_pc(vmt_data_dir: Path) -> None:
     """Verify NVML sees the reference PC's NVIDIA GPU, VRAM, and driver >= 560.94."""
     report = probe_hardware(vmt_data_dir)
+    if report.nvml_error and "Not Found" in report.nvml_error:
+        pytest.skip(f"No NVIDIA GPU / NVML on runner: {report.nvml_error}")
     assert report.nvml_error is None
     assert report.selected_gpu is not None
     assert "NVIDIA" in report.selected_gpu.name.upper() or "GTX" in report.selected_gpu.name.upper()

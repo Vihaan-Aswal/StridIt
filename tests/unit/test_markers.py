@@ -12,6 +12,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from vmt.core.identity import APP_NAME
 from vmt.pipeline.markers import (
     TimelineMarker,
     build_markers,
@@ -127,7 +128,7 @@ def test_build_markers_sorts_and_dedupes() -> None:
 def test_edl_format_and_resolve_marker_lines() -> None:
     text = render_markers_edl(_sample_markers(), 24.0, "00:00:00:00")
     lines = text.splitlines()
-    assert lines[0] == "TITLE: VMT Markers"
+    assert lines[0] == f"TITLE: {APP_NAME} Markers"
     assert lines[1] == "FCM: NON-DROP FRAME"
     assert "|C:ResolveColorRed|M:Scene Cut - Frame 48|D:1|" in text
     assert "|C:ResolveColorYellow|M:Flagged Flicker - Frame 49|D:1|" in text

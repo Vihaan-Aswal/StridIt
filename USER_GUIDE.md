@@ -1,48 +1,56 @@
-# VMT User Guide
+# StridIt 1.0.0 User Guide
 
-**Non-commercial use only.** VMT runs 100% offline with zero telemetry or cloud uploads.
+## 1. First-Run Setup & Storage Settings
+On your first launch, StridIt opens the **Welcome to StridIt** setup dialog so you can choose where to store:
+- **App Data & Temp Sessions:** Ephemeral proxy videos, mask caches, logs, and crash-recovery autosaves.
+- **AI Models Folder:** `edgetam.pt` and `matanyone_e.pth` weights.
+- **Default Export Folder:** Pre-filled destination in the Export dialog.
 
-## 1. Offline Model Weights Setup
-VMT never downloads weights automatically. Open **Help -> Model Weights...** to check status and verify SHA-256 checksums:
-- **EdgeTAM:** `edgetam.pt` (SHA-256 prefix `ED2D4850B8792C23...`)
-- **MatAnyone 2:** `model.safetensors` (SHA-256 prefix `70D3BF1D85D0AAF2...`) + `config.json` in the same folder
+You can change these folders anytime in **File → Settings...** (live free disk space is shown beside each folder). In Portable mode (`portable.json` beside `StridIt.exe`), all paths stay relative to the portable folder.
 
-Place them in your configured Models folder (**File -> Settings...** -> **Models Folder**, or click **Locate Models Folder...** in **Help -> Model Weights...**).
+## 2. Downloading AI Weights (Offline-First)
+StridIt never connects to the internet automatically. Open **Help → Model Weights...** to download and SHA-256-verify `edgetam.pt` and `matanyone_e.pth` (with resumable HTTP Range support), or point **AI Models Folder** to an existing offline copy.
 
-## 2. Portable `D:\` Containment
-When running the standalone `VMT.exe`, `portable.json` beside `VMT.exe` sets `data_root` (default `D:\Video Masking Project Downloads\vmt_data`) so config, logs, sessions, and temporary files stay strictly on `D:\`. You can also override the data root with the `VMT_DATA_DIR` environment variable.
+## 3. Prompting & Tracking
+1. Open a video (`Ctrl+O`) or drag-and-drop it into the viewer. Source videos are strictly **read-only**.
+2. Use **Point (+/-)** (Left-click = include, Right-click = exclude) or **Box (`R`)** to select your subject on any frame.
+3. Click **Track (`T`)** (or `Shift+T` for backward) to propagate across the clip or active `I`/`O` range.
+4. **Occlusion & Hard Cuts:** EdgeTAM uses automatic black-frame/collapse memory gating to resist dropouts. If a subject drifts, paint a correction and press **`Shift+R` (Lock & Re-Track Span)** to re-track only up to the nearest locked keyframe or cut.
+5. **Flicker Review:** Frames with `> 20%` mask-area jumps are flagged on the timeline strip. Use **`Ctrl+Right`** / **`Ctrl+Left`** to jump between flagged frames.
 
-## 3. Basic Workflow
-1. **Open Video (`Ctrl+O`):** Source videos are strictly read-only. Warnings appear in the Inspector for VFR, rotation tags, 10-bit/HDR, or anamorphic clips.
-2. **Prompt Subject:** Use **Point (+/−)** (`Left-click` or drag to add, `Right-click` or `Alt+click` to remove) or **Box** on a clear frame.
-3. **Track (`T` / `Shift+T`):** Track forward, backward, or across a span. Use `I` / `O` to limit work to an In/Out range.
-4. **Correct Frames:** Paint directly with **Brush (`B`)** or **Eraser (`E`)** (`[` / `]` for size, `Shift+[` / `]` for hardness). Edited frames become **locked** (orange on the timeline) and are never overwritten by re-tracking. Undo/Redo with `Ctrl+Z` / `Ctrl+Y`.
-5. **Refine Matte (Final Quality):** Click **Refine Matte (Final)** in Tools (`Standard 0.42 MP` default or `High Detail 0.94 MP` for close-ups) to generate soft 0–255 alpha mattes for hair and motion blur.
-6. **Export (`Ctrl+E`):** Choose **ProRes 422 HQ gray** (default for DaVinci Resolve), **PNG sequence**, **ProRes 4444 alpha**, **FFV1**, or **Video with matte**.
+## 4. Multi-Subject Layers
+Use the **LAYERS** panel on the left to:
+- Click **`+`** to add a new subject layer, **Rename** to label it, or **Delete** to remove it (also purges its undo history and cached masks).
+- Click the color swatch to customize each layer's overlay tint.
+- Toggle **Vis** (visibility) to include/exclude a layer from viewer overlays and multi-layer exports.
+- Toggle **Lock** to protect a finished layer from accidental brush strokes, prompts, tracking, or re-matting.
 
-## 4. Importing Mattes in DaVinci Resolve
-1. Import both your original source clip and the exported `*_matte_prores422hq_gray.mov` into the **Media Pool**.
-2. Right-click the matte clip in the Media Pool -> **Add as Matte**.
-3. On the **Color** page, right-click the node graph -> **Add Matte** -> select the matte clip and connect its alpha output to your node's key input.
-4. Data levels are full-range `0–1023` (`Auto` in Resolve Clip Attributes) with matching frame count, frame rate, and timecode.
+## 5. Manual Brush, Eraser & Undo
+- Press **`B`** (Brush) or **`E`** (Eraser); adjust size with **`[`** / **`]`** and hardness with **`Shift+[`** / **`Shift+]`**.
+- Manual edits automatically lock that frame so subsequent AI tracking never overwrites your work.
+- **`Ctrl+Z`** / **`Ctrl+Y`** (`Ctrl+Shift+Z`) undoes and redoes mask strokes, range clears, and prompts per layer.
 
-## 5. Essential Shortcuts
-| Shortcut | Action |
-|---|---|
-| `Ctrl+O` / `Ctrl+E` | Open video / Export matte |
-| `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As `.vmt.json` project |
-| `Ctrl+,` | Open Settings |
-| `Space` | Play / Pause |
-| `Left` / `Right` (`Shift` = 10f) | Step frames |
-| `I` / `O` | Set In / Out working range |
-| `T` / `Shift+T` | Track forward / Track span |
-| `B` / `E` | Brush / Eraser (`[` / `]` size, `Shift+[` / `]` hardness) |
-| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
-| `M` / `Z` | Cycle display mode / Zoom fit |
-| `Esc` | Cancel active job |
-| `?` or `F1` | Keyboard Shortcuts cheat sheet |
+## 6. Live Edge Finishing & Soft Matting
+- Adjust **Feather**, **Choke**, **Matte Gamma**, and **De-fringe Preview** in the right-hand **INSPECTOR** panel for real-time non-destructive preview; settings are saved in `.stridit.json` and baked at full resolution on export.
+- Choose **Standard (0.42 MP)**, **High Detail (0.94 MP)**, or **Ultra / Native (2.07 MP)** and click **Refine Matte (Final)** (active layer) or **Refine All Layers** (all visible unlocked layers sequentially).
 
-## 6. Troubleshooting
-- **Copy Diagnostics:** Use **Help -> Copy Diagnostics** to copy a sanitized summary (app/GPU/driver/FFmpeg versions, settings, and recent log tail with user/media paths redacted) to the clipboard.
-- **GPU Disabled:** Confirm you have an NVIDIA GPU with `>= 4 GB VRAM` and driver `>= 560.94`.
-- **Clean Temp Files:** Use **File -> Settings... -> Clean Temp Sessions Now** to remove any orphan session folders.
+## 7. Synchronized Audio Playback
+- Press **`Space`** / **`K`** to play/pause at 1x forward with synchronized audio.
+- Use **`Ctrl+M`** or the **Mute** button and volume slider in the transport bar to control audio (preferences persist across sessions).
+- Stepping (`Left`/`Right`), scrubbing, or shuttle rates (`J`/`L`) mute audio cleanly and resume sync on 1x play.
+
+## 8. Exporting & DaVinci Resolve Workflow
+Press **`Ctrl+E`** (**File → Export...**):
+- **Presets:** ProRes 422 HQ (Grayscale, Resolve default), ProRes 4444 RGBA (16-bit alpha), 16-bit PNG sequence, 8-bit PNG sequence, 32-bit float OpenEXR matte (`grayf32le`) or linear-light RGBA (`gbrapf32le`, `ZIP16`), FFV1 lossless, and H.264 Composite.
+- **Alpha Mode:** Premultiplied (default for ProRes 4444 & OpenEXR RGBA) or Straight (default for PNG). Enable **Foreground Color Decontamination (De-fringe)** to remove background spill on semi-transparent edges.
+- **Layers Scope:** Export **Active Layer**, **Combined (Visible)**, or **Separate per Visible Layer** (disk-space preflight automatically scales by layer count).
+- **Batch Render Queue:** Save your project (`Ctrl+S` → `.stridit.json`), click **Add to Queue...** in Export, and manage overnight jobs in **File → Render Queue...**.
+- **Timeline Markers:** Export Scene Cuts, Flagged Flicker, and Locked Keyframes via **File → Export Markers...** as CMX 3600 EDL or Resolve/FCP XML.
+
+## 9. Keyboard Shortcuts
+Press **`?`** or **`F1`** in StridIt anytime to view the full cheat sheet (`Space`/`K`, `J`/`L`, `Left`/`Right`, `Ctrl+M`, `I`/`O`, `Z`, `1`, `M`, `B`/`E`/`R`, `[`/`]`, `T`/`Shift+T`/`Shift+R`, `Ctrl+Z`/`Ctrl+Y`, `Ctrl+O`/`Ctrl+S`/`Ctrl+E`, `Esc`).
+
+## 10. Troubleshooting
+- **GPU / Driver Warning:** Ensure an NVIDIA GPU with `>= 4 GB` VRAM and driver `>= 560.94` is active.
+- **Diagnostics:** Use **Help → Copy Diagnostics** to copy sanitized system/GPU/log details when filing a bug report.
+- **Legacy Projects:** StridIt `1.0.0` opens legacy `.vmt.json` projects seamlessly and saves in `.stridit.json` v2 format.

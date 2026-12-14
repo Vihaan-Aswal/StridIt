@@ -2,43 +2,51 @@
 
 Every identifier (app name, data folder, executables, installer ID, registry keys,
 log/config/project filenames, and shared-memory prefix) is defined exclusively here so
-that adopting the final name before M6B-02 requires editing only this module.
+that branding changes require editing only this module.
 """
 
 from typing import Final
 
-APP_NAME: Final[str] = "VMT"
-APP_SLUG: Final[str] = "vmt"
-APP_TITLE: Final[str] = "VMT"
-APP_VERSION: Final[str] = "0.4.0"
+APP_NAME: Final[str] = "StridIt"
+APP_SLUG: Final[str] = "stridit"
+APP_TITLE: Final[str] = "StridIt"
+APP_VERSION: Final[str] = "1.0.0"
 NON_COMMERCIAL_NOTICE: Final[str] = "Non-commercial use only."
 
-DATA_DIR_NAME: Final[str] = "VMT"
-DATA_DIR_ENV_VAR: Final[str] = "VMT_DATA_DIR"
+DATA_DIR_NAME: Final[str] = "StridIt"
+DATA_DIR_ENV_VAR: Final[str] = "STRIDIT_DATA_DIR"
+LEGACY_DATA_DIR_ENV_VAR: Final[str] = "VMT_DATA_DIR"
 EDGETAM_CKPT_ENV_VAR: Final[str] = "VMT_EDGETAM_CKPT"
 MATANYONE_E_CKPT_ENV_VAR: Final[str] = "VMT_MATANYONE_E_CKPT"
 FFMPEG_DIR_ENV_VAR: Final[str] = "VMT_FFMPEG_DIR"
 
-UI_EXECUTABLE_NAME: Final[str] = "VMT.exe"
-WORKER_EXECUTABLE_NAME: Final[str] = "vmt-worker.exe"
+UI_EXECUTABLE_NAME: Final[str] = "StridIt.exe"
+WORKER_EXECUTABLE_NAME: Final[str] = "stridit-worker.exe"
 THIRD_PARTY_LICENSES_FILENAME: Final[str] = "THIRD_PARTY_LICENSES.txt"
 PORTABLE_CONFIG_FILENAME: Final[str] = "portable.json"
 
-LOG_FILENAME: Final[str] = "vmt.log"
+LOG_FILENAME: Final[str] = "stridit.log"
 CONFIG_FILENAME: Final[str] = "config.json"
 LOCK_FILENAME: Final[str] = "session.lock"
 MANIFEST_FILENAME: Final[str] = "manifest.json"
-PROJECT_FILE_EXTENSION: Final[str] = ".vmt.json"
+PROJECT_FILE_EXTENSION: Final[str] = ".stridit.json"
+LEGACY_PROJECT_FILE_EXTENSION: Final[str] = ".vmt.json"
+PROJECT_FILE_EXTENSIONS: Final[tuple[str, ...]] = (
+    PROJECT_FILE_EXTENSION,
+    LEGACY_PROJECT_FILE_EXTENSION,
+)
 
-SHM_PREFIX: Final[str] = "vmt"
+SHM_PREFIX: Final[str] = "stridit"
 
-INSTALLER_APP_ID: Final[str] = "VMT"
-REGISTRY_KEY_PATH: Final[str] = r"Software\VMT"
-SHORTCUT_NAME: Final[str] = "VMT"
+INSTALLER_APP_ID: Final[str] = "StridIt"
+REGISTRY_KEY_PATH: Final[str] = r"Software\StridIt"
+SHORTCUT_NAME: Final[str] = "StridIt"
+APP_USER_MODEL_ID: Final[str] = "StridIt.Desktop.App"
+DEFAULT_EXPORTS_DIR_NAME: Final[str] = "StridIt Exports"
 
 
 def shm_block_name(session_id: str, role: str, seq: int) -> str:
-    """Return the canonical shared-memory block name: ``vmt-<session>-<role>-<seq>``.
+    """Return the canonical shared-memory block name: ``<prefix>-<session>-<role>-<seq>``.
 
     Raises:
         ValueError: If ``session_id`` or ``role`` is empty, or ``seq`` is negative.

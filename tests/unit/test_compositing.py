@@ -14,6 +14,7 @@ from vmt.pipeline.compositing import (
     apply_edge_finishing_u8,
     apply_edge_finishing_u16,
     estimate_foreground_rgb,
+    srgb_to_linear_f32,
 )
 
 
@@ -125,8 +126,16 @@ def test_project_edge_settings_roundtrip_and_backward_compat(tmp_path: Path) -> 
 
 def test_png16_sequence_export_bit_depth(tmp_path: Path) -> None:
     import cv2
+    import pytest
 
+    from vmt.core.errors import FfmpegError
     from vmt.pipeline.exporter import ExportConfig, ExportSession
+    from vmt.pipeline.ffmpeg_utils import find_executable
+
+    try:
+        find_executable("ffmpeg")
+    except FfmpegError:
+        pytest.skip("ffmpeg not available on runner")
 
     out_dir = tmp_path / "png16_out"
     cfg = ExportConfig(
@@ -183,3 +192,11 @@ def test_mask_store_multithreaded_rlock_stress(tmp_path: Path) -> None:
     t1.join(timeout=15.0)
     t2.join(timeout=15.0)
     assert errors == []
+
+
+def test_srgb_to_linear_u8_lut_matches_float_formula() -> None:
+    all_u8 = np.arange(256, dtype=np.uint8)
+    from_u8 = srgb_to_linear_f32(all_u8)
+    from_f32 = srgb_to_linear_f32(all_u8.astype(np.float32) * (1.0 / 255.0))
+    assert from_u8.dtype == np.float32
+    assert np.allclose(from_u8, from_f32, atol=1e-7, rtol=0.0)

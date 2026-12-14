@@ -113,3 +113,35 @@ def test_ipc_schema_validation_rejects_bad_inputs() -> None:
                 "count": 0,
             }
         )
+
+
+def test_proxy_and_track_segment_shm_schemas_roundtrip() -> None:
+    from vmt.core.ipc_schemas import MediaProxySegmentShmCmd, TrackOpenSegmentShmCmd
+
+    m_cmd = MediaProxySegmentShmCmd(start=10, count=32, shm_name="vmt_seg", frame_offset=0)
+    assert MediaProxySegmentShmCmd.from_dict(m_cmd.to_dict()) == m_cmd
+
+    t_cmd = TrackOpenSegmentShmCmd(
+        shm_name="vmt_seg",
+        start=10,
+        count=32,
+        total_count=64,
+        frame_offset=0,
+        w=1280,
+        h=720,
+        finalize=False,
+    )
+    assert TrackOpenSegmentShmCmd.from_dict(t_cmd.to_dict()) == t_cmd
+
+    with pytest.raises(BadInputError):
+        TrackOpenSegmentShmCmd.from_dict(
+            {
+                "shm_name": "vmt_seg",
+                "start": 0,
+                "count": 40,
+                "total_count": 32,
+                "frame_offset": 0,
+                "w": 1280,
+                "h": 720,
+            }
+        )

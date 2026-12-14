@@ -483,6 +483,15 @@ def main(argv: list[str] | None = None) -> int:
     multiprocessing.freeze_support()
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
     os.environ.setdefault("QT_MEDIA_BACKEND", "windows")
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            from vmt.core.identity import APP_USER_MODEL_ID
+
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+        except Exception:
+            pass
     _apply_portable_env()
     args = list(sys.argv[1:] if argv is None else argv)
 

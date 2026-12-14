@@ -38,8 +38,11 @@ def test_portable_config_resolution_and_env_precedence(
     marker.write_text(json.dumps({"data_root": str(abs_target)}), encoding="utf-8")
     assert resolve_portable_data_root(exe_dir) == abs_target
 
-    # When frozen without VMT_DATA_DIR, get_data_root() uses portable.json
+    # When frozen without env override, get_data_root() uses portable.json
+    from vmt.core.identity import LEGACY_DATA_DIR_ENV_VAR
+
     monkeypatch.delenv(DATA_DIR_ENV_VAR, raising=False)
+    monkeypatch.delenv(LEGACY_DATA_DIR_ENV_VAR, raising=False)
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(exe_dir / "app.exe"))
     assert get_data_root() == abs_target

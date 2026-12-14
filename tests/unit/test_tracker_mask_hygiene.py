@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from vmt.pipeline.mask_hygiene import clean_binary_mask_u8
+from vmt.pipeline.mask_hygiene import clean_binary_mask_u8, clean_seed_mask_for_matting
 
 
 def test_clean_binary_mask_fills_interior_holes_and_preserves_border_cutouts() -> None:
@@ -53,3 +53,23 @@ def test_clean_binary_mask_preserves_outer_edges_bit_for_bit() -> None:
     mask[40:160, 50:150] = 255
     cleaned = clean_binary_mask_u8(mask)
     assert np.array_equal(cleaned, mask)
+
+
+def test_clean_masks_handle_many_islands_and_holes() -> None:
+    mask = np.zeros((240, 320), dtype=np.uint8)
+    mask[40:200, 60:260] = 255
+    # 50 interior 2x2 holes
+    for i in range(50):
+        y = 50 + (i // 10) * 12
+        x = 70 + (i % 10) * 16
+        mask[y : y + 2, x : x + 2] = 0
+    # 40 tiny 2x2 confetti islands outside
+    for i in range(40):
+        y = 4 + (i // 20) * 10
+        x = 4 + (i % 20) * 14
+        mask[y : y + 2, x : x + 2] = 255
+
+    expected = np.zeros((240, 320), dtype=np.uint8)
+    expected[40:200, 60:260] = 255
+    assert np.array_equal(clean_binary_mask_u8(mask), expected)
+    assert np.array_equal(clean_seed_mask_for_matting(mask), expected)

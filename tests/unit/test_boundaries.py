@@ -22,12 +22,16 @@ FORBIDDEN_APP_IMPORTS = frozenset(
 
 IDENTITY_ONLY_LITERALS = frozenset(
     {
+        "STRIDIT_DATA_DIR",
         "VMT_DATA_DIR",
+        "stridit.log",
         "vmt.log",
         "session.lock",
         "manifest.json",
         "config.json",
         "VMT_SHM_",
+        "StridIt.exe",
+        "stridit-worker.exe",
         "vmt.exe",
         "vmt-worker.exe",
     }

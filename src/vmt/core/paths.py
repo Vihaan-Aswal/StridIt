@@ -1,23 +1,114 @@
-"""Runtime data-root path resolution honoring DATA_DIR_ENV_VAR (CR-03, docs/04 §3, P-17)."""
+"""Runtime 3-tier storage path resolution (CR-03, P-17, v1.0.0).
+
+Resolution priority (never requires admin elevation beside Program Files):
+  1. Environment override (dev/CI/tests): ``DATA_DIR_ENV_VAR`` (or legacy fallback).
+  2. Portable mode: ``portable.json`` beside the frozen executable.
+  3. Installed mode (Windows): per-user ``HKCU\\<REGISTRY_KEY_PATH>`` via stdlib
+     ``winreg``, falling back cleanly to ``%LOCALAPPDATA%\\<DATA_DIR_NAME>``.
+"""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from vmt.core.identity import (
     CONFIG_FILENAME,
     DATA_DIR_ENV_VAR,
     DATA_DIR_NAME,
+    DEFAULT_EXPORTS_DIR_NAME,
+    LEGACY_DATA_DIR_ENV_VAR,
     LOG_FILENAME,
     PORTABLE_CONFIG_FILENAME,
+    REGISTRY_KEY_PATH,
 )
 
+StorageTier = Literal["env", "portable", "installed"]
 
-def resolve_portable_data_root(exe_dir: Path | None = None) -> Path | None:
-    """Return the data root from ``portable.json`` beside the frozen executable, if present."""
+
+@dataclass(frozen=True)
+class StoragePreferences:
+    """Resolved runtime storage directories and active tier."""
+
+    data_dir: Path
+    models_dir: Path
+    default_export_dir: Path
+    tier: StorageTier
+
+
+RegistryReader = Callable[[str], dict[str, str]]
+RegistryWriter = Callable[[str, dict[str, str | None]], bool]
+
+
+def _default_winreg_reader(subkey: str) -> dict[str, str]:
+    if os.name != "nt":
+        return {}
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey) as key:
+            out: dict[str, str] = {}
+            for name in ("DataDir", "ModelsDir", "DefaultExportDir"):
+                try:
+                    val, _ = winreg.QueryValueEx(key, name)
+                    if isinstance(val, str) and val.strip():
+                        out[name] = val.strip()
+                except FileNotFoundError:
+                    continue
+            return out
+    except OSError:
+        return {}
+
+
+def _default_winreg_writer(subkey: str, values: dict[str, str | None]) -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        import winreg
+
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
+            for name, val in values.items():
+                if val is not None and val.strip():
+                    winreg.SetValueEx(key, name, 0, winreg.REG_SZ, val.strip())
+                else:
+                    with contextlib.suppress(FileNotFoundError):
+                        winreg.DeleteValue(key, name)
+        return True
+    except OSError:
+        return False
+
+
+def is_env_storage_override() -> bool:
+    """Return True when an environment data-dir override is active (dev/CI/tests)."""
+    return bool(
+        os.environ.get(DATA_DIR_ENV_VAR, "").strip()
+        or os.environ.get(LEGACY_DATA_DIR_ENV_VAR, "").strip()
+    )
+
+
+def _env_data_root() -> Path | None:
+    for var in (DATA_DIR_ENV_VAR, LEGACY_DATA_DIR_ENV_VAR):
+        override = os.environ.get(var, "").strip()
+        if override:
+            return Path(override).expanduser().resolve()
+    return None
+
+
+def _resolve_relative(raw_val: str, base_dir: Path) -> Path:
+    target = Path(raw_val.strip()).expanduser()
+    if not target.is_absolute():
+        target = base_dir / target
+    return target.resolve()
+
+
+def resolve_portable_config(exe_dir: Path | None = None) -> dict[str, Path] | None:
+    """Return resolved paths from ``portable.json`` beside the frozen executable, if present."""
     if exe_dir is not None:
         base_dir = exe_dir.resolve()
     elif bool(getattr(sys, "frozen", False)):
@@ -34,33 +125,150 @@ def resolve_portable_data_root(exe_dir: Path | None = None) -> Path | None:
         return None
     if not isinstance(raw, dict):
         return None
-    val = raw.get("data_root")
-    if not isinstance(val, str) or not val.strip():
+    data_val = raw.get("data_dir") or raw.get("data_root")
+    if not isinstance(data_val, str) or not data_val.strip():
         return None
-    target = Path(val.strip()).expanduser()
-    if not target.is_absolute():
-        target = base_dir / target
-    return target.resolve()
+    out: dict[str, Path] = {"data_dir": _resolve_relative(data_val, base_dir)}
+    for key in ("models_dir", "default_export_dir"):
+        val = raw.get(key)
+        if isinstance(val, str) and val.strip():
+            out[key] = _resolve_relative(val, base_dir)
+    return out
 
 
-def get_data_root() -> Path:
-    """Return the runtime data root directory.
+def resolve_portable_data_root(exe_dir: Path | None = None) -> Path | None:
+    """Return the data root from ``portable.json`` beside the frozen executable, if present."""
+    cfg = resolve_portable_config(exe_dir=exe_dir)
+    return cfg["data_dir"] if cfg is not None else None
 
-    Priority:
-      1. ``DATA_DIR_ENV_VAR`` when set and non-empty.
-      2. ``portable.json`` beside the frozen executable (standalone portable mode).
-      3. ``%LOCALAPPDATA%\\<DATA_DIR_NAME>``.
+
+def read_registry_storage_prefs(
+    *,
+    reader: RegistryReader | None = None,
+) -> dict[str, str]:
+    """Read per-user storage overrides from ``HKCU\\<REGISTRY_KEY_PATH>``."""
+    fn = reader if reader is not None else _default_winreg_reader
+    return fn(REGISTRY_KEY_PATH)
+
+
+def write_registry_storage_prefs(
+    *,
+    data_dir: str | None = None,
+    models_dir: str | None = None,
+    default_export_dir: str | None = None,
+    writer: RegistryWriter | None = None,
+) -> bool:
+    """Persist installed-mode storage overrides to ``HKCU\\<REGISTRY_KEY_PATH>``.
+
+    Strictly a no-op (returns ``False``) when an env override or ``portable.json``
+    is active and no explicit test ``writer`` is injected, preventing dev/test
+    runs from ever mutating the host PC's live registry.
     """
-    override = os.environ.get(DATA_DIR_ENV_VAR, "").strip()
-    if override:
-        return Path(override).expanduser().resolve()
-    portable = resolve_portable_data_root()
-    if portable is not None:
-        return portable
+    if writer is None and (is_env_storage_override() or resolve_portable_config() is not None):
+        return False
+    fn = writer if writer is not None else _default_winreg_writer
+    return fn(
+        REGISTRY_KEY_PATH,
+        {
+            "DataDir": data_dir,
+            "ModelsDir": models_dir,
+            "DefaultExportDir": default_export_dir,
+        },
+    )
+
+
+def _default_installed_data_root() -> Path:
     local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
     if local_app_data:
         return (Path(local_app_data) / DATA_DIR_NAME).resolve()
     return (Path.home() / "AppData" / "Local" / DATA_DIR_NAME).resolve()
+
+
+def _default_user_export_dir() -> Path:
+    videos = Path.home() / "Videos"
+    if videos.is_dir():
+        return (videos / DEFAULT_EXPORTS_DIR_NAME).resolve()
+    return (Path.home() / DEFAULT_EXPORTS_DIR_NAME).resolve()
+
+
+def resolve_storage_preferences(
+    *,
+    configured_models_dir: str | None = None,
+    configured_export_dir: str | None = None,
+    exe_dir: Path | None = None,
+    registry_reader: RegistryReader | None = None,
+) -> StoragePreferences:
+    """Resolve all 3 storage folders and active tier deterministically."""
+    env_root = _env_data_root()
+    if env_root is not None:
+        models = (
+            Path(configured_models_dir).expanduser().resolve()
+            if configured_models_dir
+            else (env_root / "models")
+        )
+        exports = (
+            Path(configured_export_dir).expanduser().resolve()
+            if configured_export_dir
+            else _default_user_export_dir()
+        )
+        return StoragePreferences(
+            data_dir=env_root,
+            models_dir=models,
+            default_export_dir=exports,
+            tier="env",
+        )
+
+    portable = resolve_portable_config(exe_dir=exe_dir)
+    if portable is not None:
+        data_dir = portable["data_dir"]
+        models = (
+            Path(configured_models_dir).expanduser().resolve()
+            if configured_models_dir
+            else portable.get("models_dir", data_dir / "models")
+        )
+        exports = (
+            Path(configured_export_dir).expanduser().resolve()
+            if configured_export_dir
+            else portable.get("default_export_dir", data_dir / "exports")
+        )
+        return StoragePreferences(
+            data_dir=data_dir,
+            models_dir=models,
+            default_export_dir=exports,
+            tier="portable",
+        )
+
+    reg = read_registry_storage_prefs(reader=registry_reader)
+    data_dir = (
+        Path(reg["DataDir"]).expanduser().resolve()
+        if "DataDir" in reg
+        else _default_installed_data_root()
+    )
+    if configured_models_dir:
+        models = Path(configured_models_dir).expanduser().resolve()
+    elif "ModelsDir" in reg:
+        models = Path(reg["ModelsDir"]).expanduser().resolve()
+    else:
+        models = data_dir / "models"
+
+    if configured_export_dir:
+        exports = Path(configured_export_dir).expanduser().resolve()
+    elif "DefaultExportDir" in reg:
+        exports = Path(reg["DefaultExportDir"]).expanduser().resolve()
+    else:
+        exports = _default_user_export_dir()
+
+    return StoragePreferences(
+        data_dir=data_dir,
+        models_dir=models,
+        default_export_dir=exports,
+        tier="installed",
+    )
+
+
+def get_data_root() -> Path:
+    """Return the runtime data root directory."""
+    return resolve_storage_preferences().data_dir
 
 
 def get_config_path() -> Path:
@@ -90,6 +298,11 @@ def get_sessions_dir() -> Path:
 
 def get_models_dir(configured_models_dir: str | None = None) -> Path:
     """Return the models directory, defaulting to ``<data_root>\\models``."""
-    if configured_models_dir:
-        return Path(configured_models_dir).expanduser().resolve()
-    return get_data_root() / "models"
+    return resolve_storage_preferences(configured_models_dir=configured_models_dir).models_dir
+
+
+def get_default_export_dir(configured_export_dir: str | None = None) -> Path:
+    """Return the default export directory."""
+    return resolve_storage_preferences(
+        configured_export_dir=configured_export_dir
+    ).default_export_dir

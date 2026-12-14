@@ -155,6 +155,100 @@ class MediaProxySegmentCmd:
 
 
 @dataclass(frozen=True)
+class MediaProxySegmentShmCmd:
+    start: int
+    count: int
+    shm_name: str
+    frame_offset: int = 0
+    max_h: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "start": self.start,
+            "count": self.count,
+            "shm_name": self.shm_name,
+            "frame_offset": self.frame_offset,
+        }
+        if self.max_h is not None:
+            out["max_h"] = self.max_h
+        return out
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> MediaProxySegmentShmCmd:
+        start = _req_int(d, "start")
+        count = _req_int(d, "count")
+        frame_offset = _req_int(d, "frame_offset") if "frame_offset" in d else 0
+        if start < 0 or count < 1 or frame_offset < 0:
+            raise BadInputError("IPC media.proxy_segment_shm start/count/frame_offset invalid")
+        raw_max_h = d.get("max_h")
+        max_h: int | None = None
+        if raw_max_h is not None:
+            if isinstance(raw_max_h, bool) or not isinstance(raw_max_h, int) or raw_max_h < 2:
+                raise BadInputError("IPC field 'max_h' must be an integer >= 2")
+            max_h = raw_max_h
+        return cls(
+            start=start,
+            count=count,
+            shm_name=_req_str(d, "shm_name"),
+            frame_offset=frame_offset,
+            max_h=max_h,
+        )
+
+
+@dataclass(frozen=True)
+class TrackOpenSegmentShmCmd:
+    shm_name: str
+    start: int
+    count: int
+    total_count: int
+    frame_offset: int
+    w: int
+    h: int
+    finalize: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "shm_name": self.shm_name,
+            "start": self.start,
+            "count": self.count,
+            "total_count": self.total_count,
+            "frame_offset": self.frame_offset,
+            "w": self.w,
+            "h": self.h,
+            "finalize": self.finalize,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> TrackOpenSegmentShmCmd:
+        start = _req_int(d, "start")
+        count = _req_int(d, "count")
+        total_count = _req_int(d, "total_count")
+        frame_offset = _req_int(d, "frame_offset")
+        w = _req_int(d, "w")
+        h = _req_int(d, "h")
+        if (
+            start < 0
+            or count < 1
+            or total_count < 1
+            or frame_offset < 0
+            or (frame_offset + count) > total_count
+            or w < 2
+            or h < 2
+        ):
+            raise BadInputError("IPC track.open_segment_shm dimensions/range invalid")
+        return cls(
+            shm_name=_req_str(d, "shm_name"),
+            start=start,
+            count=count,
+            total_count=total_count,
+            frame_offset=frame_offset,
+            w=w,
+            h=h,
+            finalize=bool(d.get("finalize", True)),
+        )
+
+
+@dataclass(frozen=True)
 class MediaCropChunkShmCmd:
     start: int
     count: int
