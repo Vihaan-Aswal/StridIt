@@ -584,7 +584,16 @@ def test_vram_guard_nvml_init_called_once(monkeypatch: pytest.MonkeyPatch) -> No
 def test_tracker_open_segment_shm_multibatch_ingestion() -> None:
     """Run in subprocess so the main unit-test process never imports torch."""
     code = (
-        "import os, numpy as np, torch\n"
+        "import os, sys, types, numpy as np, torch\n"
+        "try:\n"
+        "    import sam2.sam2_video_predictor  # noqa: F401\n"
+        "except ImportError:\n"
+        "    sam2_pkg = types.ModuleType('sam2')\n"
+        "    sam2_vp_mod = types.ModuleType('sam2.sam2_video_predictor')\n"
+        "    sam2_vp_mod.load_video_frames = lambda **_kw: None\n"
+        "    sam2_pkg.sam2_video_predictor = sam2_vp_mod\n"
+        "    sys.modules['sam2'] = sam2_pkg\n"
+        "    sys.modules['sam2.sam2_video_predictor'] = sam2_vp_mod\n"
         "from vmt.core.protocol import make_command\n"
         "from vmt.core.shm import ShmChunkBuffer\n"
         "from vmt.workers.tracker import TrackerWorker\n"
