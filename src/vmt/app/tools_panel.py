@@ -32,6 +32,7 @@ class ToolsPanel(QFrame):
     track_forward_clicked = Signal()
     cancel_track_clicked = Signal()
     refine_matte_clicked = Signal()
+    refine_all_layers_clicked = Signal()
     preview_matte_clicked = Signal()
     cancel_matte_clicked = Signal()
     matting_quality_changed = Signal(float)
@@ -193,6 +194,13 @@ class ToolsPanel(QFrame):
         self.refine_matte_btn.clicked.connect(self.refine_matte_clicked.emit)
         layout.addWidget(self.refine_matte_btn)
 
+        self.refine_all_layers_btn = QPushButton("Refine All Layers", content)
+        self.refine_all_layers_btn.setToolTip(
+            "Refine Final Quality mattes for all visible, unlocked layers (sequentially)"
+        )
+        self.refine_all_layers_btn.clicked.connect(self.refine_all_layers_clicked.emit)
+        layout.addWidget(self.refine_all_layers_btn)
+
         self.preview_matte_btn = QPushButton("Preview Matte (24f)", content)
         self.preview_matte_btn.setToolTip(
             "Preview Final Quality matting on 24 frames starting from current frame (FR-F05)"
@@ -322,6 +330,7 @@ class ToolsPanel(QFrame):
             self.track_forward_btn,
             self.matte_quality_combo,
             self.refine_matte_btn,
+            self.refine_all_layers_btn,
             self.preview_matte_btn,
         ):
             w.setEnabled(can_ai)

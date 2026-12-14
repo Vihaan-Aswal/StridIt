@@ -49,3 +49,46 @@ def should_admit_to_memory(
         state.ema_area = 0.8 * state.ema_area + 0.2 * float(area_px)
     state.admitted_count += 1
     return True, "ok"
+
+
+class PerObjectMemoryGate:
+    """Per-``obj_id`` memory-gate states (v0.4 Stage 3B).
+
+    Each subject keeps its own EMA area baseline, so one subject occluding or
+    exiting never rejects another subject's frames. A single-subject run uses
+    only ``obj_id=1`` and behaves identically to :func:`should_admit_to_memory`.
+    """
+
+    def __init__(self) -> None:
+        self._states: dict[int, MemoryGateState] = {}
+
+    def state_for(self, obj_id: int) -> MemoryGateState:
+        if not isinstance(obj_id, int) or isinstance(obj_id, bool) or obj_id < 1:
+            raise ValueError(f"obj_id must be >= 1, got {obj_id!r}")
+        state = self._states.get(obj_id)
+        if state is None:
+            state = MemoryGateState()
+            self._states[obj_id] = state
+        return state
+
+    def should_admit(
+        self,
+        obj_id: int,
+        *,
+        frame_luma_mean: float | None,
+        area_px: int,
+        max_logit: float,
+        black_luma_threshold: float = DEFAULT_BLACK_FRAME_LUMA,
+        collapse_ratio: float = DEFAULT_COLLAPSE_RATIO,
+    ) -> tuple[bool, str]:
+        return should_admit_to_memory(
+            frame_luma_mean=frame_luma_mean,
+            area_px=area_px,
+            max_logit=max_logit,
+            state=self.state_for(obj_id),
+            black_luma_threshold=black_luma_threshold,
+            collapse_ratio=collapse_ratio,
+        )
+
+    def obj_ids(self) -> tuple[int, ...]:
+        return tuple(sorted(self._states))

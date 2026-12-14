@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Literal
@@ -49,6 +50,7 @@ from PySide6.QtWidgets import (
 )
 
 from vmt.app.about_dialog import AboutDialog
+from vmt.app.audio_player import AudioPlayer
 from vmt.app.controllers.batch_controller import BatchController
 from vmt.app.controllers.edit_controller import EditController
 from vmt.app.controllers.export_controller import ExportController
@@ -64,6 +66,8 @@ from vmt.app.controllers.shell_builder import (
 from vmt.app.controllers.track_controller import TrackController
 from vmt.app.export_dialog import ExportRequest
 from vmt.app.inspector import InspectorPanel
+from vmt.app.layers_panel import LayersPanel
+from vmt.app.marker_export_dialog import MarkerExportDialog
 from vmt.app.media_bridge import MediaBridge
 from vmt.app.model_manager_dialog import ModelManagerDialog
 from vmt.app.playback import PlaybackController
@@ -91,7 +95,20 @@ from vmt.core.jobs import JobContext, JobManager, ThermalSlowdownMonitor
 from vmt.core.protocol import Message
 from vmt.core.supervisor import WorkerSupervisor
 from vmt.core.workspace import SessionHandle, WorkspaceManager
-from vmt.pipeline.batch_queue import BatchJob, cast_alpha_mode, cast_batch_mode, cast_mode
+from vmt.pipeline.batch_queue import (
+    BatchJob,
+    cast_alpha_mode,
+    cast_batch_mode,
+    cast_layer_scope,
+    cast_mode,
+    parse_target_obj_ids,
+)
+from vmt.pipeline.markers import (
+    TimelineMarker,
+    build_markers,
+    write_markers_edl,
+    write_markers_xml,
+)
 from vmt.pipeline.mask_edit import (
     BatchMaskEdit,
     EditTarget,
@@ -102,8 +119,11 @@ from vmt.pipeline.mask_store import MaskStore
 from vmt.pipeline.project import (
     PROJECT_EXT,
     ProjectMediaRef,
+    SubjectLayer,
     VmtProject,
     clear_autosave,
+    default_subject_layer,
+    resolve_active_obj_id,
 )
 from vmt.pipeline.proxy import compute_proxy_dimensions
 from vmt.pipeline.segments import (
@@ -216,6 +236,7 @@ class MainWindow(QMainWindow):
     save_project_as_action: QAction
     close_clip_action: QAction
     export_action: QAction
+    export_markers_action: QAction
     render_queue_action: QAction
     settings_action: QAction
     undo_action: QAction
@@ -240,6 +261,11 @@ class MainWindow(QMainWindow):
     copy_diagnostics_action: QAction
     about_action: QAction
     gpu_label: QLabel
+    layers_panel: LayersPanel
+    tools_panel: ToolsPanel
+    viewer_panel: ViewerWidget
+    inspector_panel: InspectorPanel
+    timeline_bar: TimelineWidget
     _shortcuts: list[QShortcut]
 
     def __init__(
@@ -278,7 +304,7 @@ class MainWindow(QMainWindow):
         self._enable_prewarm = enable_prewarm
         self._prewarm_cancel_event = threading.Event()
         self._prewarm_thread: threading.Thread | None = None
-        self._dirty_matte_frames: set[int] = set()
+        self._dirty_matte_frames: set[tuple[int, int]] = set()
         self._last_matted_budget_mp: float | None = None
         self._active_session: SessionHandle | None = None
         self._cleaned_up = False
@@ -291,11 +317,22 @@ class MainWindow(QMainWindow):
         self._active_job_id: str | None = None
         self.ai_disabled_reason: str | None = _compute_ai_gate_reason(self.hardware)
         self._mask_store: MaskStore | None = None
+        self._active_obj_id: int = 1
+        self._subject_layers: tuple[SubjectLayer, ...] = (default_subject_layer(1),)
         self._frame_prompts: dict[
             int, tuple[list[tuple[float, float, int]], tuple[float, float, float, float] | None]
         ] = {}
         self._frame_seed_masks: dict[int, NDArray[np.uint8]] = {}
         self._strip_states: dict[int, str] = {}
+        # Per-object stashes for non-active layers (active dicts above stay int-keyed).
+        self._prompts_by_obj: dict[
+            int,
+            dict[
+                int, tuple[list[tuple[float, float, int]], tuple[float, float, float, float] | None]
+            ],
+        ] = {}
+        self._seeds_by_obj: dict[int, dict[int, NDArray[np.uint8]]] = {}
+        self._strip_by_obj: dict[int, dict[int, str]] = {}
         self._loaded_tracker_seg: tuple[int, int] | None = None
         self._last_track_preview_t: float = 0.0
         self._cached_media_ref: ProjectMediaRef | None = None
@@ -327,6 +364,7 @@ class MainWindow(QMainWindow):
         self._matte_user_scrubbed: bool = False
         self._undo_stack = MaskUndoStack()
         self._pre_stroke_mask: NDArray[np.uint8] | None = None
+        self._pre_stroke_obj_id: int = 1
         self._pre_stroke_target: EditTarget = "mask"
         self._pre_stroke_key_flag: str | None = None
         self._pre_stroke_strip_state: str | None = None
@@ -342,6 +380,12 @@ class MainWindow(QMainWindow):
 
         self.media_bridge = MediaBridge(self.supervisor, parent=self)
         self.playback = PlaybackController(parent=self)
+        self.audio_player = AudioPlayer(
+            parent=self,
+            volume=self.config.audio_volume,
+            muted=self.config.audio_muted,
+        )
+        self.playback.attach_audio_player(self.audio_player)
 
         self._thermal_monitor = ThermalSlowdownMonitor()
         self.edit_ctrl = EditController(self)
@@ -357,7 +401,10 @@ class MainWindow(QMainWindow):
         self._build_status_bar()
         self._wire_signals()
         self._wire_shortcuts()
+        self.timeline_bar.set_audio_muted(self.config.audio_muted)
+        self.timeline_bar.set_audio_volume(round(self.config.audio_volume * 100))
         self.tools_panel.set_ai_enabled(self.hardware.ai_ready, self.ai_disabled_reason)
+        self._set_subject_layers(self._subject_layers, self._active_obj_id, mark_dirty=False)
         self.update_power_status(self.hardware.power_source)
         if self._show_error_dialogs:
             QTimer.singleShot(250, self._check_models_on_startup)
@@ -376,10 +423,17 @@ class MainWindow(QMainWindow):
 
         splitter = QSplitter(Qt.Orientation.Horizontal, central)
         self.tools_panel = ToolsPanel(central)
+        self.layers_panel = LayersPanel(central)
+        left_column = QWidget(central)
+        left_layout = QVBoxLayout(left_column)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(6)
+        left_layout.addWidget(self.tools_panel, stretch=3)
+        left_layout.addWidget(self.layers_panel, stretch=2)
         self.viewer_panel = ViewerWidget(central)
         self.inspector_panel = InspectorPanel(central)
 
-        splitter.addWidget(self.tools_panel)
+        splitter.addWidget(left_column)
         splitter.addWidget(self.viewer_panel)
         splitter.addWidget(self.inspector_panel)
         splitter.setStretchFactor(0, 1)
@@ -434,6 +488,114 @@ class MainWindow(QMainWindow):
 
     def _wire_shortcuts(self) -> None:
         wire_shortcuts(self)
+
+    # -- multi-subject layer state (v0.4 Stage 3C, P6) ------------------------
+
+    def _active_layer(self) -> SubjectLayer | None:
+        for layer in self._subject_layers:
+            if layer.obj_id == self._active_obj_id:
+                return layer
+        return None
+
+    def _stash_active_layer_state(
+        self, old_obj_id: int, new_obj_id: int, *, discard_old: bool = False
+    ) -> None:
+        if old_obj_id == new_obj_id:
+            return
+        if not discard_old:
+            self._prompts_by_obj[old_obj_id] = self._frame_prompts
+            self._seeds_by_obj[old_obj_id] = self._frame_seed_masks
+            self._strip_by_obj[old_obj_id] = self._strip_states
+        self._frame_prompts = self._prompts_by_obj.pop(new_obj_id, {})
+        self._frame_seed_masks = self._seeds_by_obj.pop(new_obj_id, {})
+        self._strip_states = dict(self._strip_by_obj.pop(new_obj_id, {}))
+        if self._mask_store is not None:
+            for frame_idx, flag in self._mask_store.list_states(obj_id=new_obj_id).items():
+                self._strip_states.setdefault(frame_idx, flag)
+
+    def _set_subject_layers(
+        self,
+        layers: tuple[SubjectLayer, ...],
+        active_obj_id: int,
+        *,
+        mark_dirty: bool = True,
+    ) -> None:
+        """Sync panel/viewer/timeline/strip to ``layers`` + resolved active layer."""
+        resolved_layers = tuple(layers) if layers else (default_subject_layer(1),)
+        resolved_active = resolve_active_obj_id(resolved_layers, active_obj_id)
+        old_active = self._active_obj_id
+        self._stash_active_layer_state(
+            old_active,
+            resolved_active,
+            discard_old=old_active not in {layer.obj_id for layer in resolved_layers},
+        )
+        self._subject_layers = resolved_layers
+        self._active_obj_id = resolved_active
+        if hasattr(self, "layers_panel"):
+            self.layers_panel.set_layers(resolved_layers, resolved_active)
+        if hasattr(self, "timeline_bar"):
+            active_layer = self._active_layer()
+            if active_layer is not None:
+                self.timeline_bar.set_active_layer(active_layer.name, active_layer.color_rgb)
+            self.timeline_bar.strip.set_frame_states(self._strip_states)
+        if hasattr(self, "viewer_panel"):
+            self.viewer_panel.set_subject_layers(resolved_layers, resolved_active)
+        if mark_dirty and self.current_source_info is not None:
+            self._project_dirty = True
+        self._refresh_viewer_layers_current()
+
+    def _refresh_viewer_layers_current(self) -> None:
+        """Push active + visible-inactive masks for the displayed frame to the viewer."""
+        if not hasattr(self, "viewer_panel") or not self.viewer_panel.has_frame:
+            return
+        index = self.viewer_panel.current_index
+        if index < 0:
+            return
+        active_mask: NDArray[np.uint8] | None = None
+        inactive: dict[int, NDArray[np.uint8]] = {}
+        if self._mask_store is not None:
+            active_mask = self._mask_store.get_alpha(index, obj_id=self._active_obj_id)
+            if active_mask is None:
+                active_mask = self._mask_store.get_mask(index, obj_id=self._active_obj_id)
+            for layer in self._subject_layers:
+                if not layer.visible or layer.obj_id == self._active_obj_id:
+                    continue
+                layer_mask = self._mask_store.get_alpha(index, obj_id=layer.obj_id)
+                if layer_mask is None:
+                    layer_mask = self._mask_store.get_mask(index, obj_id=layer.obj_id)
+                if layer_mask is not None:
+                    inactive[layer.obj_id] = layer_mask
+        pts, box = self._frame_prompts.get(index, ([], None))
+        self.viewer_panel.set_inactive_layer_masks(inactive)
+        self.viewer_panel.set_mask(active_mask)
+        self.viewer_panel.set_prompts(pts, box, frame_index=index)
+
+    def _on_layers_changed(self, layers_obj: object, active_obj_id: int) -> None:
+        layers: tuple[SubjectLayer, ...] = layers_obj  # type: ignore[assignment]
+        self._set_subject_layers(tuple(layers), int(active_obj_id))
+
+    def _on_layer_deleted(self, obj_id: int) -> None:
+        if self._mask_store is not None:
+            self._mask_store.delete_object(obj_id)
+        self._prompts_by_obj.pop(obj_id, None)
+        self._seeds_by_obj.pop(obj_id, None)
+        self._strip_by_obj.pop(obj_id, None)
+        self._dirty_matte_frames = {ref for ref in self._dirty_matte_frames if ref[0] != obj_id}
+        self._undo_stack.remove_obj_id(obj_id)
+
+    def _reset_subject_layers(self) -> None:
+        self._active_obj_id = 1
+        self._prompts_by_obj.clear()
+        self._seeds_by_obj.clear()
+        self._strip_by_obj.clear()
+        self._frame_prompts.clear()
+        self._frame_seed_masks.clear()
+        self._strip_states.clear()
+        self._set_subject_layers((default_subject_layer(1),), 1, mark_dirty=False)
+
+    def refine_all_layers(self) -> str:
+        """Refine mattes for all visible, unlocked layers sequentially (Stage 3C)."""
+        return self.start_matting(refine_all_layers=True)
 
     def _on_open_dialog(self) -> None:
         selected, _ = QFileDialog.getOpenFileName(
@@ -595,9 +757,15 @@ class MainWindow(QMainWindow):
         self.out_frame = None
         self.playback.configure(frame_count, fps)
         self.timeline_bar.configure(frame_count, fps)
+        raw_path = info.get("path")
+        if isinstance(raw_path, str) and raw_path:
+            self.audio_player.load_source(raw_path)
+        else:
+            self.audio_player.unload()
         self.inspector_panel.set_source_info(info)
         self.close_clip_action.setEnabled(True)
         self.export_action.setEnabled(True)
+        self.export_markers_action.setEnabled(True)
         self.save_project_action.setEnabled(True)
         self.save_project_as_action.setEnabled(True)
         self.jobs_label.setText("JOBS: idle")
@@ -621,6 +789,7 @@ class MainWindow(QMainWindow):
             self._mask_store = MaskStore(self._active_session.session_dir, width=pw, height=ph)
         else:
             self._mask_store = None
+        self._reset_subject_layers()
         self.tools_panel.set_clip_loaded(frame_count > 0)
         self.tools_panel.set_matting_budget_mp(self.config.matting_budget_mp)
         self._on_tool_selected("point")
@@ -676,6 +845,29 @@ class MainWindow(QMainWindow):
         self.viewer_panel.set_prompts(pts, box, frame_index=index)
         self.media_bridge.request_frame(index)
 
+    def _persist_audio_config(self) -> None:
+        try:
+            save_config(self.config)
+        except OSError:
+            logger.exception("Failed to persist audio settings")
+
+    def _on_audio_mute_toggled(self, muted: bool) -> None:
+        self.config = replace(self.config, audio_muted=bool(muted))
+        self._persist_audio_config()
+        self.audio_player.set_muted(bool(muted))
+        self.timeline_bar.set_audio_muted(bool(muted))
+        if not muted and self.playback.is_playing and self.playback.playback_rate == 1.0:
+            self.audio_player.play(self.playback.current_frame / self.playback.fps)
+
+    def toggle_audio_mute(self) -> None:
+        self._on_audio_mute_toggled(not self.config.audio_muted)
+
+    def _on_audio_volume_changed(self, value: int) -> None:
+        volume = max(0.0, min(1.0, value / 100.0))
+        self.config = replace(self.config, audio_volume=volume)
+        self._persist_audio_config()
+        self.audio_player.set_volume(volume)
+
     def _on_playback_frame_requested(self, index: int) -> None:
         self.timeline_bar.set_current_frame(index)
         pts, box = self._frame_prompts.get(index, ([], None))
@@ -685,12 +877,21 @@ class MainWindow(QMainWindow):
     def _on_frame_ready(self, index: int, image: QImage, latency_ms: float) -> None:
         self.last_frame_latency_ms = latency_ms
         mask_u8: NDArray[np.uint8] | None = None
+        inactive_masks: dict[int, NDArray[np.uint8]] = {}
         if self._mask_store is not None:
-            mask_u8 = self._mask_store.get_alpha(index)
+            mask_u8 = self._mask_store.get_alpha(index, obj_id=self._active_obj_id)
             if mask_u8 is None:
-                mask_u8 = self._mask_store.get_mask(index)
+                mask_u8 = self._mask_store.get_mask(index, obj_id=self._active_obj_id)
+            for layer in self._subject_layers:
+                if not layer.visible or layer.obj_id == self._active_obj_id:
+                    continue
+                layer_mask = self._mask_store.get_alpha(index, obj_id=layer.obj_id)
+                if layer_mask is None:
+                    layer_mask = self._mask_store.get_mask(index, obj_id=layer.obj_id)
+                if layer_mask is not None:
+                    inactive_masks[layer.obj_id] = layer_mask
         pts, box = self._frame_prompts.get(index, ([], None))
-        self.viewer_panel.set_frame(index, image, mask_u8=mask_u8)
+        self.viewer_panel.set_frame(index, image, mask_u8=mask_u8, inactive_masks=inactive_masks)
         self.viewer_panel.set_prompts(pts, box, frame_index=index)
 
     def _on_reveal_export(self) -> None:
@@ -765,6 +966,7 @@ class MainWindow(QMainWindow):
         """Close the active clip and remove its ephemeral session (FR-S01)."""
         self.track_ctrl.cancel_prewarm(wait_timeout=1.5)
         self.playback.reset()
+        self.audio_player.unload()
         self.timeline_bar.reset()
         self.viewer_panel.clear()
         self.inspector_panel.clear()
@@ -784,6 +986,7 @@ class MainWindow(QMainWindow):
         self._last_matted_budget_mp = None
         self.reveal_export_btn.setVisible(False)
         self._undo_stack.clear()
+        self._reset_subject_layers()
         self._loaded_tracker_seg = None
         self._active_track_write_bounds = None
         self._cached_media_ref = None
@@ -796,6 +999,7 @@ class MainWindow(QMainWindow):
         self.out_frame = None
         self.close_clip_action.setEnabled(False)
         self.export_action.setEnabled(False)
+        self.export_markers_action.setEnabled(False)
         self.save_project_action.setEnabled(False)
         self.save_project_as_action.setEnabled(False)
         self.tools_panel.set_clip_loaded(False)
@@ -826,8 +1030,10 @@ class MainWindow(QMainWindow):
         idx: int,
         pts: list[tuple[float, float, int]],
         box: tuple[float, float, float, float] | None,
+        *,
+        obj_id: int | None = None,
     ) -> None:
-        return self.edit_ctrl._apply_prompt_state(idx, pts, box)
+        return self.edit_ctrl._apply_prompt_state(idx, pts, box, obj_id=obj_id)
 
     def _apply_patch_record(
         self, rec: MaskPatchEdit, *, reverse: bool
@@ -892,8 +1098,12 @@ class MainWindow(QMainWindow):
         job_name: str,
         steps: list[tuple[SegmentPlan, int, tuple[int, int]]],
         total_display_frames: int,
+        *,
+        active_obj_id: int = 1,
     ) -> str:
-        return self.track_ctrl._launch_tracking_job(job_name, steps, total_display_frames)
+        return self.track_ctrl._launch_tracking_job(
+            job_name, steps, total_display_frames, active_obj_id=active_obj_id
+        )
 
     def _on_prompt_mask_ui(self, frame_idx: int, mask_obj: object) -> None:
         return self.track_ctrl._on_prompt_mask_ui(frame_idx, mask_obj)
@@ -926,6 +1136,7 @@ class MainWindow(QMainWindow):
         run_id: int | None = None,
         on_finalized_frame: Callable[[int, NDArray[np.uint8]], None] | None = None,
         chunk_local_dirty: bool = False,
+        obj_id: int = 1,
     ) -> tuple[int, bool]:
         return self.matte_ctrl._run_matting_range_blocking(
             ctx,
@@ -939,10 +1150,13 @@ class MainWindow(QMainWindow):
             run_id=run_id,
             on_finalized_frame=on_finalized_frame,
             chunk_local_dirty=chunk_local_dirty,
+            obj_id=obj_id,
         )
 
-    def preview_matte_24f(self, *, count: int = 24, budget_mp: float | None = None) -> str:
-        return self.matte_ctrl.preview_matte_24f(count=count, budget_mp=budget_mp)
+    def preview_matte_24f(
+        self, *, count: int = 24, budget_mp: float | None = None, obj_id: int | None = None
+    ) -> str:
+        return self.matte_ctrl.preview_matte_24f(count=count, budget_mp=budget_mp, obj_id=obj_id)
 
     def start_matting(
         self,
@@ -950,8 +1164,16 @@ class MainWindow(QMainWindow):
         end_frame: int | None = None,
         *,
         budget_mp: float | None = None,
+        obj_id: int | None = None,
+        refine_all_layers: bool = False,
     ) -> str:
-        return self.matte_ctrl.start_matting(start_frame, end_frame, budget_mp=budget_mp)
+        return self.matte_ctrl.start_matting(
+            start_frame,
+            end_frame,
+            budget_mp=budget_mp,
+            obj_id=obj_id,
+            refine_all_layers=refine_all_layers,
+        )
 
     def _on_matte_frame_ui(self, run_id: int, frame_idx: int, alpha_obj: object) -> None:
         return self.matte_ctrl._on_matte_frame_ui(run_id, frame_idx, alpha_obj)
@@ -967,6 +1189,65 @@ class MainWindow(QMainWindow):
 
     def _on_export_dialog(self) -> None:
         return self.export_ctrl._on_export_dialog()
+
+    def _collect_timeline_markers(self) -> list[TimelineMarker]:
+        """Collect scene cuts, flicker flags, and locked keyframes (P12)."""
+        locked: list[int] = []
+        if self._mask_store is not None:
+            locked = [
+                frame
+                for frame, state in sorted(
+                    self._mask_store.list_states(obj_id=self._active_obj_id).items()
+                )
+                if state == "locked"
+            ]
+        return build_markers(
+            scene_cuts=self._scene_cuts,
+            flicker_frames=self._flagged_frames,
+            locked_frames=locked,
+        )
+
+    def _on_export_markers_dialog(self) -> None:
+        if self.current_source_info is None:
+            self.statusBar().showMessage("Open a clip before exporting markers.", 3500)
+            return
+        dialog = MarkerExportDialog(self._collect_timeline_markers(), parent=self)
+        if dialog.exec() != MarkerExportDialog.DialogCode.Accepted:
+            return
+        selected = dialog.selected_markers()
+        if not selected:
+            self.statusBar().showMessage("No markers selected to export.", 3500)
+            return
+        export_format = dialog.selected_format()
+        src_path = Path(str(self.current_source_info.get("path", "source")))
+        suffix = ".xml" if export_format == "xml" else ".edl"
+        filter_text = (
+            "Resolve/FCP XML (*.xml)" if export_format == "xml" else "CMX 3600 EDL (*.edl)"
+        )
+        chosen, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Markers",
+            str(src_path.parent / f"{src_path.stem}_markers{suffix}"),
+            filter_text,
+        )
+        if not chosen:
+            return
+        dest = Path(chosen)
+        if dest.suffix.lower() != suffix:
+            dest = dest.with_suffix(suffix)
+        fps = _parse_fps(self.current_source_info)
+        raw_tc = self.current_source_info.get("timecode")
+        start_tc = raw_tc if isinstance(raw_tc, str) else None
+        try:
+            if export_format == "xml":
+                write_markers_xml(dest, selected, fps, start_tc)
+            else:
+                write_markers_edl(dest, selected, fps, start_tc)
+        except (OSError, ValueError):
+            logger.exception("Marker export failed for %s", dest)
+            self.statusBar().showMessage(f"Marker export failed: {dest}", 5000)
+            return
+        self.statusBar().showMessage(f"Exported {len(selected)} marker(s) to {dest}", 5000)
 
     def _show_render_queue(self) -> None:
         self._queue_dialog.show()
@@ -986,6 +1267,8 @@ class MainWindow(QMainWindow):
             defringe_enabled=bool(params.get("defringe_enabled", False)),
             mode=cast_mode(params.get("export_mode")),
             batch_mode=cast_batch_mode(params.get("mode")),
+            layer_scope=cast_layer_scope(params.get("layer_scope")),
+            target_obj_ids=parse_target_obj_ids(params.get("target_obj_ids")),
         )
         try:
             self.batch_ctrl.add_job(job)
@@ -1110,6 +1393,7 @@ class MainWindow(QMainWindow):
         self._matting_loaded = False
         self._loaded_tracker_seg = None
         self.playback.reset()
+        self.audio_player.shutdown()
         self.media_bridge.close_clip()
         try:
             save_config(self.config)

@@ -5,7 +5,7 @@ Satisfies M3-03, P-10, D-20, and docs/04 §8.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from vmt.core.errors import BadInputError
@@ -95,6 +95,27 @@ def plan_segments(
             cur_end = cur_start  # 1-frame overlap
 
     return plans
+
+
+def collect_handoff_seeds(
+    seed_frame: int,
+    obj_ids: Iterable[int],
+    has_seed: Callable[[int, int], bool],
+) -> dict[int, int]:
+    """Return ``{obj_id: seed_frame}`` for every tracked obj seeded at ``seed_frame``.
+
+    Multi-subject handoff rule (Stage 3B): across a <=300-frame segment
+    boundary, *all* subjects with a mask/prompt on the 1-frame overlap seed
+    the next segment — one subject missing at the overlap never drops the
+    others (and never aborts the segment while at least one seed exists).
+    """
+    seeds: dict[int, int] = {}
+    for obj_id in obj_ids:
+        if not isinstance(obj_id, int) or isinstance(obj_id, bool) or obj_id < 1:
+            continue
+        if obj_id not in seeds and has_seed(obj_id, seed_frame):
+            seeds[obj_id] = seed_frame
+    return seeds
 
 
 def compute_correction_span(

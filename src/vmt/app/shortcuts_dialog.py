@@ -19,6 +19,7 @@ SHORTCUT_ENTRIES: tuple[tuple[str, str, str], ...] = (
     ("Playback", "Left / Right (, / .)", "Step backward / forward 1 frame"),
     ("Playback", "Shift+Left / Shift+Right", "Step 10 frames"),
     ("Playback", "Home / End", "Jump to first / last frame"),
+    ("Audio", "Ctrl+M", "Mute / unmute audio"),
     ("Range", "I / O", "Set In / Out point"),
     ("Viewer", "Z", "Zoom to fit"),
     ("Viewer", "1", "Zoom 100%"),

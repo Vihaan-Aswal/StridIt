@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import zlib
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,8 @@ from vmt.core.errors import BadInputError
 
 logger = logging.getLogger(__name__)
 
-PROJECT_VERSION = 1
+PROJECT_VERSION = 2
+PROJECT_VERSION_LEGACY = 1
 PROJECT_EXT = ".vmt.json"
 PROJECT_SIZE_WARN_BYTES = 50 * 1024 * 1024
 AUTOSAVE_DIR_NAME = "autosave"
@@ -74,6 +76,117 @@ def decode_mask_b64(encoded: str, *, width: int, height: int) -> NDArray[np.uint
     return np.ascontiguousarray(bits.reshape((height, width)) * np.uint8(255), dtype=np.uint8)
 
 
+# Curated high-contrast palette for subject layers (v0.4 Stage 3A). Index cycles
+# as (obj_id - 1) % len(DEFAULT_LAYER_COLORS); first color keeps the legacy red tint.
+DEFAULT_LAYER_COLORS: tuple[tuple[int, int, int], ...] = (
+    (235, 55, 55),
+    (55, 160, 255),
+    (80, 220, 120),
+    (255, 180, 40),
+    (190, 110, 255),
+    (40, 220, 210),
+    (255, 110, 180),
+    (240, 240, 240),
+)
+
+
+def default_layer_color(obj_id: int) -> tuple[int, int, int]:
+    """Return the curated default ``color_rgb`` for ``obj_id`` (>= 1)."""
+    if obj_id < 1:
+        raise BadInputError(f"obj_id must be >= 1, got {obj_id}")
+    return DEFAULT_LAYER_COLORS[(obj_id - 1) % len(DEFAULT_LAYER_COLORS)]
+
+
+@dataclass(frozen=True)
+class SubjectLayer:
+    """One tracked subject/layer in a multi-subject project (v0.4 Stage 3A, P-17 aside).
+
+    ``obj_id`` is >= 1 and stable for the life of the project; ``color_rgb`` is a
+    display tint only and carries no mask data.
+    """
+
+    obj_id: int
+    name: str
+    color_rgb: tuple[int, int, int]
+    visible: bool = True
+    locked: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.obj_id, int) or isinstance(self.obj_id, bool) or self.obj_id < 1:
+            raise BadInputError(f"SubjectLayer obj_id must be >= 1, got {self.obj_id!r}")
+        if not isinstance(self.name, str) or not self.name:
+            raise BadInputError("SubjectLayer name must be a non-empty string")
+        try:
+            color = tuple(int(c) for c in self.color_rgb)
+        except (TypeError, ValueError) as exc:
+            raise BadInputError(
+                f"SubjectLayer color_rgb must be 3 ints, got {self.color_rgb!r}"
+            ) from exc
+        if len(color) != 3 or any(c < 0 or c > 255 for c in color):
+            raise BadInputError(f"SubjectLayer color_rgb values must be in [0, 255], got {color!r}")
+        object.__setattr__(self, "color_rgb", color)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "obj_id": self.obj_id,
+            "name": self.name,
+            "color_rgb": list(self.color_rgb),
+            "visible": self.visible,
+            "locked": self.locked,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> SubjectLayer:
+        """Build from a ``layers[]`` entry; missing fields fall back to per-obj defaults."""
+        obj_id = int(raw.get("obj_id", 1))
+        name = raw.get("name")
+        raw_color = raw.get("color_rgb")
+        color = (
+            (int(raw_color[0]), int(raw_color[1]), int(raw_color[2]))
+            if isinstance(raw_color, (list, tuple)) and len(raw_color) == 3
+            else default_layer_color(obj_id)
+        )
+        return cls(
+            obj_id=obj_id,
+            name=str(name) if isinstance(name, str) and name else f"Subject {obj_id}",
+            color_rgb=color,
+            visible=bool(raw.get("visible", True)),
+            locked=bool(raw.get("locked", False)),
+        )
+
+
+def default_subject_layer(obj_id: int) -> SubjectLayer:
+    """Return the default ``SubjectLayer`` for ``obj_id`` (``"Subject <n>"``)."""
+    return SubjectLayer(
+        obj_id=obj_id, name=f"Subject {obj_id}", color_rgb=default_layer_color(obj_id)
+    )
+
+
+def resolve_active_obj_id(layers: Iterable[SubjectLayer], requested: int | None) -> int:
+    """Active obj_id: ``requested`` when it names a layer, else first layer (else 1)."""
+    layer_ids = [layer.obj_id for layer in layers]
+    if isinstance(requested, int) and not isinstance(requested, bool) and requested in layer_ids:
+        return requested
+    return layer_ids[0] if layer_ids else 1
+
+
+def visible_layer_obj_ids(
+    layers: Iterable[SubjectLayer], target_obj_ids: Iterable[int] = ()
+) -> tuple[int, ...]:
+    """Visible layer obj_ids in layer order, optionally restricted to ``target_obj_ids``."""
+    targets = {oid for oid in target_obj_ids if isinstance(oid, int) and oid >= 1}
+    return tuple(
+        layer.obj_id
+        for layer in layers
+        if layer.visible and (not targets or layer.obj_id in targets)
+    )
+
+
+def locked_layer_obj_ids(layers: Iterable[SubjectLayer]) -> frozenset[int]:
+    """Obj_ids whose layer is locked (never overwritten by tracking/matting)."""
+    return frozenset(layer.obj_id for layer in layers if layer.locked)
+
+
 @dataclass(frozen=True)
 class ProjectMediaRef:
     """Source media identity stored inside ``.vmt.json`` for relinking."""
@@ -109,12 +222,14 @@ class ProjectPrompt:
     frame: int
     points: tuple[tuple[float, float, int], ...] = ()
     box: tuple[float, float, float, float] | None = None
+    obj_id: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "frame": self.frame,
             "points": [[x, y, lbl] for x, y, lbl in self.points],
             "box": list(self.box) if self.box is not None else None,
+            "obj_id": self.obj_id,
         }
 
 
@@ -126,6 +241,7 @@ class ProjectLockedKey:
     width: int
     height: int
     mask_rle_zlib_base64: str
+    obj_id: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -133,6 +249,7 @@ class ProjectLockedKey:
             "width": self.width,
             "height": self.height,
             "mask_rle_zlib_base64": self.mask_rle_zlib_base64,
+            "obj_id": self.obj_id,
         }
 
 
@@ -175,14 +292,31 @@ class VmtProject:
     prompts: tuple[ProjectPrompt, ...] = field(default_factory=tuple)
     locked_keys: tuple[ProjectLockedKey, ...] = field(default_factory=tuple)
     settings: ProjectSettings = field(default_factory=ProjectSettings)
+    layers: tuple[SubjectLayer, ...] = field(default_factory=tuple)
+    active_obj_id: int = 1
+
+    @property
+    def effective_layers(self) -> tuple[SubjectLayer, ...]:
+        """``layers`` if set, else the single legacy default layer (obj 1)."""
+        return self.layers if self.layers else (default_subject_layer(1),)
 
     def to_dict(self) -> dict[str, Any]:
+        # Always serialize schema v2: projects constructed against v1 (empty
+        # layers, version=1) migrate on save to one default layer (Stage 3A).
+        layers = self.effective_layers
+        active = (
+            self.active_obj_id
+            if any(layer.obj_id == self.active_obj_id for layer in layers)
+            else layers[0].obj_id
+        )
         return {
-            "version": self.version,
+            "version": PROJECT_VERSION,
             "media": self.media.to_dict(),
             "prompts": [p.to_dict() for p in self.prompts],
             "locked_keys": [k.to_dict() for k in self.locked_keys],
             "settings": self.settings.to_dict(),
+            "layers": [layer.to_dict() for layer in layers],
+            "active_obj_id": active,
         }
 
 
@@ -199,6 +333,44 @@ def save_project(path: Path, project: VmtProject) -> int:
     return size_bytes
 
 
+def _parse_obj_id(raw: Any) -> int:
+    """Lenient obj_id parse for project entries: invalid/missing -> 1."""
+    try:
+        obj_id = int(raw)
+    except (TypeError, ValueError):
+        return 1
+    if isinstance(raw, bool) or obj_id < 1:
+        return 1
+    return obj_id
+
+
+def _parse_layers(raw: dict[str, Any], ver: Any) -> tuple[tuple[SubjectLayer, ...], int]:
+    """Parse v2 ``layers``/``active_obj_id``; v1 (or malformed v2) -> single default layer."""
+    if ver != PROJECT_VERSION:
+        return (default_subject_layer(1),), 1
+    layers: list[SubjectLayer] = []
+    seen: set[int] = set()
+    raw_layers = raw.get("layers")
+    if isinstance(raw_layers, list):
+        for item in raw_layers:
+            if not isinstance(item, dict):
+                continue
+            try:
+                layer = SubjectLayer.from_dict(item)
+            except (BadInputError, TypeError, ValueError):
+                continue
+            if layer.obj_id in seen:
+                continue
+            seen.add(layer.obj_id)
+            layers.append(layer)
+    if not layers:
+        return (default_subject_layer(1),), 1
+    active = _parse_obj_id(raw.get("active_obj_id", layers[0].obj_id))
+    if active not in seen:
+        active = layers[0].obj_id
+    return tuple(layers), active
+
+
 def load_project(path: Path) -> VmtProject:
     """Load and validate a ``.vmt.json`` project file."""
     if not path.is_file():
@@ -211,8 +383,11 @@ def load_project(path: Path) -> VmtProject:
         raise BadInputError("Project file root must be a JSON object")
 
     ver = raw.get("version")
-    if ver != PROJECT_VERSION:
-        raise BadInputError(f"Unsupported project version {ver!r} (expected {PROJECT_VERSION})")
+    if ver not in (PROJECT_VERSION_LEGACY, PROJECT_VERSION):
+        raise BadInputError(
+            f"Unsupported project version {ver!r} "
+            f"(expected {PROJECT_VERSION_LEGACY} or {PROJECT_VERSION})"
+        )
 
     raw_media = raw.get("media")
     if not isinstance(raw_media, dict) or not isinstance(raw_media.get("path"), str):
@@ -239,7 +414,14 @@ def load_project(path: Path) -> VmtProject:
             if isinstance(raw_box, list) and len(raw_box) == 4
             else None
         )
-        prompts.append(ProjectPrompt(frame=int(item["frame"]), points=pts, box=box))
+        prompts.append(
+            ProjectPrompt(
+                frame=int(item["frame"]),
+                points=pts,
+                box=box,
+                obj_id=_parse_obj_id(item.get("obj_id", 1)),
+            )
+        )
 
     locked_keys: list[ProjectLockedKey] = []
     for item in raw.get("locked_keys", []):
@@ -254,6 +436,7 @@ def load_project(path: Path) -> VmtProject:
                 width=int(item.get("width", 0)),
                 height=int(item.get("height", 0)),
                 mask_rle_zlib_base64=b64,
+                obj_id=_parse_obj_id(item.get("obj_id", 1)),
             )
         )
 
@@ -272,12 +455,15 @@ def load_project(path: Path) -> VmtProject:
         defringe_enabled=bool(s_dict.get("defringe_enabled", False)),
     )
 
+    layers, active_obj_id = _parse_layers(raw, ver)
     return VmtProject(
         version=PROJECT_VERSION,
         media=media,
         prompts=tuple(prompts),
         locked_keys=tuple(locked_keys),
         settings=settings,
+        layers=layers,
+        active_obj_id=active_obj_id,
     )
 
 

@@ -195,7 +195,12 @@ class BatchController(QObject):
         if self._win is None or self.matte_ctrl is None:
             return False
         self._connect_matte_signals()
-        job_id = self.matte_ctrl.start_matting()
+        if job.layer_scope in ("combined", "separate"):
+            job_id = self.matte_ctrl.start_matting(refine_all_layers=True)
+        elif job.target_obj_ids:
+            job_id = self.matte_ctrl.start_matting(obj_id=job.target_obj_ids[0])
+        else:
+            job_id = self.matte_ctrl.start_matting()
         if not job_id:
             return False
         self._active_run_id = getattr(self._win, "_active_matte_run_id", None)
@@ -240,6 +245,9 @@ class BatchController(QObject):
             matting_budget_mp=budget_mp,
             alpha_mode=job.alpha_mode,
             defringe_enabled=job.defringe_enabled,
+            layer_scope=job.layer_scope,
+            target_obj_ids=tuple(job.target_obj_ids),
+            active_obj_id=int(getattr(win, "_active_obj_id", 1) or 1),
         )
 
     # -- signal wiring -------------------------------------------------------

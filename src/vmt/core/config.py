@@ -60,6 +60,8 @@ class AppConfig:
     log_files: int = 3
     models_dir: str | None = None
     autosave_interval_s: int = 60
+    audio_volume: float = 1.0
+    audio_muted: bool = False
 
     def resolved_models_dir(self) -> Path:
         """Return the resolved models directory path."""
@@ -172,6 +174,10 @@ def validate_config_dict(raw: dict[str, Any]) -> AppConfig:
         autosave_interval_s=_require_int(
             raw, "autosave_interval_s", defaults.autosave_interval_s, min_val=10, max_val=600
         ),
+        audio_volume=_require_float(
+            raw, "audio_volume", defaults.audio_volume, min_val=0.0, max_val=1.0
+        ),
+        audio_muted=_require_bool(raw, "audio_muted", defaults.audio_muted),
     )
 
 

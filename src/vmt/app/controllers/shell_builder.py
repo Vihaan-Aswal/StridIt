@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from vmt.core.identity import APP_NAME
+from vmt.core.ipc_schemas import parse_obj_id
 from vmt.core.protocol import Message
 from vmt.core.shm import FrameDescriptor, read_shm_frame
 
@@ -64,6 +65,11 @@ def build_menus(win: MainWindow) -> None:
     win.export_action.setEnabled(False)
     win.export_action.triggered.connect(win._on_export_dialog)
     file_menu.addAction(win.export_action)
+
+    win.export_markers_action = QAction("Export &Markers...", win)
+    win.export_markers_action.setEnabled(False)
+    win.export_markers_action.triggered.connect(win._on_export_markers_dialog)
+    file_menu.addAction(win.export_markers_action)
 
     win.render_queue_action = QAction("Render &Queue...", win)
     win.render_queue_action.triggered.connect(win._show_render_queue)
@@ -181,7 +187,7 @@ def build_menus(win: MainWindow) -> None:
     else:
         gpu_text = "GPU: ○ unavailable"
     win.gpu_label = QLabel(gpu_text)
-    win.gpu_label.setContentsMargins(8, 0, 12, 0)
+    win.gpu_label.setContentsMargins(8, 0, 14, 0)
     mb.setCornerWidget(win.gpu_label, Qt.Corner.TopRightCorner)
 
 
@@ -199,6 +205,8 @@ def wire_signals(win: MainWindow) -> None:
     win.timeline_bar.out_clicked.connect(win.set_out_point)
     win.timeline_bar.clear_range_clicked.connect(win.clear_in_out_range)
     win.timeline_bar.mask_context_menu_requested.connect(win._on_timeline_context_menu)
+    win.timeline_bar.mute_toggled.connect(win._on_audio_mute_toggled)
+    win.timeline_bar.volume_changed.connect(win._on_audio_volume_changed)
 
     win.playback.frame_requested.connect(win._on_playback_frame_requested)
     win.playback.playing_changed.connect(win.timeline_bar.set_playing)
@@ -218,6 +226,10 @@ def wire_signals(win: MainWindow) -> None:
     win.tools_panel.track_forward_clicked.connect(lambda: win.start_tracking("forward"))
     win.tools_panel.cancel_track_clicked.connect(win.cancel_active_job)
     win.tools_panel.refine_matte_clicked.connect(lambda: win.start_matting())
+    win.tools_panel.refine_all_layers_clicked.connect(win.refine_all_layers)
+    win.layers_panel.layers_changed.connect(win._on_layers_changed)
+    win.layers_panel.layer_deleted.connect(win._on_layer_deleted)
+    win.viewer_panel.edit_blocked.connect(lambda msg: win.statusBar().showMessage(msg, 4000))
     win.tools_panel.preview_matte_clicked.connect(lambda: win.preview_matte_24f())
     win.tools_panel.cancel_matte_clicked.connect(win.cancel_active_job)
     win.tools_panel.matting_quality_changed.connect(win._on_matting_quality_changed)
@@ -284,6 +296,7 @@ def wire_shortcuts(win: MainWindow) -> None:
         ("Ctrl+Left", win.jump_prev_flagged_frame),
         ("Alt+Right", win.jump_next_flagged_frame),
         ("Alt+Left", win.jump_prev_flagged_frame),
+        ("Ctrl+M", win.toggle_audio_mute),
         ("?", win.show_shortcuts_dialog),
         ("F1", win.show_shortcuts_dialog),
         ("Escape", win.cancel_active_job),
@@ -348,9 +361,15 @@ def handle_supervisor_event(win: MainWindow, role: str, msg: Message) -> None:
             return
         mask_u8 = np.frombuffer(raw, dtype=np.uint8).reshape((desc.h, desc.w)).copy()
         area_px = int(msg.payload.get("area_px", 0))
-        if win._mask_store is not None and win._mask_store.put_mask(fidx, mask_u8, key_flag="ai"):
-            win._mask_store.delete_alpha(fidx)
-        win._track_mask_sig.emit(run_id, fidx, mask_u8, area_px)
+        ev_obj_id = parse_obj_id(msg.payload.get("obj_id", 1))
+        if win._mask_store is not None and win._mask_store.put_mask(
+            fidx, mask_u8, key_flag="ai", obj_id=ev_obj_id
+        ):
+            win._mask_store.delete_alpha(fidx, obj_id=ev_obj_id)
+        # Strip/preview track the active layer only (Stage 3B); other subjects
+        # are stored silently under their own obj_id.
+        if ev_obj_id == parse_obj_id(getattr(win, "_active_obj_id", 1)):
+            win._track_mask_sig.emit(run_id, fidx, mask_u8, area_px)
     elif msg.name == "progress":
         run_id = win._active_track_run_id
         if run_id is None or win._cancelling_track:

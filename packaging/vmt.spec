@@ -67,6 +67,7 @@ hiddenimports: list[str] = [
     "timm.models.repvit",
     "pynvml",
     "av",
+    "PySide6.QtMultimedia",
 ]
 hiddenimports += collect_submodules("vmt")
 hiddenimports += collect_submodules("torchvision")
@@ -110,6 +111,9 @@ _DROP_BINARY_NAMES = {
     "qt6qmlmodels.dll",
     "qt6qmlworkerscript.dll",
     "qt6pdf.dll",
+    # QT_MEDIA_BACKEND=windows (launcher/audio_player) uses
+    # windowsmediaplugin.dll; the duplicate FFmpeg plugin is not bundled.
+    "ffmpegmediaplugin.dll",
 }
 
 
@@ -121,6 +125,14 @@ def _keep_bundle_entry(dest_name: str) -> bool:
     if base in _DROP_BINARY_NAMES:
         return False
     if "pyside6/translations/" in norm:
+        return False
+    # Drop orphaned Qt FFmpeg DLLs pulled in via ffmpegmediaplugin.dll
+    # (never touches PyAV's av.libs/ or _internal/bin/ffmpeg.exe).
+    if (
+        norm.startswith("pyside6/")
+        and base.startswith(("avcodec-", "avformat-", "avutil-", "swresample-", "swscale-"))
+        and base.endswith(".dll")
+    ):
         return False
     return True
 

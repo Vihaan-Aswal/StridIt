@@ -57,6 +57,32 @@ def _opt_bool(d: dict[str, Any], key: str, default: bool = False) -> bool:
     return val
 
 
+def parse_obj_id(value: Any, *, default: int = 1) -> int:
+    """Lenient multi-subject obj_id parse: missing/invalid -> ``default`` (>= 1)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return default
+    return value
+
+
+def parse_obj_ids(value: Any) -> tuple[int, ...]:
+    """Lenient obj_ids parse: deduped ``>= 1`` ints in order; anything else -> ``()``."""
+    if not isinstance(value, (list, tuple)):
+        return ()
+    out: list[int] = []
+    for item in value:
+        if isinstance(item, int) and not isinstance(item, bool) and item >= 1 and item not in out:
+            out.append(item)
+    return tuple(out)
+
+
+def _opt_obj_id(d: dict[str, Any], key: str = "obj_id", default: int = 1) -> int:
+    return parse_obj_id(d.get(key, default), default=default)
+
+
+def _opt_obj_ids(d: dict[str, Any], key: str = "obj_ids") -> tuple[int, ...]:
+    return parse_obj_ids(d.get(key))
+
+
 # ---------------------------------------------------------------------------
 # Media worker commands
 # ---------------------------------------------------------------------------
@@ -232,17 +258,66 @@ class TrackOpenSegmentCmd:
 
 
 @dataclass(frozen=True)
+class TrackPromptCmd:
+    """Interactive prompt for one subject (v0.4 Stage 3B); ``obj_id`` defaults to 1."""
+
+    frame: int
+    obj_id: int = 1
+    points: tuple[tuple[float, float, int], ...] = ()
+    box: tuple[float, float, float, float] | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.obj_id, int) or isinstance(self.obj_id, bool) or self.obj_id < 1:
+            raise BadInputError(f"TrackPromptCmd obj_id must be >= 1, got {self.obj_id!r}")
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"frame": self.frame, "obj_id": self.obj_id}
+        if self.points:
+            out["points"] = [{"x": x, "y": y, "label": lbl} for x, y, lbl in self.points]
+        if self.box is not None:
+            out["box"] = [self.box[0], self.box[1], self.box[2], self.box[3]]
+        return out
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> TrackPromptCmd:
+        pts: list[tuple[float, float, int]] = []
+        raw_pts = d.get("points")
+        if isinstance(raw_pts, list):
+            for item in raw_pts:
+                if isinstance(item, dict):
+                    pts.append((float(item["x"]), float(item["y"]), int(item["label"])))
+                elif isinstance(item, (list, tuple)) and len(item) == 3:
+                    pts.append((float(item[0]), float(item[1]), int(item[2])))
+        raw_box = d.get("box")
+        box = (
+            (float(raw_box[0]), float(raw_box[1]), float(raw_box[2]), float(raw_box[3]))
+            if isinstance(raw_box, (list, tuple)) and len(raw_box) == 4
+            else None
+        )
+        return cls(
+            frame=_req_int(d, "frame"),
+            obj_id=_opt_obj_id(d),
+            points=tuple(pts),
+            box=box,
+        )
+
+
+@dataclass(frozen=True)
 class TrackPropagateCmd:
     from_frame: int
     to_frame: int
     direction: str = "forward"
+    obj_ids: tuple[int, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "from": self.from_frame,
             "to": self.to_frame,
             "direction": self.direction,
         }
+        if self.obj_ids:
+            out["obj_ids"] = list(self.obj_ids)
+        return out
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> TrackPropagateCmd:
@@ -253,6 +328,7 @@ class TrackPropagateCmd:
             from_frame=_req_int(d, "from"),
             to_frame=_req_int(d, "to"),
             direction=direction,
+            obj_ids=_opt_obj_ids(d),
         )
 
 
@@ -260,15 +336,24 @@ class TrackPropagateCmd:
 class TrackDoneEvent:
     count: int
     cancelled: bool = False
+    obj_ids: tuple[int, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {"count": self.count, "cancelled": self.cancelled}
+        out: dict[str, Any] = {
+            "count": self.count,
+            "cancelled": self.cancelled,
+            "frames": self.count,
+        }
+        if self.obj_ids:
+            out["obj_ids"] = list(self.obj_ids)
+        return out
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> TrackDoneEvent:
         return cls(
             count=_opt_int(d, "count", 0),
             cancelled=_opt_bool(d, "cancelled", False),
+            obj_ids=_opt_obj_ids(d),
         )
 
 
@@ -401,6 +486,12 @@ class ExportStartCmd:
     sample_aspect_ratio: str | None = None
     overwrite: bool = False
     reserve_bytes: int = 0
+    layer_scope: str = "active"
+    target_obj_ids: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.layer_scope not in ("active", "combined", "separate"):
+            raise BadInputError(f"Invalid layer_scope: {self.layer_scope!r}")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -418,6 +509,8 @@ class ExportStartCmd:
             "sample_aspect_ratio": self.sample_aspect_ratio,
             "overwrite": self.overwrite,
             "reserve_bytes": self.reserve_bytes,
+            "layer_scope": self.layer_scope,
+            "target_obj_ids": list(self.target_obj_ids),
         }
 
     @classmethod
@@ -439,6 +532,12 @@ class ExportStartCmd:
             sample_aspect_ratio=_opt_str(d, "sample_aspect_ratio"),
             overwrite=_opt_bool(d, "overwrite", False),
             reserve_bytes=_opt_int(d, "reserve_bytes", 0),
+            layer_scope=(
+                str(d.get("layer_scope"))
+                if d.get("layer_scope") in ("active", "combined", "separate")
+                else "active"
+            ),
+            target_obj_ids=_opt_obj_ids(d, "target_obj_ids"),
         )
 
 

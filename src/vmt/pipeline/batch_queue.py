@@ -33,11 +33,13 @@ BatchJobStatus = Literal["pending", "running", "completed", "failed", "cancelled
 BatchJobMode = Literal["matte", "composite", "alpha_video"]
 BatchAlphaMode = Literal["straight", "premultiplied"]
 BatchMode = Literal["matte_and_export", "export_only"]
+BatchLayerScope = Literal["active", "combined", "separate"]
 
 _VALID_STATUSES = frozenset({"pending", "running", "completed", "failed", "cancelled"})
 _VALID_MODES = frozenset({"matte", "composite", "alpha_video"})
 _VALID_ALPHA_MODES = frozenset({"straight", "premultiplied"})
 _VALID_BATCH_MODES = frozenset({"matte_and_export", "export_only"})
+_VALID_LAYER_SCOPES = frozenset({"active", "combined", "separate"})
 
 
 def _utcnow_iso() -> str:
@@ -56,6 +58,8 @@ class BatchJob:
     defringe_enabled: bool = False
     mode: BatchJobMode = "matte"
     batch_mode: BatchMode = "matte_and_export"
+    layer_scope: BatchLayerScope = "active"
+    target_obj_ids: tuple[int, ...] = ()
     job_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     status: BatchJobStatus = "pending"
     progress: float = 0.0
@@ -85,6 +89,15 @@ class BatchJob:
             raise ValueError(f"BatchJob.mode is invalid: {self.mode!r}")
         if self.batch_mode not in _VALID_BATCH_MODES:
             raise ValueError(f"BatchJob.batch_mode is invalid: {self.batch_mode!r}")
+        if self.layer_scope not in _VALID_LAYER_SCOPES:
+            raise ValueError(f"BatchJob.layer_scope is invalid: {self.layer_scope!r}")
+        cleaned_ids: list[int] = []
+        for oid in self.target_obj_ids:
+            if not isinstance(oid, int) or isinstance(oid, bool) or oid < 1:
+                raise ValueError(f"BatchJob.target_obj_ids entries must be >= 1, got {oid!r}")
+            if oid not in cleaned_ids:
+                cleaned_ids.append(oid)
+        self.target_obj_ids = tuple(cleaned_ids)
         if self.status not in _VALID_STATUSES:
             raise ValueError(f"BatchJob.status is invalid: {self.status!r}")
         # Choice: raise on out-of-range progress (data integrity) rather than
@@ -127,6 +140,8 @@ class BatchJob:
             defringe_enabled=bool(data.get("defringe_enabled", False)),
             mode=cast_mode(data.get("mode")),
             batch_mode=cast_batch_mode(data.get("batch_mode")),
+            layer_scope=cast_layer_scope(data.get("layer_scope")),
+            target_obj_ids=parse_target_obj_ids(data.get("target_obj_ids")),
             job_id=str(data.get("job_id") or uuid.uuid4().hex),
             status=cast_status(data.get("status")),
             progress=progress,
@@ -156,6 +171,22 @@ def cast_status(value: Any) -> BatchJobStatus:
 
 def cast_batch_mode(value: Any) -> BatchMode:
     return value if value in _VALID_BATCH_MODES else "matte_and_export"
+
+
+def cast_layer_scope(value: Any) -> BatchLayerScope:
+    """Lenient layer_scope parse for persisted v1 jobs (missing -> ``"active"``)."""
+    return value if value in _VALID_LAYER_SCOPES else "active"
+
+
+def parse_target_obj_ids(value: Any) -> tuple[int, ...]:
+    """Lenient target_obj_ids parse: deduped ints >= 1, anything else -> ``()``."""
+    if not isinstance(value, (list, tuple)):
+        return ()
+    out: list[int] = []
+    for item in value:
+        if isinstance(item, int) and not isinstance(item, bool) and item >= 1 and item not in out:
+            out.append(item)
+    return tuple(out)
 
 
 class BatchQueueStore:

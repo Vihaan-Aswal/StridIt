@@ -19,14 +19,22 @@ from vmt.core.errors import (
     exception_to_vmt_error,
     format_error_for_user,
 )
-from vmt.core.ipc_schemas import MediaProxySegmentCmd, TrackLoadCmd, TrackPropagateCmd
+from vmt.core.ipc_schemas import (
+    MediaProxySegmentCmd,
+    TrackLoadCmd,
+    TrackPromptCmd,
+    TrackPropagateCmd,
+    parse_obj_id,
+)
 from vmt.core.jobs import JobContext
 from vmt.core.models import inspect_model_status
 from vmt.core.shm import FrameDescriptor, ShmSenderChannel, read_shm_frame
 from vmt.core.workspace import SessionHandle
 from vmt.pipeline.metrics import detect_area_jump_frames
+from vmt.pipeline.project import SubjectLayer, default_subject_layer, locked_layer_obj_ids
 from vmt.pipeline.segments import (
     SegmentPlan,
+    collect_handoff_seeds,
     compute_correction_span,
     plan_segments,
 )
@@ -43,6 +51,28 @@ class TrackController:
 
     def __init__(self, win: MainWindow) -> None:
         self._win = win
+
+    def _active_obj_id(self) -> int:
+        return parse_obj_id(getattr(self._win, "_active_obj_id", 1))
+
+    def _win_layers(self) -> tuple[SubjectLayer, ...]:
+        layers = getattr(self._win, "_subject_layers", None)
+        if isinstance(layers, (list, tuple)) and layers:
+            return tuple(layers)
+        return (default_subject_layer(1),)
+
+    def _locked_layer_ids(self) -> frozenset[int]:
+        return locked_layer_obj_ids(self._win_layers())
+
+    def _trackable_obj_ids(self, store: Any, active_obj_id: int) -> tuple[int, ...]:
+        """Active first, then other stored objs; locked layers never tracked."""
+        locked = self._locked_layer_ids()
+        others = sorted(
+            oid for oid in store.list_obj_ids() if oid != active_obj_id and oid not in locked
+        )
+        if active_obj_id in locked:
+            return tuple(others)
+        return (active_obj_id, *others)
 
     def _ensure_tracker_loaded(
         self,
@@ -170,6 +200,7 @@ class TrackController:
             return
         session = self._win._active_session
         store = self._win._mask_store
+        active_obj_id = self._active_obj_id()
         pts_init, box_init = self._win._frame_prompts.get(frame_idx, ([], None))
         if not pts_init and box_init is None:
             return
@@ -221,17 +252,14 @@ class TrackController:
                                 self._win._status_msg_sig.emit("JOBS: Computing mask...")
                                 reset_logits = target_frame in self._win._prompt_reset_frames
                                 self._win._prompt_reset_frames.discard(target_frame)
-                                payload: dict[str, Any] = {
-                                    "frame": target_frame,
-                                    "clear_old_points": True,
-                                    "reset_frame_logits": reset_logits,
-                                }
-                                if pts:
-                                    payload["points"] = [
-                                        {"x": x, "y": y, "label": lbl} for x, y, lbl in pts
-                                    ]
-                                if box is not None:
-                                    payload["box"] = [box[0], box[1], box[2], box[3]]
+                                payload: dict[str, Any] = TrackPromptCmd(
+                                    frame=target_frame,
+                                    obj_id=active_obj_id,
+                                    points=tuple(pts),
+                                    box=box,
+                                ).to_dict()
+                                payload["clear_old_points"] = True
+                                payload["reset_frame_logits"] = reset_logits
 
                                 seed_arr = self._win._frame_seed_masks.get(target_frame)
                                 if seed_arr is not None:
@@ -265,7 +293,13 @@ class TrackController:
                                 )
                                 self._win._prompt_mask_sig.emit(target_frame, mask_u8)
                                 self._win._status_msg_sig.emit("JOBS: idle")
-                                store.put_mask(target_frame, mask_u8, key_flag="locked", force=True)
+                                store.put_mask(
+                                    target_frame,
+                                    mask_u8,
+                                    key_flag="locked",
+                                    force=True,
+                                    obj_id=active_obj_id,
+                                )
                     except VmtError as exc:
                         self._win._prompt_failed_sig.emit(format_error_for_user(exc))
                     except Exception as exc:
@@ -291,15 +325,23 @@ class TrackController:
         threading.Thread(target=_worker_prompt, name="vmt-prompt", daemon=True).start()
 
     def lock_and_retrack_span(self) -> str:
-        """Lock the current frame's mask and run span-limited re-tracking (v0.3-A, Shift+R)."""
+        """Lock the active layer's current mask and re-track its span (Shift+R, Stage 3B)."""
         if self._win._mask_store is None or self._win.current_source_info is None:
             return ""
+        active_obj_id = self._active_obj_id()
+        if active_obj_id in self._locked_layer_ids():
+            self._win.statusBar().showMessage(
+                "Active layer is locked; unlock it before Lock & Re-Track.", 3500
+            )
+            return ""
         cur = self._win.playback.current_frame
-        mask = self._win._mask_store.get_mask(cur)
+        mask = self._win._mask_store.get_mask(cur, obj_id=active_obj_id)
         if mask is None or int(np.count_nonzero(mask)) == 0:
             self._win.statusBar().showMessage(f"No mask on frame {cur} to lock and re-track.", 3500)
             return ""
-        self._win._mask_store.put_mask(cur, mask, key_flag="locked", force=True)
+        self._win._mask_store.put_mask(
+            cur, mask, key_flag="locked", force=True, obj_id=active_obj_id
+        )
         self._win._strip_states[cur] = "locked"
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
         return self.start_tracking("span")
@@ -321,6 +363,12 @@ class TrackController:
         ):
             raise RuntimeError("No open clip session for tracking")
 
+        active_obj_id = self._active_obj_id()
+        if active_obj_id in self._locked_layer_ids():
+            self._win.statusBar().showMessage(
+                "Active layer is locked; unlock it before tracking.", 3500
+            )
+            return ""
         info = dict(self._win.current_source_info)
         store = self._win._mask_store
         total_frames = int(info["frame_count"])
@@ -347,7 +395,7 @@ class TrackController:
             pts_f, box_f = self._win._frame_prompts.get(fidx, ([], None))
             if pts_f or box_f is not None:
                 return True
-            m = store.get_mask(fidx)
+            m = store.get_mask(fidx, obj_id=active_obj_id)
             return m is not None and int(np.count_nonzero(m)) > 0
 
         anchor_f: int | None = None
@@ -401,7 +449,7 @@ class TrackController:
         if mode in ("smart", "span", "forward", "backward"):
             locked_keys = [
                 f
-                for f, flag in store.list_states().items()
+                for f, flag in store.list_states(obj_id=active_obj_id).items()
                 if flag == "locked" and write_lo <= f <= write_hi
             ]
             if anchor_f < write_lo:
@@ -430,7 +478,7 @@ class TrackController:
         if (
             mode in ("forward", "backward")
             and eff_lo == eff_hi == anchor_f
-            and store.get_key_flag(anchor_f) == "locked"
+            and store.get_key_flag(anchor_f, obj_id=active_obj_id) == "locked"
         ):
             self._win.statusBar().showMessage(
                 f"Nothing to track {mode} from frame {anchor_f} (at range/locked boundary).",
@@ -440,13 +488,17 @@ class TrackController:
 
         segments = plan_segments(plan_lo, plan_hi, anchor_frame=anchor_f, max_segment_frames=300)
         steps = [(seg, anchor_f, (eff_lo, eff_hi)) for seg in segments]
-        return self._win._launch_tracking_job(f"Track {mode}", steps, eff_hi - eff_lo + 1)
+        return self._win._launch_tracking_job(
+            f"Track {mode}", steps, eff_hi - eff_lo + 1, active_obj_id=active_obj_id
+        )
 
     def _launch_tracking_job(
         self,
         job_name: str,
         steps: list[tuple[SegmentPlan, int, tuple[int, int]]],
         total_display_frames: int,
+        *,
+        active_obj_id: int = 1,
     ) -> str:
         """Execute planned ``(SegmentPlan, anchor_frame, write_bounds)`` steps on ``JobManager``."""
         if self._win._active_session is None or self._win._mask_store is None or not steps:
@@ -509,41 +561,55 @@ class TrackController:
                             if seg.handoff_from_frame is not None
                             else anchor_f
                         )
-                        ho_mask = store.get_mask(seed_frame)
-                        if ho_mask is not None and int(np.count_nonzero(ho_mask)) > 0:
-                            in_desc = ho_chan.send_frame(
-                                ho_mask.tobytes(), w=store.width, h=store.height, fmt="gray8"
-                            )
-                            p_res = self._win.supervisor.send_command(
-                                "gpu",
-                                "track.prompt",
-                                {"frame": seed_frame, "mask": in_desc.to_dict()},
-                            ).result(timeout=30.0)
-                            ho_chan.ack(in_desc.shm)
-                        elif seg.handoff_from_frame is not None:
+
+                        def _seed_present(oid: int, fidx: int) -> bool:
+                            m = store.get_mask(fidx, obj_id=oid)
+                            return m is not None and int(np.count_nonzero(m)) > 0
+
+                        # Stage 3B: seed ALL tracked obj_ids present on the
+                        # overlap frame; one missing subject never drops the
+                        # others or aborts the segment (only zero seeds stop).
+                        trackable = self._trackable_obj_ids(store, active_obj_id)
+                        seeds = collect_handoff_seeds(seed_frame, trackable, _seed_present)
+                        seeded_obj_ids: list[int] = []
+                        p_res: Any = None
+                        for oid in trackable:
+                            if oid in seeds:
+                                ho_mask = store.get_mask(seed_frame, obj_id=oid)
+                                assert ho_mask is not None
+                                in_desc = ho_chan.send_frame(
+                                    ho_mask.tobytes(), w=store.width, h=store.height, fmt="gray8"
+                                )
+                                p_res = self._win.supervisor.send_command(
+                                    "gpu",
+                                    "track.prompt",
+                                    TrackPromptCmd(frame=seed_frame, obj_id=oid).to_dict()
+                                    | {"mask": in_desc.to_dict()},
+                                ).result(timeout=30.0)
+                                ho_chan.ack(in_desc.shm)
+                                seeded_obj_ids.append(oid)
+                            elif oid == active_obj_id and seg.handoff_from_frame is None:
+                                pts, box = self._win._frame_prompts.get(seed_frame, ([], None))
+                                if pts or box is not None:
+                                    p_res = self._win.supervisor.send_command(
+                                        "gpu",
+                                        "track.prompt",
+                                        TrackPromptCmd(
+                                            frame=seed_frame,
+                                            obj_id=oid,
+                                            points=tuple(pts),
+                                            box=box,
+                                        ).to_dict(),
+                                    ).result(timeout=30.0)
+                                    seeded_obj_ids.append(oid)
+                        if not seeded_obj_ids:
                             logger.warning(
-                                "Stopping multi-segment track: empty handoff mask at frame %d",
+                                "Stopping multi-segment track: no seed mask/prompt "
+                                "for any tracked obj at frame %d",
                                 seed_frame,
                             )
                             break
-                        else:
-                            pts, box = self._win._frame_prompts.get(seed_frame, ([], None))
-                            if not pts and box is None:
-                                logger.warning(
-                                    "Skipping segment: no prompt or mask at seed frame %d",
-                                    seed_frame,
-                                )
-                                break
-                            payload: dict[str, Any] = {"frame": seed_frame}
-                            if pts:
-                                payload["points"] = [
-                                    {"x": x, "y": y, "label": lbl} for x, y, lbl in pts
-                                ]
-                            if box is not None:
-                                payload["box"] = [box[0], box[1], box[2], box[3]]
-                            p_res = self._win.supervisor.send_command(
-                                "gpu", "track.prompt", payload
-                            ).result(timeout=30.0)
+                        assert p_res is not None
                         p_desc = FrameDescriptor.from_dict(p_res.payload["mask"])
                         _ = read_shm_frame(p_desc)
                         self._win.supervisor.send_command("gpu", "shm.ack", {"shm": p_desc.shm})
@@ -560,6 +626,7 @@ class TrackController:
                                 from_frame=prop_from,
                                 to_frame=prop_to,
                                 direction=seg.direction,
+                                obj_ids=tuple(seeded_obj_ids),
                             ).to_dict(),
                         ).result(timeout=5.0)
 
@@ -629,7 +696,7 @@ class TrackController:
     def _on_prompt_mask_ui(self, frame_idx: int, mask_obj: object) -> None:
         mask_u8: NDArray[np.uint8] = mask_obj  # type: ignore[assignment]
         self._win._strip_states[frame_idx] = "locked"
-        self._win._dirty_matte_frames.add(frame_idx)
+        self._win._dirty_matte_frames.add((self._active_obj_id(), frame_idx))
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
         if self._win.playback.current_frame == frame_idx:
             self._win.viewer_panel.set_mask(mask_u8)
@@ -639,13 +706,14 @@ class TrackController:
     ) -> None:
         if run_id != self._win._active_track_run_id or self._win._cancelling_track:
             return
-        self._win._dirty_matte_frames.add(frame_idx)
+        self._win._dirty_matte_frames.add((self._active_obj_id(), frame_idx))
         self._win._tracked_areas[frame_idx] = int(area_px)
         if area_px <= 0:
             self._win._strip_states[frame_idx] = "lost"
         elif (
             self._win._mask_store is not None
-            and self._win._mask_store.get_key_flag(frame_idx) == "locked"
+            and self._win._mask_store.get_key_flag(frame_idx, obj_id=self._active_obj_id())
+            == "locked"
         ):
             self._win._strip_states[frame_idx] = "locked"
         else:

@@ -140,6 +140,8 @@ class TimelineWidget(QFrame):
     out_clicked = Signal()
     clear_range_clicked = Signal()
     mask_context_menu_requested = Signal(object)
+    mute_toggled = Signal(bool)
+    volume_changed = Signal(int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -148,6 +150,8 @@ class TimelineWidget(QFrame):
         self._fps: float = 24.0
         self._in_frame: int | None = None
         self._out_frame: int | None = None
+        self._active_layer_name: str = "Subject 1"
+        self._active_layer_color: tuple[int, int, int] = (235, 55, 55)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 6)
@@ -180,6 +184,22 @@ class TimelineWidget(QFrame):
         self.clear_range_btn.setToolTip("Clear In/Out range")
         self.clear_range_btn.clicked.connect(self.clear_range_clicked.emit)
 
+        self.mute_btn = QPushButton("Mute")
+        self.mute_btn.setToolTip("Mute audio (Ctrl+M)")
+        self.mute_btn.setAccessibleName("Mute audio")
+        self.mute_btn.setCheckable(True)
+        self.mute_btn.setFixedWidth(68)
+        self.mute_btn.clicked.connect(self._on_mute_clicked)
+
+        self.volume_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.volume_slider.setToolTip("Volume")
+        self.volume_slider.setAccessibleName("Volume")
+        self.volume_slider.setMinimum(0)
+        self.volume_slider.setMaximum(100)
+        self.volume_slider.setValue(100)
+        self.volume_slider.setFixedWidth(90)
+        self.volume_slider.valueChanged.connect(self.volume_changed.emit)
+
         center_col = QWidget(self)
         center_layout = QVBoxLayout(center_col)
         center_layout.setContentsMargins(0, 0, 0, 0)
@@ -189,12 +209,21 @@ class TimelineWidget(QFrame):
         self.strip.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.strip.customContextMenuRequested.connect(self._on_strip_context_menu)
         self.slider = QSlider(Qt.Orientation.Horizontal, center_col)
+        # Keep the scrub slider usable when transport controls widen the bar (T-U07).
+        self.slider.setMinimumWidth(100)
         self.slider.setMinimum(0)
         self.slider.setMaximum(0)
         self.slider.valueChanged.connect(self._on_slider_changed)
 
         center_layout.addWidget(self.strip)
         center_layout.addWidget(self.slider)
+
+        self.active_layer_badge = QLabel("● Subject 1", self)
+        self.active_layer_badge.setToolTip("Active layer")
+        self.active_layer_badge.setStyleSheet(
+            "color: #ffb4b4; background-color: #3a2a2e; border: 1px solid #6b4a52; "
+            "border-radius: 3px; padding: 1px 6px;"
+        )
 
         self.range_label = QLabel("Range: Full")
         self.range_label.setMinimumWidth(96)
@@ -208,7 +237,10 @@ class TimelineWidget(QFrame):
         layout.addWidget(self.in_btn)
         layout.addWidget(self.out_btn)
         layout.addWidget(self.clear_range_btn)
+        layout.addWidget(self.mute_btn)
+        layout.addWidget(self.volume_slider)
         layout.addWidget(center_col, stretch=1)
+        layout.addWidget(self.active_layer_badge)
         layout.addWidget(self.range_label)
         layout.addWidget(self.readout_label)
 
@@ -259,6 +291,43 @@ class TimelineWidget(QFrame):
 
     def set_playing(self, playing: bool) -> None:
         self.play_btn.setText("⏸" if playing else "▶")
+
+    def _on_mute_clicked(self) -> None:
+        muted = self.mute_btn.isChecked()
+        self.mute_btn.setText("Unmute" if muted else "Mute")
+        self.mute_toggled.emit(muted)
+
+    def set_audio_muted(self, muted: bool) -> None:
+        self.mute_btn.blockSignals(True)
+        self.mute_btn.setChecked(muted)
+        self.mute_btn.blockSignals(False)
+        self.mute_btn.setText("Unmute" if muted else "Mute")
+
+    def is_audio_muted(self) -> bool:
+        return self.mute_btn.isChecked()
+
+    def set_audio_volume(self, value: int) -> None:
+        clamped = max(0, min(100, value))
+        self.volume_slider.blockSignals(True)
+        self.volume_slider.setValue(clamped)
+        self.volume_slider.blockSignals(False)
+
+    def audio_volume(self) -> int:
+        return self.volume_slider.value()
+
+    def set_active_layer(self, name: str, color_rgb: tuple[int, int, int]) -> None:
+        """Show the active-layer name badge tinted with its layer color (Stage 3C)."""
+        r, g, b = color_rgb
+        self._active_layer_name = name
+        self._active_layer_color = (int(r), int(g), int(b))
+        self.active_layer_badge.setText(f"● {name}")
+        self.active_layer_badge.setStyleSheet(
+            f"color: #{r:02x}{g:02x}{b:02x}; background-color: #26262e; "
+            f"border: 1px solid #{r:02x}{g:02x}{b:02x}; border-radius: 3px; padding: 1px 6px;"
+        )
+
+    def active_layer_name(self) -> str:
+        return getattr(self, "_active_layer_name", "Subject 1")
 
     def set_range(self, in_frame: int | None, out_frame: int | None) -> None:
         self._in_frame = in_frame

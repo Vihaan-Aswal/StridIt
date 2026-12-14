@@ -3,6 +3,14 @@
 Stores proxy-resolution binary masks in ``<session_dir>/masks/chunk_<k>.vmk``
 using atomic writes, SHA-256 integrity checks, ``ai`` vs ``locked`` key flags
 (FR-C04), and content-keyed cache invalidation.
+
+Multi-subject v2 (Stage 3A): every frame-keyed datum (binary mask, soft alpha,
+crop alpha, key flag) is namespaced by ``obj_id >= 1``. ``obj_id=1`` keeps the
+legacy unprefixed chunk filenames and legacy index entries read transparently
+as obj 1; ``obj_id>=2`` uses ``chunk_obj<obj_id>_<k>.vmk`` (and alpha/crop
+equivalents). Every public method takes optional ``obj_id: int = 1`` (the
+container-wide ``clear``/``clear_alpha``/``disk_usage_bytes`` use ``None`` =
+all objects to preserve their legacy whole-store semantics).
 """
 
 from __future__ import annotations
@@ -34,6 +42,13 @@ CODEC_CROP_ALPHA_PNG = 3
 _CROP_ALPHA_HDR = struct.Struct("<IIIIIIII")
 DEFAULT_CHUNK_SIZE = 32
 INDEX_FILENAME = "index.json"
+INDEX_VERSION = 2
+
+
+def _validate_obj_id(obj_id: int) -> int:
+    if not isinstance(obj_id, int) or isinstance(obj_id, bool) or obj_id < 1:
+        raise BadInputError(f"obj_id must be >= 1, got {obj_id!r}")
+    return obj_id
 
 
 @dataclass(frozen=True)
@@ -138,9 +153,9 @@ class MaskStore:
         self._index_path = self.masks_dir / INDEX_FILENAME
         self._cache_key = cache_key
         self._chunk_hashes: dict[str, str] = {}
-        self._states: dict[int, KeyFlag] = {}
-        self._alpha_frames: set[int] = set()
-        self._crop_alpha_frames: set[int] = set()
+        self._states: dict[tuple[int, int], KeyFlag] = {}
+        self._alpha_frames: set[tuple[int, int]] = set()
+        self._crop_alpha_frames: set[tuple[int, int]] = set()
         self._lock = threading.RLock()
         self._load_index()
 
@@ -162,40 +177,108 @@ class MaskStore:
             raw_states = data.get("states")
             if isinstance(raw_states, dict):
                 for k, v in raw_states.items():
-                    if v in ("ai", "locked"):
-                        self._states[int(k)] = v
-            raw_alpha = data.get("alpha_frames")
-            if isinstance(raw_alpha, list):
-                self._alpha_frames = {int(f) for f in raw_alpha if isinstance(f, int)}
-            raw_crop_alpha = data.get("crop_alpha_frames")
-            if isinstance(raw_crop_alpha, list):
-                self._crop_alpha_frames = {int(f) for f in raw_crop_alpha if isinstance(f, int)}
+                    if v not in ("ai", "locked"):
+                        continue
+                    # v2 keys are "<obj_id>:<frame>"; legacy v1 bare "<frame>" is obj 1.
+                    try:
+                        if ":" in str(k):
+                            obj_s, frame_s = str(k).split(":", 1)
+                            key = (int(obj_s), int(frame_s))
+                        else:
+                            key = (1, int(k))
+                    except ValueError:
+                        continue
+                    if key[0] >= 1 and key[1] >= 0:
+                        self._states[key] = v
+            self._alpha_frames = self._parse_frame_refs(data.get("alpha_frames"))
+            self._crop_alpha_frames = self._parse_frame_refs(data.get("crop_alpha_frames"))
+
+    @staticmethod
+    def _parse_frame_refs(raw: Any) -> set[tuple[int, int]]:
+        """Parse alpha frame refs: legacy ``[frame]`` (obj 1) or v2 ``[[obj, frame]]``."""
+        refs: set[tuple[int, int]] = set()
+        if not isinstance(raw, list):
+            return refs
+        for item in raw:
+            if isinstance(item, int) and not isinstance(item, bool):
+                if item >= 0:
+                    refs.add((1, item))
+            elif isinstance(item, (list, tuple)) and len(item) == 2:
+                raw_obj, raw_frame = item[0], item[1]
+                if isinstance(raw_obj, bool) or isinstance(raw_frame, bool):
+                    continue
+                try:
+                    obj_id, frame_idx = int(raw_obj), int(raw_frame)
+                except (TypeError, ValueError):
+                    continue
+                if obj_id >= 1 and frame_idx >= 0:
+                    refs.add((obj_id, frame_idx))
+        return refs
+
+    @staticmethod
+    def _obj_id_from_chunk_name(name: str) -> int | None:
+        """Obj owning a chunk filename; legacy unprefixed names belong to obj 1."""
+        if "_obj" in name:
+            tail = name.split("_obj", 1)[1]
+            digits = ""
+            for ch in tail:
+                if not ch.isdigit():
+                    break
+                digits += ch
+            try:
+                obj_id = int(digits)
+            except ValueError:
+                return None
+            return obj_id if obj_id >= 1 else None
+        if name.startswith(("chunk_", "alpha_chunk_", "crop_alpha_chunk_")) and name.endswith(
+            ".vmk"
+        ):
+            return 1
+        return None
+
+    def _obj_ids_locked(self) -> list[int]:
+        """Sorted obj_ids with any stored data (caller must hold ``_lock``)."""
+        ids = {obj for obj, _ in self._states}
+        ids.update(obj for obj, _ in self._alpha_frames)
+        ids.update(obj for obj, _ in self._crop_alpha_frames)
+        for name in self._chunk_hashes:
+            obj_id = self._obj_id_from_chunk_name(name)
+            if obj_id is not None:
+                ids.add(obj_id)
+        return sorted(ids)
 
     def _save_index(self) -> None:
         with self._lock:
             payload: dict[str, Any] = {
+                "version": INDEX_VERSION,
                 "width": self.width,
                 "height": self.height,
                 "chunk_size": self.chunk_size,
                 "cache_key": self._cache_key,
+                "obj_ids": self._obj_ids_locked(),
                 "chunks": self._chunk_hashes,
-                "states": {str(k): v for k, v in sorted(self._states.items())},
-                "alpha_frames": sorted(self._alpha_frames),
-                "crop_alpha_frames": sorted(self._crop_alpha_frames),
+                "states": {f"{obj}:{frame}": v for (obj, frame), v in sorted(self._states.items())},
+                "alpha_frames": [list(ref) for ref in sorted(self._alpha_frames)],
+                "crop_alpha_frames": [list(ref) for ref in sorted(self._crop_alpha_frames)],
             }
             atomic_write_json(self._index_path, payload)
 
     def _chunk_id(self, frame_idx: int) -> int:
         return frame_idx // self.chunk_size
 
-    def _chunk_path(self, chunk_id: int) -> Path:
-        return self.masks_dir / f"chunk_{chunk_id:04d}.vmk"
+    @staticmethod
+    def _obj_segment(obj_id: int) -> str:
+        # obj 1 keeps legacy unprefixed names so v1 files read/write transparently.
+        return "" if obj_id == 1 else f"_obj{obj_id}"
 
-    def _alpha_chunk_path(self, chunk_id: int) -> Path:
-        return self.masks_dir / f"alpha_chunk_{chunk_id:04d}.vmk"
+    def _chunk_path(self, chunk_id: int, obj_id: int = 1) -> Path:
+        return self.masks_dir / f"chunk{self._obj_segment(obj_id)}_{chunk_id:04d}.vmk"
 
-    def _crop_alpha_chunk_path(self, chunk_id: int) -> Path:
-        return self.masks_dir / f"crop_alpha_chunk_{chunk_id:04d}.vmk"
+    def _alpha_chunk_path(self, chunk_id: int, obj_id: int = 1) -> Path:
+        return self.masks_dir / f"alpha_chunk{self._obj_segment(obj_id)}_{chunk_id:04d}.vmk"
+
+    def _crop_alpha_chunk_path(self, chunk_id: int, obj_id: int = 1) -> Path:
+        return self.masks_dir / f"crop_alpha_chunk{self._obj_segment(obj_id)}_{chunk_id:04d}.vmk"
 
     def _read_chunk_map(
         self,
@@ -203,15 +286,16 @@ class MaskStore:
         *,
         alpha: bool = False,
         crop_alpha: bool = False,
+        obj_id: int = 1,
     ) -> dict[int, tuple[KeyFlag, bytes]]:
         if crop_alpha:
-            path = self._crop_alpha_chunk_path(chunk_id)
+            path = self._crop_alpha_chunk_path(chunk_id, obj_id)
             expected_codec = CODEC_CROP_ALPHA_PNG
         elif alpha:
-            path = self._alpha_chunk_path(chunk_id)
+            path = self._alpha_chunk_path(chunk_id, obj_id)
             expected_codec = CODEC_ALPHA_PNG
         else:
-            path = self._chunk_path(chunk_id)
+            path = self._chunk_path(chunk_id, obj_id)
             expected_codec = CODEC_PACKBITS_ZLIB
         if not path.is_file():
             return {}
@@ -225,11 +309,11 @@ class MaskStore:
             start = chunk_id * self.chunk_size
             for f in range(start, start + self.chunk_size):
                 if crop_alpha:
-                    self._crop_alpha_frames.discard(f)
+                    self._crop_alpha_frames.discard((obj_id, f))
                 elif alpha:
-                    self._alpha_frames.discard(f)
+                    self._alpha_frames.discard((obj_id, f))
                 else:
-                    self._states.pop(f, None)
+                    self._states.pop((obj_id, f), None)
             self._save_index()
             return {}
         try:
@@ -241,11 +325,11 @@ class MaskStore:
             start = chunk_id * self.chunk_size
             for f in range(start, start + self.chunk_size):
                 if crop_alpha:
-                    self._crop_alpha_frames.discard(f)
+                    self._crop_alpha_frames.discard((obj_id, f))
                 elif alpha:
-                    self._alpha_frames.discard(f)
+                    self._alpha_frames.discard((obj_id, f))
                 else:
-                    self._states.pop(f, None)
+                    self._states.pop((obj_id, f), None)
             self._save_index()
             return {}
         if not crop_alpha and (w, h) != (self.width, self.height):
@@ -260,17 +344,18 @@ class MaskStore:
         alpha: bool = False,
         crop_alpha: bool = False,
         save_index: bool = True,
+        obj_id: int = 1,
     ) -> None:
         start = chunk_id * self.chunk_size
         if crop_alpha:
             codec_id = CODEC_CROP_ALPHA_PNG
-            path = self._crop_alpha_chunk_path(chunk_id)
+            path = self._crop_alpha_chunk_path(chunk_id, obj_id)
         elif alpha:
             codec_id = CODEC_ALPHA_PNG
-            path = self._alpha_chunk_path(chunk_id)
+            path = self._alpha_chunk_path(chunk_id, obj_id)
         else:
             codec_id = CODEC_PACKBITS_ZLIB
-            path = self._chunk_path(chunk_id)
+            path = self._chunk_path(chunk_id, obj_id)
         raw = _encode_chunk(
             start, self.chunk_size, self.width, self.height, frames, codec_id=codec_id
         )
@@ -286,39 +371,43 @@ class MaskStore:
         *,
         key_flag: KeyFlag = "ai",
         force: bool = False,
+        obj_id: int = 1,
     ) -> bool:
         """Store binary mask ``(H, W)`` for ``frame_idx``.
 
         Returns ``False`` without modifying the frame if it is ``locked`` and
         ``key_flag == 'ai'`` with ``force=False`` (FR-C04).
         """
+        _validate_obj_id(obj_id)
         if frame_idx < 0:
             raise BadInputError(f"frame_idx must be >= 0, got {frame_idx}")
         if mask_u8.shape != (self.height, self.width):
             raise BadInputError(
                 f"Mask shape mismatch: expected {(self.height, self.width)}, got {mask_u8.shape}"
             )
+        # packbits+zlib encode strictly outside the lock (6f4e058 invariant);
+        # the locked guard is re-checked under the lock before writing.
+        packed = np.packbits((mask_u8 > 127).astype(np.uint8).ravel()).tobytes()
+        compressed = zlib.compress(packed, level=6)
         with self._lock:
-            if not force and key_flag == "ai" and self._states.get(frame_idx) == "locked":
+            if not force and key_flag == "ai" and self._states.get((obj_id, frame_idx)) == "locked":
                 return False
 
-            packed = np.packbits((mask_u8 > 127).astype(np.uint8).ravel()).tobytes()
-            compressed = zlib.compress(packed, level=6)
-
             cid = self._chunk_id(frame_idx)
-            frames = self._read_chunk_map(cid)
+            frames = self._read_chunk_map(cid, obj_id=obj_id)
             frames[frame_idx] = (key_flag, compressed)
-            self._states[frame_idx] = key_flag
-            self._write_chunk_map(cid, frames)
+            self._states[(obj_id, frame_idx)] = key_flag
+            self._write_chunk_map(cid, frames, obj_id=obj_id)
             return True
 
-    def get_mask(self, frame_idx: int) -> NDArray[np.uint8] | None:
+    def get_mask(self, frame_idx: int, *, obj_id: int = 1) -> NDArray[np.uint8] | None:
         """Load binary mask ``(H, W)`` uint8 ``(0/255)`` for ``frame_idx``, or ``None``."""
+        _validate_obj_id(obj_id)
         if frame_idx < 0:
             return None
         with self._lock:
             cid = self._chunk_id(frame_idx)
-            frames = self._read_chunk_map(cid)
+            frames = self._read_chunk_map(cid, obj_id=obj_id)
             entry = frames.get(frame_idx)
             if entry is None:
                 return None
@@ -328,16 +417,26 @@ class MaskStore:
         bits = np.unpackbits(packed)[:n_px]
         return (bits.reshape((self.height, self.width)) * np.uint8(255)).astype(np.uint8)
 
-    def get_key_flag(self, frame_idx: int) -> KeyFlag | None:
+    def get_key_flag(self, frame_idx: int, *, obj_id: int = 1) -> KeyFlag | None:
+        _validate_obj_id(obj_id)
         with self._lock:
-            return self._states.get(frame_idx)
+            return self._states.get((obj_id, frame_idx))
 
-    def list_states(self) -> dict[int, KeyFlag]:
+    def list_states(self, *, obj_id: int = 1) -> dict[int, KeyFlag]:
+        """Key flags for one object as ``{frame: flag}`` (obj 1 by default)."""
+        _validate_obj_id(obj_id)
         with self._lock:
-            return dict(self._states)
+            return {frame: flag for (obj, frame), flag in self._states.items() if obj == obj_id}
 
-    def put_alpha(self, frame_idx: int, alpha_u8: NDArray[np.uint8]) -> None:
+    def list_obj_ids(self) -> list[int]:
+        """Sorted obj_ids with stored data; ``[1]`` for an empty store."""
+        with self._lock:
+            ids = self._obj_ids_locked()
+            return ids if ids else [1]
+
+    def put_alpha(self, frame_idx: int, alpha_u8: NDArray[np.uint8], *, obj_id: int = 1) -> None:
         """Store lossless 8-bit soft alpha ``(H, W)`` for ``frame_idx`` (docs/04 §4)."""
+        _validate_obj_id(obj_id)
         if frame_idx < 0:
             raise BadInputError(f"frame_idx must be >= 0, got {frame_idx}")
         if alpha_u8.shape != (self.height, self.width):
@@ -350,20 +449,21 @@ class MaskStore:
         blob = bytes(buf.tobytes())
         with self._lock:
             cid = self._chunk_id(frame_idx)
-            frames = self._read_chunk_map(cid, alpha=True)
+            frames = self._read_chunk_map(cid, alpha=True, obj_id=obj_id)
             frames[frame_idx] = ("ai", blob)
-            self._alpha_frames.add(frame_idx)
-            self._write_chunk_map(cid, frames, alpha=True)
+            self._alpha_frames.add((obj_id, frame_idx))
+            self._write_chunk_map(cid, frames, alpha=True, obj_id=obj_id)
 
-    def get_alpha(self, frame_idx: int) -> NDArray[np.uint8] | None:
+    def get_alpha(self, frame_idx: int, *, obj_id: int = 1) -> NDArray[np.uint8] | None:
         """Load lossless 8-bit soft alpha ``(H, W)`` uint8 for ``frame_idx``, or ``None``."""
+        _validate_obj_id(obj_id)
         if frame_idx < 0:
             return None
         with self._lock:
-            if frame_idx not in self._alpha_frames:
+            if (obj_id, frame_idx) not in self._alpha_frames:
                 return None
             cid = self._chunk_id(frame_idx)
-            frames = self._read_chunk_map(cid, alpha=True)
+            frames = self._read_chunk_map(cid, alpha=True, obj_id=obj_id)
             entry = frames.get(frame_idx)
             if entry is None:
                 return None
@@ -373,12 +473,14 @@ class MaskStore:
             return None
         return np.ascontiguousarray(arr, dtype=np.uint8)
 
-    def has_alpha(self, frame_idx: int) -> bool:
+    def has_alpha(self, frame_idx: int, *, obj_id: int = 1) -> bool:
+        _validate_obj_id(obj_id)
         with self._lock:
-            return frame_idx in self._alpha_frames
+            return (obj_id, frame_idx) in self._alpha_frames
 
-    def put_alphas_batch(self, items: dict[int, NDArray[np.uint8]]) -> int:
+    def put_alphas_batch(self, items: dict[int, NDArray[np.uint8]], *, obj_id: int = 1) -> int:
         """Store multiple 720p proxy soft alphas in one atomic write per touched chunk."""
+        _validate_obj_id(obj_id)
         if not items:
             return 0
         encoded_by_chunk: dict[int, list[tuple[int, bytes]]] = {}
@@ -403,12 +505,12 @@ class MaskStore:
         with self._lock:
             written = 0
             for cid, entries in encoded_by_chunk.items():
-                frames = self._read_chunk_map(cid, alpha=True)
+                frames = self._read_chunk_map(cid, alpha=True, obj_id=obj_id)
                 for fidx, blob in entries:
                     frames[fidx] = ("ai", blob)
-                    self._alpha_frames.add(fidx)
+                    self._alpha_frames.add((obj_id, fidx))
                     written += 1
-                self._write_chunk_map(cid, frames, alpha=True, save_index=False)
+                self._write_chunk_map(cid, frames, alpha=True, save_index=False, obj_id=obj_id)
             self._save_index()
             return written
 
@@ -446,8 +548,11 @@ class MaskStore:
         crop_box: tuple[int, int, int, int],
         full_w: int,
         full_h: int,
+        *,
+        obj_id: int = 1,
     ) -> None:
         """Store native crop-resolution soft alpha + CropBox for full-res export (v0.2-B)."""
+        _validate_obj_id(obj_id)
         self.put_crop_alphas_batch(
             {
                 frame_idx: CropAlphaEntry(
@@ -456,11 +561,13 @@ class MaskStore:
                     full_w=full_w,
                     full_h=full_h,
                 )
-            }
+            },
+            obj_id=obj_id,
         )
 
-    def put_crop_alphas_batch(self, items: dict[int, CropAlphaEntry]) -> int:
+    def put_crop_alphas_batch(self, items: dict[int, CropAlphaEntry], *, obj_id: int = 1) -> int:
         """Store multiple native crop-resolution soft alphas in one atomic write per chunk."""
+        _validate_obj_id(obj_id)
         if not items:
             return 0
         encoded_by_chunk: dict[int, list[tuple[int, bytes]]] = {}
@@ -473,48 +580,51 @@ class MaskStore:
         with self._lock:
             written = 0
             for cid, entries in encoded_by_chunk.items():
-                frames = self._read_chunk_map(cid, crop_alpha=True)
+                frames = self._read_chunk_map(cid, crop_alpha=True, obj_id=obj_id)
                 for fidx, blob in entries:
                     frames[fidx] = ("ai", blob)
-                    self._crop_alpha_frames.add(fidx)
+                    self._crop_alpha_frames.add((obj_id, fidx))
                     written += 1
-                self._write_chunk_map(cid, frames, crop_alpha=True, save_index=False)
+                self._write_chunk_map(cid, frames, crop_alpha=True, save_index=False, obj_id=obj_id)
             self._save_index()
             return written
 
-    def get_crop_alpha(self, frame_idx: int) -> CropAlphaEntry | None:
+    def get_crop_alpha(self, frame_idx: int, *, obj_id: int = 1) -> CropAlphaEntry | None:
         """Load native crop-resolution soft alpha + CropBox for ``frame_idx``, or ``None``."""
+        _validate_obj_id(obj_id)
         if frame_idx < 0:
             return None
         with self._lock:
-            if frame_idx not in self._crop_alpha_frames:
+            if (obj_id, frame_idx) not in self._crop_alpha_frames:
                 return None
             cid = self._chunk_id(frame_idx)
-            frames = self._read_chunk_map(cid, crop_alpha=True)
+            frames = self._read_chunk_map(cid, crop_alpha=True, obj_id=obj_id)
             entry = frames.get(frame_idx)
             if entry is None:
                 return None
             _kflag, blob = entry
         return self._decode_crop_alpha_blob(blob)
 
-    def has_crop_alpha(self, frame_idx: int) -> bool:
+    def has_crop_alpha(self, frame_idx: int, *, obj_id: int = 1) -> bool:
+        _validate_obj_id(obj_id)
         with self._lock:
-            return frame_idx in self._crop_alpha_frames
+            return (obj_id, frame_idx) in self._crop_alpha_frames
 
-    def delete_crop_alpha(self, frame_idx: int) -> bool:
+    def delete_crop_alpha(self, frame_idx: int, *, obj_id: int = 1) -> bool:
         """Invalidate stored crop-resolution alpha for ``frame_idx``."""
+        _validate_obj_id(obj_id)
         with self._lock:
-            if frame_idx not in self._crop_alpha_frames:
+            if (obj_id, frame_idx) not in self._crop_alpha_frames:
                 return False
             cid = self._chunk_id(frame_idx)
-            frames = self._read_chunk_map(cid, crop_alpha=True)
+            frames = self._read_chunk_map(cid, crop_alpha=True, obj_id=obj_id)
             removed = frames.pop(frame_idx, None) is not None
-            self._crop_alpha_frames.discard(frame_idx)
+            self._crop_alpha_frames.discard((obj_id, frame_idx))
             if removed:
                 if frames:
-                    self._write_chunk_map(cid, frames, crop_alpha=True)
+                    self._write_chunk_map(cid, frames, crop_alpha=True, obj_id=obj_id)
                 else:
-                    path = self._crop_alpha_chunk_path(cid)
+                    path = self._crop_alpha_chunk_path(cid, obj_id)
                     path.unlink(missing_ok=True)
                     self._chunk_hashes.pop(path.name, None)
                     self._save_index()
@@ -522,12 +632,14 @@ class MaskStore:
                 self._save_index()
             return True
 
-    def delete_mask(self, frame_idx: int) -> bool:
+    def delete_mask(self, frame_idx: int, *, obj_id: int = 1) -> bool:
         """Delete stored binary mask and soft alpha for ``frame_idx``."""
-        return self.delete_frames_batch((frame_idx,)) > 0
+        _validate_obj_id(obj_id)
+        return self.delete_frames_batch((frame_idx,), obj_id=obj_id) > 0
 
-    def delete_frames_batch(self, frame_indices: Iterable[int]) -> int:
+    def delete_frames_batch(self, frame_indices: Iterable[int], *, obj_id: int = 1) -> int:
         """Delete binary masks and soft alpha for ``frame_indices`` in one batched pass."""
+        _validate_obj_id(obj_id)
         by_chunk: dict[int, list[int]] = {}
         for fidx in frame_indices:
             if fidx >= 0:
@@ -540,47 +652,56 @@ class MaskStore:
             index_dirty = False
 
             for cid, f_list in by_chunk.items():
-                mask_targets = [f for f in f_list if f in self._states]
+                mask_targets = [f for f in f_list if (obj_id, f) in self._states]
                 if mask_targets:
-                    frames = self._read_chunk_map(cid, alpha=False)
+                    frames = self._read_chunk_map(cid, alpha=False, obj_id=obj_id)
                     for f in mask_targets:
-                        if frames.pop(f, None) is not None or f in self._states:
+                        if frames.pop(f, None) is not None or (obj_id, f) in self._states:
                             removed_frames.add(f)
-                        self._states.pop(f, None)
+                        self._states.pop((obj_id, f), None)
                     if frames:
-                        self._write_chunk_map(cid, frames, alpha=False, save_index=False)
+                        self._write_chunk_map(
+                            cid, frames, alpha=False, save_index=False, obj_id=obj_id
+                        )
                     else:
-                        path = self._chunk_path(cid)
+                        path = self._chunk_path(cid, obj_id)
                         path.unlink(missing_ok=True)
                         self._chunk_hashes.pop(path.name, None)
                     index_dirty = True
 
-                alpha_targets = [f for f in f_list if f in self._alpha_frames]
+                alpha_targets = [f for f in f_list if (obj_id, f) in self._alpha_frames]
                 if alpha_targets:
-                    a_frames = self._read_chunk_map(cid, alpha=True)
+                    a_frames = self._read_chunk_map(cid, alpha=True, obj_id=obj_id)
                     for f in alpha_targets:
-                        if a_frames.pop(f, None) is not None or f in self._alpha_frames:
+                        if a_frames.pop(f, None) is not None or (obj_id, f) in self._alpha_frames:
                             removed_frames.add(f)
-                        self._alpha_frames.discard(f)
+                        self._alpha_frames.discard((obj_id, f))
                     if a_frames:
-                        self._write_chunk_map(cid, a_frames, alpha=True, save_index=False)
+                        self._write_chunk_map(
+                            cid, a_frames, alpha=True, save_index=False, obj_id=obj_id
+                        )
                     else:
-                        a_path = self._alpha_chunk_path(cid)
+                        a_path = self._alpha_chunk_path(cid, obj_id)
                         a_path.unlink(missing_ok=True)
                         self._chunk_hashes.pop(a_path.name, None)
                     index_dirty = True
 
-                crop_targets = [f for f in f_list if f in self._crop_alpha_frames]
+                crop_targets = [f for f in f_list if (obj_id, f) in self._crop_alpha_frames]
                 if crop_targets:
-                    c_frames = self._read_chunk_map(cid, crop_alpha=True)
+                    c_frames = self._read_chunk_map(cid, crop_alpha=True, obj_id=obj_id)
                     for f in crop_targets:
-                        if c_frames.pop(f, None) is not None or f in self._crop_alpha_frames:
+                        if (
+                            c_frames.pop(f, None) is not None
+                            or (obj_id, f) in self._crop_alpha_frames
+                        ):
                             removed_frames.add(f)
-                        self._crop_alpha_frames.discard(f)
+                        self._crop_alpha_frames.discard((obj_id, f))
                     if c_frames:
-                        self._write_chunk_map(cid, c_frames, crop_alpha=True, save_index=False)
+                        self._write_chunk_map(
+                            cid, c_frames, crop_alpha=True, save_index=False, obj_id=obj_id
+                        )
                     else:
-                        c_path = self._crop_alpha_chunk_path(cid)
+                        c_path = self._crop_alpha_chunk_path(cid, obj_id)
                         c_path.unlink(missing_ok=True)
                         self._chunk_hashes.pop(c_path.name, None)
                     index_dirty = True
@@ -589,31 +710,36 @@ class MaskStore:
                 self._save_index()
             return len(removed_frames)
 
-    def get_masks_in_range(self, start_frame: int, end_frame: int) -> dict[int, NDArray[np.uint8]]:
+    def get_masks_in_range(
+        self, start_frame: int, end_frame: int, *, obj_id: int = 1
+    ) -> dict[int, NDArray[np.uint8]]:
         """Load all stored binary masks in ``[start_frame, end_frame]``, reading each chunk once."""
+        _validate_obj_id(obj_id)
         lo = max(0, start_frame)
         if end_frame < lo:
             return {}
+        # Collect compressed blobs under the lock; zlib-decode strictly outside it.
+        blobs: list[tuple[int, bytes]] = []
         with self._lock:
             by_chunk: dict[int, list[int]] = {}
             for fidx in range(lo, end_frame + 1):
-                if fidx in self._states:
+                if (obj_id, fidx) in self._states:
                     by_chunk.setdefault(self._chunk_id(fidx), []).append(fidx)
-            result: dict[int, NDArray[np.uint8]] = {}
-            n_px = self.width * self.height
             for cid, f_list in by_chunk.items():
-                frames = self._read_chunk_map(cid, alpha=False)
+                frames = self._read_chunk_map(cid, alpha=False, obj_id=obj_id)
                 for fidx in f_list:
                     entry = frames.get(fidx)
-                    if entry is None:
-                        continue
-                    _kflag, compressed = entry
-                    packed = np.frombuffer(zlib.decompress(compressed), dtype=np.uint8)
-                    bits = np.unpackbits(packed)[:n_px]
-                    result[fidx] = (bits.reshape((self.height, self.width)) * np.uint8(255)).astype(
-                        np.uint8
-                    )
-            return result
+                    if entry is not None:
+                        blobs.append((fidx, entry[1]))
+        result: dict[int, NDArray[np.uint8]] = {}
+        n_px = self.width * self.height
+        for fidx, compressed in blobs:
+            packed = np.frombuffer(zlib.decompress(compressed), dtype=np.uint8)
+            bits = np.unpackbits(packed)[:n_px]
+            result[fidx] = (bits.reshape((self.height, self.width)) * np.uint8(255)).astype(
+                np.uint8
+            )
+        return result
 
     def put_masks_batch(
         self,
@@ -621,8 +747,10 @@ class MaskStore:
         *,
         force: bool = False,
         delete_alpha: bool = False,
+        obj_id: int = 1,
     ) -> int:
         """Store multiple binary masks in one batched write per touched chunk."""
+        _validate_obj_id(obj_id)
         if not items:
             return 0
         compressed_items: list[tuple[int, bytes, KeyFlag]] = []
@@ -639,7 +767,7 @@ class MaskStore:
         with self._lock:
             by_chunk: dict[int, list[tuple[int, bytes, KeyFlag]]] = {}
             for fidx, compressed, kflag in compressed_items:
-                if not force and kflag == "ai" and self._states.get(fidx) == "locked":
+                if not force and kflag == "ai" and self._states.get((obj_id, fidx)) == "locked":
                     continue
                 by_chunk.setdefault(self._chunk_id(fidx), []).append((fidx, compressed, kflag))
             if not by_chunk:
@@ -648,58 +776,64 @@ class MaskStore:
             written = 0
             alpha_to_delete: dict[int, list[int]] = {}
             for cid, entries in by_chunk.items():
-                frames = self._read_chunk_map(cid, alpha=False)
+                frames = self._read_chunk_map(cid, alpha=False, obj_id=obj_id)
                 for fidx, compressed, kflag in entries:
                     frames[fidx] = (kflag, compressed)
-                    self._states[fidx] = kflag
+                    self._states[(obj_id, fidx)] = kflag
                     written += 1
                     if delete_alpha and (
-                        fidx in self._alpha_frames or fidx in self._crop_alpha_frames
+                        (obj_id, fidx) in self._alpha_frames
+                        or (obj_id, fidx) in self._crop_alpha_frames
                     ):
                         alpha_to_delete.setdefault(cid, []).append(fidx)
-                self._write_chunk_map(cid, frames, alpha=False, save_index=False)
+                self._write_chunk_map(cid, frames, alpha=False, save_index=False, obj_id=obj_id)
 
             for cid, f_list in alpha_to_delete.items():
-                a_frames = self._read_chunk_map(cid, alpha=True)
+                a_frames = self._read_chunk_map(cid, alpha=True, obj_id=obj_id)
                 for fidx in f_list:
                     a_frames.pop(fidx, None)
-                    self._alpha_frames.discard(fidx)
+                    self._alpha_frames.discard((obj_id, fidx))
                 if a_frames:
-                    self._write_chunk_map(cid, a_frames, alpha=True, save_index=False)
+                    self._write_chunk_map(
+                        cid, a_frames, alpha=True, save_index=False, obj_id=obj_id
+                    )
                 else:
-                    a_path = self._alpha_chunk_path(cid)
+                    a_path = self._alpha_chunk_path(cid, obj_id)
                     a_path.unlink(missing_ok=True)
                     self._chunk_hashes.pop(a_path.name, None)
 
-                c_frames = self._read_chunk_map(cid, crop_alpha=True)
+                c_frames = self._read_chunk_map(cid, crop_alpha=True, obj_id=obj_id)
                 for fidx in f_list:
                     c_frames.pop(fidx, None)
-                    self._crop_alpha_frames.discard(fidx)
+                    self._crop_alpha_frames.discard((obj_id, fidx))
                 if c_frames:
-                    self._write_chunk_map(cid, c_frames, crop_alpha=True, save_index=False)
+                    self._write_chunk_map(
+                        cid, c_frames, crop_alpha=True, save_index=False, obj_id=obj_id
+                    )
                 else:
-                    c_path = self._crop_alpha_chunk_path(cid)
+                    c_path = self._crop_alpha_chunk_path(cid, obj_id)
                     c_path.unlink(missing_ok=True)
                     self._chunk_hashes.pop(c_path.name, None)
 
             self._save_index()
             return written
 
-    def delete_alpha(self, frame_idx: int) -> bool:
+    def delete_alpha(self, frame_idx: int, *, obj_id: int = 1) -> bool:
         """Invalidate stored soft alpha (proxy + crop) for ``frame_idx``."""
+        _validate_obj_id(obj_id)
         with self._lock:
-            removed_crop = self.delete_crop_alpha(frame_idx)
-            if frame_idx not in self._alpha_frames:
+            removed_crop = self.delete_crop_alpha(frame_idx, obj_id=obj_id)
+            if (obj_id, frame_idx) not in self._alpha_frames:
                 return removed_crop
             cid = self._chunk_id(frame_idx)
-            frames = self._read_chunk_map(cid, alpha=True)
+            frames = self._read_chunk_map(cid, alpha=True, obj_id=obj_id)
             removed = frames.pop(frame_idx, None) is not None
-            self._alpha_frames.discard(frame_idx)
+            self._alpha_frames.discard((obj_id, frame_idx))
             if removed:
                 if frames:
-                    self._write_chunk_map(cid, frames, alpha=True)
+                    self._write_chunk_map(cid, frames, alpha=True, obj_id=obj_id)
                 else:
-                    path = self._alpha_chunk_path(cid)
+                    path = self._alpha_chunk_path(cid, obj_id)
                     path.unlink(missing_ok=True)
                     self._chunk_hashes.pop(path.name, None)
                     self._save_index()
@@ -707,31 +841,89 @@ class MaskStore:
                 self._save_index()
             return True
 
-    def clear_alpha(self) -> None:
+    def _chunk_files_for(self, obj_id: int | None, *, kinds: tuple[str, ...]) -> list[Path]:
+        """Chunk files for ``obj_id`` (``None`` = all) among ``kinds`` prefixes."""
+        files: list[Path] = []
+        for p in self.masks_dir.glob("*.vmk"):
+            if not any(p.name.startswith(prefix) for prefix in kinds):
+                continue
+            if obj_id is not None and self._obj_id_from_chunk_name(p.name) != obj_id:
+                continue
+            files.append(p)
+        return files
+
+    def clear_alpha(self, *, obj_id: int | None = None) -> None:
+        """Clear soft+crop alpha chunks (one object, or all when ``obj_id=None``)."""
+        if obj_id is not None:
+            _validate_obj_id(obj_id)
         with self._lock:
-            for p in self.masks_dir.glob("alpha_chunk_*.vmk"):
+            for p in self._chunk_files_for(obj_id, kinds=("alpha_chunk_", "crop_alpha_chunk_")):
                 p.unlink(missing_ok=True)
                 self._chunk_hashes.pop(p.name, None)
-            for p in self.masks_dir.glob("crop_alpha_chunk_*.vmk"):
-                p.unlink(missing_ok=True)
-                self._chunk_hashes.pop(p.name, None)
-            self._alpha_frames.clear()
-            self._crop_alpha_frames.clear()
+            if obj_id is None:
+                self._alpha_frames.clear()
+                self._crop_alpha_frames.clear()
+            else:
+                self._alpha_frames = {ref for ref in self._alpha_frames if ref[0] != obj_id}
+                self._crop_alpha_frames = {
+                    ref for ref in self._crop_alpha_frames if ref[0] != obj_id
+                }
             self._save_index()
 
-    def clear(self) -> None:
+    def clear(self, *, obj_id: int | None = None) -> None:
+        """Clear all chunks (one object, or all when ``obj_id=None``; legacy default)."""
+        if obj_id is not None:
+            _validate_obj_id(obj_id)
         with self._lock:
-            for p in self.masks_dir.glob("chunk_*.vmk"):
+            for p in self._chunk_files_for(
+                obj_id, kinds=("chunk_", "alpha_chunk_", "crop_alpha_chunk_")
+            ):
                 p.unlink(missing_ok=True)
-            for p in self.masks_dir.glob("alpha_chunk_*.vmk"):
-                p.unlink(missing_ok=True)
-            for p in self.masks_dir.glob("crop_alpha_chunk_*.vmk"):
-                p.unlink(missing_ok=True)
-            self._chunk_hashes.clear()
-            self._states.clear()
-            self._alpha_frames.clear()
-            self._crop_alpha_frames.clear()
+                self._chunk_hashes.pop(p.name, None)
+            if obj_id is None:
+                self._chunk_hashes.clear()
+                self._states.clear()
+                self._alpha_frames.clear()
+                self._crop_alpha_frames.clear()
+            else:
+                self._states = {k: v for k, v in self._states.items() if k[0] != obj_id}
+                self._alpha_frames = {ref for ref in self._alpha_frames if ref[0] != obj_id}
+                self._crop_alpha_frames = {
+                    ref for ref in self._crop_alpha_frames if ref[0] != obj_id
+                }
             self._save_index()
+
+    def delete_object(self, obj_id: int) -> int:
+        """Delete every chunk/state for ``obj_id``; returns distinct frames removed."""
+        _validate_obj_id(obj_id)
+        with self._lock:
+            removed = {frame for (obj, frame) in self._states if obj == obj_id}
+            removed.update(frame for (obj, frame) in self._alpha_frames if obj == obj_id)
+            removed.update(frame for (obj, frame) in self._crop_alpha_frames if obj == obj_id)
+            self.clear(obj_id=obj_id)
+            return len(removed)
+
+    def get_combined_alpha(
+        self, frame_idx: int, obj_ids: Iterable[int] | None = None
+    ) -> NDArray[np.uint8] | None:
+        """Union (per-pixel ``np.maximum``) of soft alphas across ``obj_ids``.
+
+        Per object, soft alpha wins; a stored binary mask is the ``0/255``
+        fallback. Objects with neither contribute nothing; ``None`` when no
+        listed object has data for ``frame_idx``. ``obj_ids=None`` = all stored.
+        """
+        ids = list(obj_ids) if obj_ids is not None else self.list_obj_ids()
+        for oid in ids:
+            _validate_obj_id(oid)
+        combined: NDArray[np.uint8] | None = None
+        for oid in ids:
+            alpha = self.get_alpha(frame_idx, obj_id=oid)
+            if alpha is None:
+                alpha = self.get_mask(frame_idx, obj_id=oid)
+            if alpha is None:
+                continue
+            combined = alpha if combined is None else np.maximum(combined, alpha)
+        return None if combined is None else np.ascontiguousarray(combined, dtype=np.uint8)
 
     def invalidate_if_key_changed(self, new_cache_key: str) -> bool:
         """Clear stored chunks if ``new_cache_key`` differs from the current key."""
@@ -742,6 +934,14 @@ class MaskStore:
             self.clear()
             return True
 
-    def disk_usage_bytes(self) -> int:
+    def disk_usage_bytes(self, *, obj_id: int | None = None) -> int:
+        """Bytes on disk in the masks dir (one object's chunks, or all if ``None``)."""
+        if obj_id is not None:
+            _validate_obj_id(obj_id)
         with self._lock:
-            return sum(p.stat().st_size for p in self.masks_dir.iterdir() if p.is_file())
+            if obj_id is None:
+                return sum(p.stat().st_size for p in self.masks_dir.iterdir() if p.is_file())
+            paths = self._chunk_files_for(
+                obj_id, kinds=("chunk_", "alpha_chunk_", "crop_alpha_chunk_")
+            )
+            return sum(p.stat().st_size for p in paths)

@@ -26,6 +26,7 @@ from vmt.core.ipc_schemas import (
     MatteLoadCmd,
     MatteRunChunkShmCmd,
     MediaCropChunkShmCmd,
+    parse_obj_id,
 )
 from vmt.core.jobs import JobContext
 from vmt.core.shm import FrameDescriptor, ShmChunkBuffer, plan_shm_frame_count, read_shm_frame
@@ -44,6 +45,12 @@ from vmt.pipeline.matting import (
     prepare_seed_alpha_crop,
     select_dirty_matting_chunks,
 )
+from vmt.pipeline.project import (
+    SubjectLayer,
+    default_subject_layer,
+    locked_layer_obj_ids,
+    visible_layer_obj_ids,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +64,26 @@ class MatteController:
 
     def __init__(self, win: MainWindow) -> None:
         self._win = win
+
+    def _active_obj_id(self) -> int:
+        return parse_obj_id(getattr(self._win, "_active_obj_id", 1))
+
+    def _win_layers(self) -> tuple[SubjectLayer, ...]:
+        layers = getattr(self._win, "_subject_layers", None)
+        if isinstance(layers, (list, tuple)) and layers:
+            return tuple(layers)
+        return (default_subject_layer(1),)
+
+    def _matte_target_obj_ids(
+        self, *, obj_id: int | None, refine_all_layers: bool
+    ) -> tuple[int, ...]:
+        """Resolve matting targets, excluding locked layers (Stage 3B)."""
+        layers = self._win_layers()
+        locked = locked_layer_obj_ids(layers)
+        if refine_all_layers:
+            return tuple(oid for oid in visible_layer_obj_ids(layers) if oid not in locked)
+        oid = parse_obj_id(obj_id) if obj_id is not None else self._active_obj_id()
+        return () if oid in locked else (oid,)
 
     def _force_stop_matting_worker(self) -> None:
         """Stop or kill the GPU worker promptly so cancel never hangs (T-U02)."""
@@ -165,12 +192,14 @@ class MatteController:
         run_id: int | None = None,
         on_finalized_frame: Callable[[int, NDArray[np.uint8]], None] | None = None,
         chunk_local_dirty: bool = False,
+        obj_id: int = 1,
     ) -> tuple[int, bool]:
-        """Run planned MatAnyone 2 chunks sequentially on ``[start_f, end_f]``."""
+        """Run planned MatAnyone 2 chunks for one ``obj_id`` on ``[start_f, end_f]``."""
+        obj_id = parse_obj_id(obj_id)
         all_chunks = plan_matting_chunks(
             start_f,
             end_f,
-            lambda idx: store.get_mask(idx),
+            lambda idx: store.get_mask(idx, obj_id=obj_id),
             store.width,
             store.height,
             full_w,
@@ -191,7 +220,7 @@ class MatteController:
                 all_chunks = plan_matting_chunks(
                     start_f,
                     end_f,
-                    lambda idx: store.get_mask(idx),
+                    lambda idx: store.get_mask(idx, obj_id=obj_id),
                     store.width,
                     store.height,
                     full_w,
@@ -215,15 +244,17 @@ class MatteController:
             and self._win._last_matted_budget_mp is not None
             and abs(self._win._last_matted_budget_mp - float(budget_mp)) < 1e-6
         ):
-            has_existing_alpha = any(store.has_alpha(f) for f in range(start_f, end_f + 1))
+            has_existing_alpha = any(
+                store.has_alpha(f, obj_id=obj_id) for f in range(start_f, end_f + 1)
+            )
             if has_existing_alpha:
                 dirty_or_missing = {
                     f
                     for f in range(start_f, end_f + 1)
-                    if f in self._win._dirty_matte_frames
+                    if (obj_id, f) in self._win._dirty_matte_frames
                     or (
-                        not store.has_alpha(f)
-                        and (m := store.get_mask(f)) is not None
+                        not store.has_alpha(f, obj_id=obj_id)
+                        and (m := store.get_mask(f, obj_id=obj_id)) is not None
                         and int(np.count_nonzero(m)) > 0
                     )
                 }
@@ -233,7 +264,9 @@ class MatteController:
                     lo_a = min(c.start_frame for c in affected)
                     hi_a = max(c.end_frame for c in affected)
                     edited_in_range = sorted(
-                        f for f in self._win._dirty_matte_frames if start_f <= f <= end_f
+                        f
+                        for oid, f in self._win._dirty_matte_frames
+                        if oid == obj_id and start_f <= f <= end_f
                     )
                     if edited_in_range:
                         e_lo, e_hi = edited_in_range[0], edited_in_range[-1]
@@ -267,10 +300,10 @@ class MatteController:
                 next_emit_frame += 1
 
         def _seed_from_existing_store(seed_f: int) -> NDArray[np.uint8] | None:
-            ce = store.get_crop_alpha(seed_f)
+            ce = store.get_crop_alpha(seed_f, obj_id=obj_id)
             if ce is not None and (ce.full_w, ce.full_h) == (full_w, full_h):
                 return paste_alpha_to_full_frame(ce.alpha_u8, CropBox(*ce.crop_box), full_w, full_h)
-            pa = store.get_alpha(seed_f)
+            pa = store.get_alpha(seed_f, obj_id=obj_id)
             if pa is not None:
                 if pa.shape != (full_h, full_w):
                     return np.ascontiguousarray(
@@ -306,11 +339,11 @@ class MatteController:
                     plan.matte_h,
                 )
             else:
-                seed_mask = store.get_mask(plan.seed_frame)
+                seed_mask = store.get_mask(plan.seed_frame, obj_id=obj_id)
                 if seed_mask is None:
                     _flush_export_up_to(plan.end_frame)
                     continue
-                if store.get_key_flag(plan.seed_frame) != "locked":
+                if store.get_key_flag(plan.seed_frame, obj_id=obj_id) != "locked":
                     seed_mask = clean_seed_mask_for_matting(seed_mask)
                 seed_crop = prepare_first_mask_crop(
                     seed_mask,
@@ -486,15 +519,15 @@ class MatteController:
                     full_w=full_w,
                     full_h=full_h,
                 )
-                self._win._dirty_matte_frames.discard(fidx)
+                self._win._dirty_matte_frames.discard((obj_id, fidx))
                 total_refined += 1
-                if run_id is not None:
+                if run_id is not None and obj_id == self._active_obj_id():
                     self._win._matte_frame_sig.emit(run_id, fidx, proxy_alpha)
 
             if proxy_batch:
-                store.put_alphas_batch(proxy_batch)
+                store.put_alphas_batch(proxy_batch, obj_id=obj_id)
             if crop_batch:
-                store.put_crop_alphas_batch(crop_batch)
+                store.put_crop_alphas_batch(crop_batch, obj_id=obj_id)
 
             # Flush finalized frames to overlapped export pipeline before starting next GPU chunk
             next_plan = chunks[idx_in_list + 1] if idx_in_list + 1 < len(chunks) else None
@@ -519,6 +552,7 @@ class MatteController:
         *,
         count: int = 24,
         budget_mp: float | None = None,
+        obj_id: int | None = None,
     ) -> str:
         """Run a 1-click Final Quality preview over ``count`` frames from playhead (FR-F05)."""
         if not self._win.hardware.ai_ready:
@@ -537,6 +571,10 @@ class MatteController:
             return ""
         start_f = max(0, min(self._win.playback.current_frame, total_frames - 1))
         end_f = min(total_frames - 1, start_f + max(1, count) - 1)
+        if obj_id is not None:
+            return self._win.start_matting(
+                start_frame=start_f, end_frame=end_f, budget_mp=budget_mp, obj_id=obj_id
+            )
         return self._win.start_matting(start_frame=start_f, end_frame=end_f, budget_mp=budget_mp)
 
     def start_matting(
@@ -545,6 +583,8 @@ class MatteController:
         end_frame: int | None = None,
         *,
         budget_mp: float | None = None,
+        obj_id: int | None = None,
+        refine_all_layers: bool = False,
     ) -> str:
         """Run Final Quality MatAnyone 2 refinement on tracked frames (M5-04, D-07)."""
         if not self._win.hardware.ai_ready:
@@ -583,8 +623,18 @@ class MatteController:
         else:
             start_f, end_f = 0, total_frames - 1
 
+        target_obj_ids = self._matte_target_obj_ids(
+            obj_id=obj_id, refine_all_layers=refine_all_layers
+        )
+        if not target_obj_ids:
+            self._win._show_error(
+                "No Tracked Masks",
+                "Active layer is locked or no visible layer is available for matting.",
+            )
+            return ""
         has_masks = any(
-            (m := store.get_mask(f)) is not None and int(np.count_nonzero(m)) > 0
+            (m := store.get_mask(f, obj_id=oid)) is not None and int(np.count_nonzero(m)) > 0
+            for oid in target_obj_ids
             for f in range(start_f, end_f + 1)
         )
         if not has_masks:
@@ -608,24 +658,35 @@ class MatteController:
         self._win._matte_user_scrubbed = False
         self._win._thermal_monitor.reset()
 
-        self._win.job_state.begin_matting(end_f - start_f + 1, "JOBS: Matting (0%)")
+        self._win.job_state.begin_matting(
+            (end_f - start_f + 1) * len(target_obj_ids), "JOBS: Matting (0%)"
+        )
 
         def _run_matte(ctx: JobContext) -> None:
             total_refined = 0
+            was_cancelled = False
             emitted = False
             try:
-                total_refined, was_cancelled = self._win._run_matting_range_blocking(
-                    ctx,
-                    session,
-                    store,
-                    start_f,
-                    end_f,
-                    full_w,
-                    full_h,
-                    resolved_budget,
-                    run_id=run_id,
-                    chunk_local_dirty=(start_frame is None and end_frame is None),
-                )
+                # Sequential visible layers through the single warm GpuWorker
+                # (D-07): each obj writes alpha under its own obj_id.
+                for oid in target_obj_ids:
+                    ctx.check_cancelled()
+                    n_refined, was_cancelled = self._win._run_matting_range_blocking(
+                        ctx,
+                        session,
+                        store,
+                        start_f,
+                        end_f,
+                        full_w,
+                        full_h,
+                        resolved_budget,
+                        run_id=run_id,
+                        chunk_local_dirty=(start_frame is None and end_frame is None),
+                        obj_id=oid,
+                    )
+                    total_refined += n_refined
+                    if was_cancelled:
+                        break
                 emitted = True
                 self._win._matte_done_sig.emit(run_id, total_refined, was_cancelled)
             except CancelledError:

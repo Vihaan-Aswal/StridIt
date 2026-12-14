@@ -12,6 +12,7 @@ jobs:
     runs-on: windows-latest
     env:
       QT_QPA_PLATFORM: offscreen
+      QT_MEDIA_BACKEND: windows
     steps:
       - uses: actions/checkout@v4
 

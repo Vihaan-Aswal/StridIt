@@ -23,11 +23,12 @@ import torch
 from numpy.typing import NDArray
 
 from vmt.core.errors import BadInputError, VmtError, exception_to_vmt_error
+from vmt.core.ipc_schemas import parse_obj_id, parse_obj_ids
 from vmt.core.models import verify_model_weights
 from vmt.core.protocol import Message
 from vmt.core.shm import FrameDescriptor, ShmSenderChannel, read_shm_frame
 from vmt.pipeline.mask_hygiene import clean_binary_mask_u8
-from vmt.pipeline.memory_gate import MemoryGateState, should_admit_to_memory
+from vmt.pipeline.memory_gate import PerObjectMemoryGate
 from vmt.workers.base import WorkerBase
 from vmt.workers.vram_guard import TRACKER_ESTIMATE_BYTES, VramGuard
 
@@ -61,6 +62,43 @@ def _cv2_connected_components(mask: torch.Tensor) -> tuple[torch.Tensor, torch.T
     )
 
 
+def _ensure_sam2_perceiver_multiobj_fallback() -> None:
+    """Patch ``PerceiverResampler.forward_2d`` for multi-object batches (Stage 3B).
+
+    Upstream does ``latents_2d.unsqueeze(0).expand(B, -1, -1).view(-1, 1, C)``;
+    with ``B > 1`` (two+ tracked objects) the expanded tensor is not viewable
+    (RuntimeError in the memory encoder during propagation preflight, verified
+    on C8). ``reshape`` materializes the same replication with identical
+    semantics; single-object (B=1) behavior is unchanged.
+    """
+    try:
+        from sam2.modeling.perceiver import PerceiverResampler, window_partition  # type: ignore[import-not-found]
+    except ImportError:
+        return
+    if getattr(PerceiverResampler.forward_2d, "_vmt_reshape_patched", False):
+        return
+
+    def _forward_2d(self: Any, x: Any) -> Any:
+        B, C, H, W = x.shape
+        latents_2d = self.latents_2d.unsqueeze(0).expand(B, -1, -1).reshape(-1, 1, C)
+        num_window = int(math.sqrt(self.num_latents_2d))
+        window_size = H // num_window
+        x_win = x.permute(0, 2, 3, 1)
+        x_win = window_partition(x_win, window_size)
+        x_win = x_win.flatten(1, 2)
+        for layer in self.layers:
+            latents_2d = layer(latents_2d, x_win)
+        latents_2d = latents_2d.view(B, num_window, num_window, C).permute(0, 3, 1, 2)
+        pos_2d = self.position_encoding(latents_2d)
+        pos_2d = pos_2d.permute(0, 2, 3, 1).flatten(1, 2)
+        latents_2d = latents_2d.permute(0, 2, 3, 1).flatten(1, 2)
+        latents_2d = self.norm(latents_2d)
+        return latents_2d, pos_2d
+
+    _forward_2d._vmt_reshape_patched = True  # type: ignore[attr-defined]
+    PerceiverResampler.forward_2d = _forward_2d
+
+
 def _ensure_sam2_connected_components_fallback() -> None:
     """Patch ``sam2.utils.misc.get_connected_components`` when ``sam2._C`` is absent."""
     try:
@@ -71,8 +109,28 @@ def _ensure_sam2_connected_components_fallback() -> None:
         sam2_misc.get_connected_components = _cv2_connected_components
 
 
-def _logits_to_mask_u8(logits: Any, expected_h: int, expected_w: int) -> NDArray[np.uint8]:
-    arr = (logits[0] > 0.0).detach().cpu().numpy()
+def _select_obj_channel(logits: Any, obj_ids: Any, obj_id: int) -> Any:
+    """Pick ``obj_id``'s channel from EdgeTAM consolidated ``(N,H,W)`` logits.
+
+    ``propagate_in_video``/``add_new_*`` yield ``(frame_idx, obj_ids, masks)``
+    with one channel per tracked obj in ``obj_ids`` order (verified against
+    installed sam2). Falls back to channel 0 when ordering is unavailable.
+    """
+    try:
+        ids = [int(o) for o in obj_ids] if obj_ids is not None else []
+    except (TypeError, ValueError):
+        ids = []
+    idx = ids.index(obj_id) if obj_id in ids else 0
+    if hasattr(logits, "shape") and len(logits.shape) >= 3 and logits.shape[0] > idx:
+        return logits[idx]
+    return logits
+
+
+def _logits_to_mask_u8(
+    logits: Any, expected_h: int, expected_w: int, *, channel: int = 0
+) -> NDArray[np.uint8]:
+    sel = logits[channel] if hasattr(logits, "shape") and len(logits.shape) >= 3 else logits
+    arr = (sel > 0.0).detach().cpu().numpy()
     if arr.ndim == 3:
         arr = arr[0]
     mask_u8: NDArray[np.uint8] = np.ascontiguousarray(arr.astype(np.uint8) * np.uint8(255))
@@ -251,6 +309,7 @@ class TrackerWorker(WorkerBase):
         guard.pre_load_check(TRACKER_ESTIMATE_BYTES)
 
         _ensure_sam2_connected_components_fallback()
+        _ensure_sam2_perceiver_multiobj_fallback()
         from hydra import initialize_config_module
         from hydra.core.global_hydra import GlobalHydra
         from sam2.build_sam import build_sam2_video_predictor  # type: ignore[import-not-found]
@@ -354,14 +413,24 @@ class TrackerWorker(WorkerBase):
                 f"[{self._seg_start}, {self._seg_start + self._seg_count - 1}]"
             )
 
+        obj_id = parse_obj_id(msg.payload.get("obj_id", 1))
+
         t0 = time.perf_counter()
         if isinstance(self._state, dict) and self._state.get("tracking_has_started", False):
-            self._predictor.reset_state(self._state)
+            # Legacy reset clears ALL objects; only safe for single-subject
+            # state. With multiple subjects seeded, never wipe the others.
+            state_obj_ids = self._state.get("obj_ids") or []
+            if len(state_obj_ids) <= 1:
+                self._predictor.reset_state(self._state)
 
         if bool(msg.payload.get("reset_frame_logits", False)) and isinstance(self._state, dict):
             temp_per_obj = self._state.get("temp_output_dict_per_obj")
             if isinstance(temp_per_obj, dict):
-                for obj_temp in temp_per_obj.values():
+                id_map = self._state.get("obj_id_to_idx")
+                obj_idx = id_map.get(obj_id) if isinstance(id_map, dict) else None
+                scoped = temp_per_obj.get(obj_idx) if obj_idx is not None else None
+                values = [scoped] if isinstance(scoped, dict) else list(temp_per_obj.values())
+                for obj_temp in values:
                     if isinstance(obj_temp, dict):
                         for storage in obj_temp.values():
                             if isinstance(storage, dict):
@@ -375,10 +444,10 @@ class TrackerWorker(WorkerBase):
                 raw_bytes = read_shm_frame(in_desc)
                 mask_arr = np.frombuffer(raw_bytes, dtype=np.uint8).reshape((in_desc.h, in_desc.w))
                 mask_bool = mask_arr > 127
-                _, _, out_logits = self._predictor.add_new_mask(
+                _fidx, ret_obj_ids, out_logits = self._predictor.add_new_mask(
                     inference_state=self._state,
                     frame_idx=local_idx,
-                    obj_id=1,
+                    obj_id=obj_id,
                     mask=mask_bool,
                 )
             else:
@@ -411,7 +480,7 @@ class TrackerWorker(WorkerBase):
                     self._predictor.add_new_mask(
                         inference_state=self._state,
                         frame_idx=local_idx,
-                        obj_id=1,
+                        obj_id=obj_id,
                         mask=seed_bool,
                     )
                     if box_arr is None and pts_arr is not None and lbl_arr is not None:
@@ -428,10 +497,10 @@ class TrackerWorker(WorkerBase):
                             lbl_arr = np.concatenate([a_lbl, lbl_arr], axis=0)
 
                 clear_old = bool(msg.payload.get("clear_old_points", True))
-                _, _, out_logits = self._predictor.add_new_points_or_box(
+                _fidx, ret_obj_ids, out_logits = self._predictor.add_new_points_or_box(
                     inference_state=self._state,
                     frame_idx=local_idx,
-                    obj_id=1,
+                    obj_id=obj_id,
                     points=pts_arr,
                     labels=lbl_arr,
                     clear_old_points=clear_old,
@@ -442,13 +511,15 @@ class TrackerWorker(WorkerBase):
                 torch.cuda.synchronize()
 
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        mask_u8 = _logits_to_mask_u8(out_logits, self._proxy_h, self._proxy_w)
+        sel_logits = _select_obj_channel(out_logits, ret_obj_ids, obj_id)
+        mask_u8 = _logits_to_mask_u8(sel_logits, self._proxy_h, self._proxy_w)
         desc = self._shm.send_frame(
             mask_u8.tobytes(), w=self._proxy_w, h=self._proxy_h, fmt="gray8", timeout_sec=10.0
         )
         return {
             "mask": desc.to_dict(),
             "frame": global_frame,
+            "obj_id": obj_id,
             "area_px": int(np.count_nonzero(mask_u8)),
             "latency_ms": latency_ms,
         }
@@ -479,17 +550,24 @@ class TrackerWorker(WorkerBase):
                 f"[{self._seg_start}, {seg_end}]"
             )
 
+        req_obj_ids = parse_obj_ids(msg.payload.get("obj_ids"))
         self._cancel_event.clear()
         self._prop_thread = threading.Thread(
             target=self._run_propagation,
-            args=(from_global, to_global, direction),
+            args=(from_global, to_global, direction, req_obj_ids),
             name="vmt-track-propagate",
             daemon=True,
         )
         self._prop_thread.start()
-        return {"started": True}
+        return {"started": True, "obj_ids": list(req_obj_ids)}
 
-    def _run_propagation(self, from_global: int, to_global: int, direction: str) -> None:
+    def _run_propagation(
+        self,
+        from_global: int,
+        to_global: int,
+        direction: str,
+        req_obj_ids: tuple[int, ...] = (),
+    ) -> None:
         assert self._predictor is not None and self._state is not None
         assert self._guard is not None and self._shm is not None
 
@@ -509,8 +587,9 @@ class TrackerWorker(WorkerBase):
 
         total_expected = sum(n + 1 for _, n, _ in passes)
         emitted_frames: set[int] = set()
+        emitted_obj_ids: set[int] = set()
         frame_times_ms: list[float] = []
-        gate_state = MemoryGateState()
+        gate = PerObjectMemoryGate()
         t_start = time.perf_counter()
         cancelled = False
 
@@ -543,12 +622,14 @@ class TrackerWorker(WorkerBase):
                         emitted_frames.add(global_idx)
                         frame_times_ms.append(dt_ms)
 
-                        mask_u8 = _logits_to_mask_u8(out_logits, self._proxy_h, self._proxy_w)
-                        area_px = int(np.count_nonzero(mask_u8))
-
-                        # v0.3-B: Clean-room black-frame / collapse memory gating
-                        max_logit = (
-                            float(out_logits.max().item()) if out_logits.numel() > 0 else -1.0
+                        # EdgeTAM native multi-obj: one logits channel per
+                        # tracked obj in _obj_ids order. Emit one event per
+                        # requested obj (all tracked when obj_ids omitted).
+                        ret_ids = [int(o) for o in _obj_ids] if _obj_ids else [1]
+                        emit_ids = (
+                            [oid for oid in ret_ids if oid in req_obj_ids]
+                            if req_obj_ids
+                            else ret_ids
                         )
                         frame_luma: float | None = None
                         if isinstance(self._state, dict):
@@ -556,28 +637,52 @@ class TrackerWorker(WorkerBase):
                             if imgs is not None and 0 <= int(out_local) < len(imgs):
                                 img_t = imgs[int(out_local)]
                                 frame_luma = _true_luma_mean(img_t)
-                        admit, gate_reason = should_admit_to_memory(
-                            frame_luma_mean=frame_luma,
-                            area_px=area_px,
-                            max_logit=max_logit,
-                            state=gate_state,
-                        )
-                        if not admit and isinstance(self._state, dict):
-                            _evict_rejected_noncond_frame(self._state, int(out_local))
-                            self._logger.debug(
-                                "Memory gate rejected frame %d (%s)", global_idx, gate_reason
+
+                        frame_admits: list[bool] = []
+                        per_obj: list[tuple[int, Any, int]] = []
+                        for emit_oid in emit_ids:
+                            sel = _select_obj_channel(out_logits, ret_ids, emit_oid)
+                            m_u8 = _logits_to_mask_u8(sel, self._proxy_h, self._proxy_w)
+                            a_px = int(np.count_nonzero(m_u8))
+                            max_logit = float(sel.max().item()) if sel.numel() > 0 else -1.0
+                            # v0.3-B/3B: per-obj_id clean-room memory gating.
+                            admit_oid, reason_oid = gate.should_admit(
+                                emit_oid,
+                                frame_luma_mean=frame_luma,
+                                area_px=a_px,
+                                max_logit=max_logit,
                             )
-                        desc = self._shm.send_frame(
-                            mask_u8.tobytes(),
-                            w=self._proxy_w,
-                            h=self._proxy_h,
-                            fmt="gray8",
-                            timeout_sec=10.0,
-                        )
-                        self.emit_event(
-                            "track.mask",
-                            {"frame": global_idx, "mask": desc.to_dict(), "area_px": area_px},
-                        )
+                            frame_admits.append(admit_oid)
+                            per_obj.append((emit_oid, m_u8, a_px))
+                            if not admit_oid:
+                                self._logger.debug(
+                                    "Memory gate rejected frame %d obj %d (%s)",
+                                    global_idx,
+                                    emit_oid,
+                                    reason_oid,
+                                )
+                        # SAM2 memory is consolidated per frame: evict only
+                        # when every emitted obj rejected (single-obj identical).
+                        if frame_admits and not any(frame_admits) and isinstance(self._state, dict):
+                            _evict_rejected_noncond_frame(self._state, int(out_local))
+                        for emit_oid, m_u8, a_px in per_obj:
+                            emitted_obj_ids.add(emit_oid)
+                            desc = self._shm.send_frame(
+                                m_u8.tobytes(),
+                                w=self._proxy_w,
+                                h=self._proxy_h,
+                                fmt="gray8",
+                                timeout_sec=10.0,
+                            )
+                            self.emit_event(
+                                "track.mask",
+                                {
+                                    "frame": global_idx,
+                                    "obj_id": emit_oid,
+                                    "mask": desc.to_dict(),
+                                    "area_px": a_px,
+                                },
+                            )
 
                         done = len(emitted_frames)
                         elapsed = max(1e-6, time.perf_counter() - t_start)
@@ -600,9 +705,11 @@ class TrackerWorker(WorkerBase):
                     if cancelled:
                         break
         except VmtError as exc:
+            self._logger.exception("Propagation failed (VmtError)")
             self.emit_event("track.error", {"code": exc.code.value, "detail": exc.detail})
             return
         except Exception as exc:
+            self._logger.exception("Propagation failed")
             err = exception_to_vmt_error(exc)
             self.emit_event("track.error", {"code": err.code.value, "detail": err.detail})
             return
@@ -614,6 +721,7 @@ class TrackerWorker(WorkerBase):
             "track.done",
             {
                 "frames": len(emitted_frames),
+                "obj_ids": sorted(emitted_obj_ids),
                 "cancelled": cancelled,
                 "med_ms": med_ms,
                 "p95_ms": p95_ms,
