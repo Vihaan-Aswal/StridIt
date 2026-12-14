@@ -13,6 +13,8 @@ pip install ruff mypy pytest pytest-xdist PySide6 numpy opencv-python-headless a
 
 For local FFmpeg-backed tests, place portable `ffmpeg.exe` and `ffprobe.exe` in `<repo>\tools\ffmpeg\` (gitignored) or on `PATH`.
 
+When installing `EdgeTAM` and `MatAnyone-E` from source, install both in editable mode (`pip install -e`) due to their upstream `setup.py` / `hatchling` packaging quirks.
+
 ## Engineering Guardrails
 - **UI/Worker Boundary:** `src/vmt/app/` must **never** import `vmt.workers`, `torch`, `sam2`, `edgetam`, or `matanyone_e` (enforced by `tests/unit/test_boundaries.py`).
 - **Single Source of Truth for Identity:** Define all app names, executables, extensions, and registry keys exclusively in `src/vmt/core/identity.py`.

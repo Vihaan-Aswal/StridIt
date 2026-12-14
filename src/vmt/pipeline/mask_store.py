@@ -21,6 +21,7 @@ import logging
 import struct
 import threading
 import zlib
+from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +42,7 @@ CODEC_ALPHA_PNG = 2
 CODEC_CROP_ALPHA_PNG = 3
 _CROP_ALPHA_HDR = struct.Struct("<IIIIIIII")
 DEFAULT_CHUNK_SIZE = 32
+DEFAULT_CHUNK_CACHE_SIZE = 8
 INDEX_FILENAME = "index.json"
 INDEX_VERSION = 2
 
@@ -156,6 +158,9 @@ class MaskStore:
         self._states: dict[tuple[int, int], KeyFlag] = {}
         self._alpha_frames: set[tuple[int, int]] = set()
         self._crop_alpha_frames: set[tuple[int, int]] = set()
+        self._chunk_cache: OrderedDict[
+            tuple[str, int, int], tuple[int, int, dict[int, tuple[KeyFlag, bytes]]]
+        ] = OrderedDict()
         self._lock = threading.RLock()
         self._load_index()
 
@@ -280,6 +285,50 @@ class MaskStore:
     def _crop_alpha_chunk_path(self, chunk_id: int, obj_id: int = 1) -> Path:
         return self.masks_dir / f"crop_alpha_chunk{self._obj_segment(obj_id)}_{chunk_id:04d}.vmk"
 
+    @staticmethod
+    def _cache_key_for(
+        chunk_id: int,
+        *,
+        alpha: bool = False,
+        crop_alpha: bool = False,
+        obj_id: int = 1,
+    ) -> tuple[str, int, int]:
+        kind = "crop" if crop_alpha else ("alpha" if alpha else "mask")
+        return (kind, obj_id, chunk_id)
+
+    def _evict_chunk_cache(
+        self,
+        *,
+        kind: str | None = None,
+        obj_id: int | None = None,
+        chunk_id: int | None = None,
+    ) -> None:
+        """Evict matching entries from ``_chunk_cache`` (caller must hold ``_lock``)."""
+        if kind is not None and obj_id is not None and chunk_id is not None:
+            self._chunk_cache.pop((kind, obj_id, chunk_id), None)
+            return
+        to_remove = [
+            k
+            for k in self._chunk_cache
+            if (kind is None or k[0] == kind)
+            and (obj_id is None or k[1] == obj_id)
+            and (chunk_id is None or k[2] == chunk_id)
+        ]
+        for k in to_remove:
+            self._chunk_cache.pop(k, None)
+
+    def _store_chunk_cache(
+        self,
+        ckey: tuple[str, int, int],
+        mtime_ns: int,
+        size: int,
+        frames: dict[int, tuple[KeyFlag, bytes]],
+    ) -> None:
+        self._chunk_cache[ckey] = (mtime_ns, size, dict(frames))
+        self._chunk_cache.move_to_end(ckey)
+        while len(self._chunk_cache) > DEFAULT_CHUNK_CACHE_SIZE:
+            self._chunk_cache.popitem(last=False)
+
     def _read_chunk_map(
         self,
         chunk_id: int,
@@ -297,13 +346,22 @@ class MaskStore:
         else:
             path = self._chunk_path(chunk_id, obj_id)
             expected_codec = CODEC_PACKBITS_ZLIB
-        if not path.is_file():
+        ckey = self._cache_key_for(chunk_id, alpha=alpha, crop_alpha=crop_alpha, obj_id=obj_id)
+        try:
+            st = path.stat()
+        except OSError:
+            self._chunk_cache.pop(ckey, None)
             return {}
+        cached = self._chunk_cache.get(ckey)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            self._chunk_cache.move_to_end(ckey)
+            return dict(cached[2])
         raw = path.read_bytes()
         expected_sha = self._chunk_hashes.get(path.name)
         actual_sha = hashlib.sha256(raw).hexdigest().upper()
         if expected_sha is not None and actual_sha != expected_sha:
             logger.warning("Corrupt mask chunk %s (SHA-256 mismatch); discarding", path.name)
+            self._chunk_cache.pop(ckey, None)
             path.unlink(missing_ok=True)
             self._chunk_hashes.pop(path.name, None)
             start = chunk_id * self.chunk_size
@@ -320,6 +378,7 @@ class MaskStore:
             _start, _cnt, w, h, frames = _decode_chunk(raw, expected_codec=expected_codec)
         except ValueError as exc:
             logger.warning("Invalid mask chunk %s (%s); discarding", path.name, exc)
+            self._chunk_cache.pop(ckey, None)
             path.unlink(missing_ok=True)
             self._chunk_hashes.pop(path.name, None)
             start = chunk_id * self.chunk_size
@@ -333,8 +392,10 @@ class MaskStore:
             self._save_index()
             return {}
         if not crop_alpha and (w, h) != (self.width, self.height):
+            self._chunk_cache.pop(ckey, None)
             return {}
-        return frames
+        self._store_chunk_cache(ckey, st.st_mtime_ns, st.st_size, frames)
+        return dict(frames)
 
     def _write_chunk_map(
         self,
@@ -361,6 +422,13 @@ class MaskStore:
         )
         atomic_write_bytes(path, raw)
         self._chunk_hashes[path.name] = hashlib.sha256(raw).hexdigest().upper()
+        ckey = self._cache_key_for(chunk_id, alpha=alpha, crop_alpha=crop_alpha, obj_id=obj_id)
+        try:
+            st = path.stat()
+        except OSError:
+            self._chunk_cache.pop(ckey, None)
+        else:
+            self._store_chunk_cache(ckey, st.st_mtime_ns, st.st_size, frames)
         if save_index:
             self._save_index()
 
@@ -627,6 +695,7 @@ class MaskStore:
                     path = self._crop_alpha_chunk_path(cid, obj_id)
                     path.unlink(missing_ok=True)
                     self._chunk_hashes.pop(path.name, None)
+                    self._evict_chunk_cache(kind="crop", obj_id=obj_id, chunk_id=cid)
                     self._save_index()
             else:
                 self._save_index()
@@ -667,6 +736,7 @@ class MaskStore:
                         path = self._chunk_path(cid, obj_id)
                         path.unlink(missing_ok=True)
                         self._chunk_hashes.pop(path.name, None)
+                        self._evict_chunk_cache(kind="mask", obj_id=obj_id, chunk_id=cid)
                     index_dirty = True
 
                 alpha_targets = [f for f in f_list if (obj_id, f) in self._alpha_frames]
@@ -684,6 +754,7 @@ class MaskStore:
                         a_path = self._alpha_chunk_path(cid, obj_id)
                         a_path.unlink(missing_ok=True)
                         self._chunk_hashes.pop(a_path.name, None)
+                        self._evict_chunk_cache(kind="alpha", obj_id=obj_id, chunk_id=cid)
                     index_dirty = True
 
                 crop_targets = [f for f in f_list if (obj_id, f) in self._crop_alpha_frames]
@@ -704,6 +775,7 @@ class MaskStore:
                         c_path = self._crop_alpha_chunk_path(cid, obj_id)
                         c_path.unlink(missing_ok=True)
                         self._chunk_hashes.pop(c_path.name, None)
+                        self._evict_chunk_cache(kind="crop", obj_id=obj_id, chunk_id=cid)
                     index_dirty = True
 
             if index_dirty:
@@ -801,6 +873,7 @@ class MaskStore:
                     a_path = self._alpha_chunk_path(cid, obj_id)
                     a_path.unlink(missing_ok=True)
                     self._chunk_hashes.pop(a_path.name, None)
+                    self._evict_chunk_cache(kind="alpha", obj_id=obj_id, chunk_id=cid)
 
                 c_frames = self._read_chunk_map(cid, crop_alpha=True, obj_id=obj_id)
                 for fidx in f_list:
@@ -814,6 +887,7 @@ class MaskStore:
                     c_path = self._crop_alpha_chunk_path(cid, obj_id)
                     c_path.unlink(missing_ok=True)
                     self._chunk_hashes.pop(c_path.name, None)
+                    self._evict_chunk_cache(kind="crop", obj_id=obj_id, chunk_id=cid)
 
             self._save_index()
             return written
@@ -836,6 +910,7 @@ class MaskStore:
                     path = self._alpha_chunk_path(cid, obj_id)
                     path.unlink(missing_ok=True)
                     self._chunk_hashes.pop(path.name, None)
+                    self._evict_chunk_cache(kind="alpha", obj_id=obj_id, chunk_id=cid)
                     self._save_index()
             else:
                 self._save_index()
@@ -863,11 +938,15 @@ class MaskStore:
             if obj_id is None:
                 self._alpha_frames.clear()
                 self._crop_alpha_frames.clear()
+                self._evict_chunk_cache(kind="alpha")
+                self._evict_chunk_cache(kind="crop")
             else:
                 self._alpha_frames = {ref for ref in self._alpha_frames if ref[0] != obj_id}
                 self._crop_alpha_frames = {
                     ref for ref in self._crop_alpha_frames if ref[0] != obj_id
                 }
+                self._evict_chunk_cache(kind="alpha", obj_id=obj_id)
+                self._evict_chunk_cache(kind="crop", obj_id=obj_id)
             self._save_index()
 
     def clear(self, *, obj_id: int | None = None) -> None:
@@ -885,12 +964,14 @@ class MaskStore:
                 self._states.clear()
                 self._alpha_frames.clear()
                 self._crop_alpha_frames.clear()
+                self._chunk_cache.clear()
             else:
                 self._states = {k: v for k, v in self._states.items() if k[0] != obj_id}
                 self._alpha_frames = {ref for ref in self._alpha_frames if ref[0] != obj_id}
                 self._crop_alpha_frames = {
                     ref for ref in self._crop_alpha_frames if ref[0] != obj_id
                 }
+                self._evict_chunk_cache(obj_id=obj_id)
             self._save_index()
 
     def delete_object(self, obj_id: int) -> int:

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
+from numpy.typing import NDArray
 from PySide6.QtCore import Qt
 from PySide6.QtGui import (
     QAction,
@@ -309,6 +310,41 @@ def wire_shortcuts(win: MainWindow) -> None:
         win._shortcuts.append(sc)
 
 
+def flush_track_mask_buffer(win: MainWindow, *, obj_id: int | None = None) -> None:
+    """Flush buffered ``track.mask`` frames to ``MaskStore`` via ``put_masks_batch``."""
+    store = win._mask_store
+    lock = getattr(win, "_track_buffer_lock", None)
+    buf_map: dict[int, dict[int, tuple[NDArray[np.uint8], Literal["ai", "locked"]]]] | None = (
+        getattr(win, "_track_mask_buffer", None)
+    )
+    if store is None or buf_map is None:
+        return
+    drained: list[tuple[int, dict[int, tuple[NDArray[np.uint8], Literal["ai", "locked"]]]]] = []
+    if lock is not None:
+        with lock:
+            if obj_id is not None:
+                batch = buf_map.pop(obj_id, None)
+                if batch:
+                    drained.append((obj_id, batch))
+            else:
+                for oid, batch in list(buf_map.items()):
+                    if batch:
+                        drained.append((oid, batch))
+                buf_map.clear()
+    else:
+        if obj_id is not None:
+            batch = buf_map.pop(obj_id, None)
+            if batch:
+                drained.append((obj_id, batch))
+        else:
+            for oid, batch in list(buf_map.items()):
+                if batch:
+                    drained.append((oid, batch))
+            buf_map.clear()
+    for oid, batch in drained:
+        store.put_masks_batch(batch, delete_alpha=True, obj_id=oid)
+
+
 def handle_supervisor_event(win: MainWindow, role: str, msg: Message) -> None:
     win.media_bridge.handle_supervisor_event(role, msg)
     if role in ("matting", "gpu") and (
@@ -362,10 +398,26 @@ def handle_supervisor_event(win: MainWindow, role: str, msg: Message) -> None:
         mask_u8 = np.frombuffer(raw, dtype=np.uint8).reshape((desc.h, desc.w)).copy()
         area_px = int(msg.payload.get("area_px", 0))
         ev_obj_id = parse_obj_id(msg.payload.get("obj_id", 1))
-        if win._mask_store is not None and win._mask_store.put_mask(
-            fidx, mask_u8, key_flag="ai", obj_id=ev_obj_id
-        ):
-            win._mask_store.delete_alpha(fidx, obj_id=ev_obj_id)
+        if win._mask_store is not None:
+            lock = getattr(win, "_track_buffer_lock", None)
+            buf_map: (
+                dict[int, dict[int, tuple[NDArray[np.uint8], Literal["ai", "locked"]]]] | None
+            ) = getattr(win, "_track_mask_buffer", None)
+            if lock is not None and buf_map is not None:
+                flush_batch: dict[int, tuple[NDArray[np.uint8], Literal["ai", "locked"]]] | None = (
+                    None
+                )
+                with lock:
+                    obj_buf = buf_map.setdefault(ev_obj_id, {})
+                    obj_buf[fidx] = (mask_u8, "ai")
+                    if len(obj_buf) >= win._mask_store.chunk_size:
+                        flush_batch = buf_map.pop(ev_obj_id)
+                if flush_batch:
+                    win._mask_store.put_masks_batch(
+                        flush_batch, delete_alpha=True, obj_id=ev_obj_id
+                    )
+            elif win._mask_store.put_mask(fidx, mask_u8, key_flag="ai", obj_id=ev_obj_id):
+                win._mask_store.delete_alpha(fidx, obj_id=ev_obj_id)
         # Strip/preview track the active layer only (Stage 3B); other subjects
         # are stored silently under their own obj_id.
         if ev_obj_id == parse_obj_id(getattr(win, "_active_obj_id", 1)):
@@ -379,12 +431,15 @@ def handle_supervisor_event(win: MainWindow, role: str, msg: Message) -> None:
         eta_s = float(msg.payload.get("eta_s", 0.0))
         win._track_progress_sig.emit(run_id, done, total, f"ETA {eta_s:.1f}s")
     elif msg.name == "track.done":
+        flush_track_mask_buffer(win)
         win._track_error_msg = None
         win._track_done_event.set()
     elif msg.name == "track.error":
+        flush_track_mask_buffer(win)
         win._track_error_msg = str(msg.payload.get("detail", "Tracking failed."))
         win._track_done_event.set()
     elif msg.name == "worker.crashed":
+        flush_track_mask_buffer(win)
         win._tracker_loaded = False
         win._loaded_tracker_seg = None
         win._track_error_msg = "Tracker worker stopped unexpectedly."

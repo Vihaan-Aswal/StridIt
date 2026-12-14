@@ -16,6 +16,7 @@
 - **Multi-Subject Layers:** Independent per-subject masks, soft mattes, colors, visibility, locks, cross-layer Undo/Redo, multi-`obj_id` EdgeTAM tracking + 300-frame overlap handoff, sequential `Refine All Layers`, and `Active` / `Combined` / `Separate` export & Batch Render Queue routing.
 - **Pro Compositing & Exports:** Live `Feather`/`Choke`/`Matte Gamma` + Foreground Color Decontamination (De-fringe), ProRes 422 HQ, 16-bit ProRes 4444 RGBA (Straight/Premultiplied), 16-bit PNG, and 32-bit float ZIP16 OpenEXR (`grayf32le` / linear `gbrapf32le`).
 - **Synchronized Audio & Timeline Markers:** Bounded-RAM PyAV audio playback synced to `QAudioSink` (`Ctrl+M` mute, volume slider) and CMX 3600 EDL / DaVinci Resolve XML marker export.
+- **Runtime Pipeline Optimizations:** Zero-disk shared-memory segment loading for EdgeTAM, overlapped CPU crop decode & async PNG persistence during GPU matting, pipelined `export.frame` IPC, stat-validated `MaskStore` LRU chunk caching + batched tracking writes, and vectorized mask hygiene / EXR sRGB LUTs.
 
 ---
 

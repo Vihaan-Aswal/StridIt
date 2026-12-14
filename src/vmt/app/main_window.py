@@ -345,6 +345,10 @@ class MainWindow(QMainWindow):
         self._cached_media_ref: ProjectMediaRef | None = None
         self._track_done_event = threading.Event()
         self._track_error_msg: str | None = None
+        self._track_buffer_lock = threading.Lock()
+        self._track_mask_buffer: dict[
+            int, dict[int, tuple[NDArray[np.uint8], Literal["ai", "locked"]]]
+        ] = {}
         self._tracker_load_lock = threading.Lock()
         self._tracker_loaded = False
         self._prompt_lock = threading.Lock()
@@ -994,6 +998,8 @@ class MainWindow(QMainWindow):
                 self.supervisor.send_command("gpu", "track.close_segment", {})
         self.current_source_info = None
         self._mask_store = None
+        with self._track_buffer_lock:
+            self._track_mask_buffer.clear()
         self._frame_prompts.clear()
         self._frame_seed_masks.clear()
         self._strip_states.clear()

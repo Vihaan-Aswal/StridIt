@@ -7,7 +7,9 @@ import logging
 import queue
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
+from concurrent.futures import Future
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,6 +26,7 @@ from vmt.core.errors import (
 )
 from vmt.core.ipc_schemas import ExportStartCmd, parse_obj_id
 from vmt.core.jobs import JobContext
+from vmt.core.protocol import Message
 from vmt.core.shm import PixelFormat, ShmSenderChannel
 from vmt.pipeline.compositing import (
     apply_alpha_mode_rgba,
@@ -48,6 +51,8 @@ from vmt.pipeline.presets import (
 from vmt.pipeline.project import SubjectLayer, default_subject_layer, visible_layer_obj_ids
 
 logger = logging.getLogger(__name__)
+
+_MAX_INFLIGHT_EXPORT_FRAMES = 3
 
 
 if TYPE_CHECKING:
@@ -446,13 +451,24 @@ class ExportController:
                     and self._win._mask_store is not None
                     and self._win.hardware.ai_ready
                 ):
-                    needs_matte = any(
-                        not self._win._mask_store.has_alpha(f, obj_id=oid)
-                        and (m := self._win._mask_store.get_mask(f, obj_id=oid)) is not None
-                        and int(np.count_nonzero(m)) > 0
-                        for oid in matte_obj_ids
-                        for f in range(request.start_frame, end_f + 1)
-                    )
+                    store_ref = self._win._mask_store
+                    for oid in matte_obj_ids:
+                        missing_alpha = [
+                            f
+                            for f in range(request.start_frame, end_f + 1)
+                            if not store_ref.has_alpha(f, obj_id=oid)
+                        ]
+                        if not missing_alpha:
+                            continue
+                        masks_map = store_ref.get_masks_in_range(
+                            missing_alpha[0], missing_alpha[-1], obj_id=oid
+                        )
+                        if any(
+                            (m := masks_map.get(f)) is not None and int(np.count_nonzero(m)) > 0
+                            for f in missing_alpha
+                        ):
+                            needs_matte = True
+                            break
 
                 if not self._win.supervisor.is_running("export"):
                     self._win.supervisor.start_worker("export", handshake_timeout=10.0)
@@ -503,6 +519,20 @@ class ExportController:
                     def _export_consumer() -> None:
                         try:
                             with ShmSenderChannel(session.session_id, "export") as chan:
+                                inflight: deque[tuple[int, Future[Message]]] = deque()
+
+                                def _drain_one() -> None:
+                                    done_offset, fut = inflight.popleft()
+                                    ack_res = fut.result(timeout=15.0)
+                                    chan.ack(str(ack_res.payload["ack"]))
+                                    done = done_offset + 1
+                                    elapsed = max(1e-6, time.perf_counter() - t0)
+                                    eta_s = (elapsed / done) * (request.frame_count - done)
+                                    ctx.report_progress(done, request.frame_count, eta_s=eta_s)
+                                    self._win._export_progress_sig.emit(
+                                        done, request.frame_count, f"ETA {eta_s:.1f}s"
+                                    )
+
                                 while True:
                                     if ctx.cancelled:
                                         return
@@ -511,6 +541,8 @@ class ExportController:
                                     except queue.Empty:
                                         continue
                                     if item is None:
+                                        while inflight and not ctx.cancelled:
+                                            _drain_one()
                                         return
                                     offset, full_alpha = item
                                     if is_png16:
@@ -532,19 +564,14 @@ class ExportController:
                                     desc = chan.send_frame(
                                         payload_bytes, w=w, h=h, fmt=fmt, timeout_sec=5.0
                                     )
-                                    ack_res = self._win.supervisor.send_command(
+                                    fut = self._win.supervisor.send_command(
                                         "export",
                                         "export.frame",
                                         {"index": offset, "frame": desc.to_dict()},
-                                    ).result(timeout=15.0)
-                                    chan.ack(str(ack_res.payload["ack"]))
-                                    done = offset + 1
-                                    elapsed = max(1e-6, time.perf_counter() - t0)
-                                    eta_s = (elapsed / done) * (request.frame_count - done)
-                                    ctx.report_progress(done, request.frame_count, eta_s=eta_s)
-                                    self._win._export_progress_sig.emit(
-                                        done, request.frame_count, f"ETA {eta_s:.1f}s"
                                     )
+                                    inflight.append((offset, fut))
+                                    while len(inflight) >= _MAX_INFLIGHT_EXPORT_FRAMES:
+                                        _drain_one()
                         except BaseException as exc:
                             consumer_err.append(exc)
 
@@ -615,24 +642,36 @@ class ExportController:
                                 raise CancelledError("Export cancelled during matting")
 
                     with ShmSenderChannel(session.session_id, "export") as chan:
-                        for offset in range(request.frame_count):
-                            ctx.check_cancelled()
-                            raw = provider(request.start_frame + offset, w, h, fmt)
-                            desc = chan.send_frame(raw, w=w, h=h, fmt=fmt, timeout_sec=5.0)
-                            ack_res = self._win.supervisor.send_command(
-                                "export",
-                                "export.frame",
-                                {"index": offset, "frame": desc.to_dict()},
-                            ).result(timeout=15.0)
-                            chan.ack(str(ack_res.payload["ack"]))
+                        inflight_std: deque[tuple[int, Future[Message]]] = deque()
 
-                            done = offset + 1
+                        def _drain_std_one() -> None:
+                            done_offset, fut = inflight_std.popleft()
+                            ack_res = fut.result(timeout=15.0)
+                            chan.ack(str(ack_res.payload["ack"]))
+                            done = done_offset + 1
                             elapsed = max(1e-6, time.perf_counter() - t0)
                             eta_s = (elapsed / done) * (request.frame_count - done)
                             ctx.report_progress(done, request.frame_count, eta_s=eta_s)
                             self._win._export_progress_sig.emit(
                                 done, request.frame_count, f"ETA {eta_s:.1f}s"
                             )
+
+                        for offset in range(request.frame_count):
+                            ctx.check_cancelled()
+                            raw = provider(request.start_frame + offset, w, h, fmt)
+                            desc = chan.send_frame(raw, w=w, h=h, fmt=fmt, timeout_sec=5.0)
+                            fut = self._win.supervisor.send_command(
+                                "export",
+                                "export.frame",
+                                {"index": offset, "frame": desc.to_dict()},
+                            )
+                            inflight_std.append((offset, fut))
+                            while len(inflight_std) >= _MAX_INFLIGHT_EXPORT_FRAMES:
+                                _drain_std_one()
+
+                        while inflight_std:
+                            ctx.check_cancelled()
+                            _drain_std_one()
 
                 ctx.check_cancelled()
                 fin = self._win.supervisor.send_command("export", "export.finish", {}).result(
