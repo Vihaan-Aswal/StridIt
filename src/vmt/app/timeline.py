@@ -277,11 +277,11 @@ class TimelineTrackWidget(QWidget):
                 )
                 painter.fillRect(QRectF(x, band_y, frame_w, band_h), color)
 
-            # Dirty-matte amber overlay stripe clamped cleanly inside band bounds
+            # Dirty-matte amber overlay stripe clamped strictly inside track border
             if self._dirty_frames:
                 dirty_color = QColor(SEMANTIC_WARNING)
-                stripe_y = band_y + max(0.0, band_h - 3.0)
-                stripe_h = min(3.0, band_h)
+                stripe_h = 2.0
+                stripe_y = min(h - 3.5, band_y + max(0.0, band_h - stripe_h))
                 for idx in self._dirty_frames:
                     if 0 <= idx < self._total_frames:
                         x = self._frame_to_x(float(idx), w)

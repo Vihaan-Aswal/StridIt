@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFormLayout,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from vmt.app.ui.icons import make_icon
 from vmt.app.ui.primitives import JumpSlider, SectionHeader, make_mono_font
 from vmt.app.ui.tokens import TEXT_SECONDARY
 from vmt.core.errors import MessageKey, format_user_message
@@ -70,8 +71,10 @@ class InspectorPanel(QFrame):
         edge_hdr_row.addWidget(edge_hdr)
         edge_hdr_row.addStretch(1)
 
-        self.reset_edge_btn = QPushButton("↺ Reset", edge_card)
+        self.reset_edge_btn = QPushButton("Reset", edge_card)
         self.reset_edge_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.reset_edge_btn.setIcon(make_icon("rotate-ccw", 12, TEXT_SECONDARY))
+        self.reset_edge_btn.setIconSize(QSize(12, 12))
         self.reset_edge_btn.setProperty("variant", "subtle")
         self.reset_edge_btn.setFixedHeight(20)
         self.reset_edge_btn.setToolTip("Reset Edge Finishing to defaults")

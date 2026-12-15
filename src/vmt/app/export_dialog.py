@@ -282,6 +282,12 @@ class ExportDialog(StyledDialog):
             if lbl is not None:
                 lbl.setVisible(False)
 
+        if not has_mattes and refine_all_layers_handler is not None:
+            self.refine_all_layers_btn.setProperty("stale", True)
+        elif refine_all_layers_handler is None:
+            self.refine_all_layers_btn.setVisible(False)
+        self.dest_edit.setCursorPosition(0)
+
         self.mode_combo.currentIndexChanged.connect(self._on_format_changed)
         self.preset_combo.currentIndexChanged.connect(self._on_format_changed)
         self.range_combo.currentIndexChanged.connect(self._refresh_estimates)
@@ -352,6 +358,7 @@ class ExportDialog(StyledDialog):
         )
         new_name = default_output_name(self._source_path, self.selected_preset(), mode=mode)
         self.dest_edit.setText(str(parent / new_name))
+        self.dest_edit.setCursorPosition(0)
         self._refresh_estimates()
 
     def _on_browse(self) -> None:

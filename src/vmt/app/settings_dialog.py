@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from vmt.app.ui.dialogs_base import StyledDialog
+from vmt.app.ui.primitives import install_wheel_guard
 from vmt.core.config import AppConfig
 from vmt.core.hardware import HardwareReport
 from vmt.core.identity import APP_NAME
@@ -186,6 +187,10 @@ class SettingsDialog(StyledDialog):
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
             self,
         )
+        ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_btn is not None:
+            ok_btn.setProperty("variant", "primary")
+        install_wheel_guard(self.detail_combo, self.autosave_spin)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)

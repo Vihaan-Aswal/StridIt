@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
     QHeaderView,
+    QLabel,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -41,6 +42,10 @@ class QueueDialog(StyledDialog):
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(10)
 
+        hdr_lbl = QLabel("Render Queue", self)
+        hdr_lbl.setStyleSheet("font-size: 14px; font-weight: 600;")
+        layout.addWidget(hdr_lbl)
+
         # Top Toolbar: queue-level actions
         top_bar = QHBoxLayout()
         top_bar.setSpacing(6)
@@ -51,16 +56,25 @@ class QueueDialog(StyledDialog):
         self.cancel_current_btn.clicked.connect(self._ctrl.cancel_current)
         self.cancel_queue_btn = QPushButton("Cancel Queue", self)
         self.cancel_queue_btn.setProperty("variant", "danger")
+        self.cancel_queue_btn.setEnabled(False)
         self.cancel_queue_btn.clicked.connect(self._ctrl.cancel_all)
         top_bar.addWidget(self.start_btn)
         top_bar.addWidget(self.cancel_current_btn)
         top_bar.addWidget(self.cancel_queue_btn)
         top_bar.addStretch(1)
         self.clear_finished_btn = QPushButton("Clear Finished", self)
-        self.clear_finished_btn.setProperty("variant", "subtle")
         self.clear_finished_btn.clicked.connect(self._on_clear_finished)
         top_bar.addWidget(self.clear_finished_btn)
         layout.addLayout(top_bar)
+
+        self.empty_label = QLabel(
+            "No exports queued — use Export → Add to Queue to batch renders.",
+            self,
+        )
+        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_label.setProperty("role", "muted")
+        self.empty_label.setMinimumHeight(44)
+        layout.addWidget(self.empty_label)
 
         self.table = QTableWidget(0, 6, self)
         self.table.setHorizontalHeaderLabels(
@@ -167,9 +181,13 @@ class QueueDialog(StyledDialog):
     def _refresh_buttons(self, *_args: object) -> None:
         running = self._ctrl.is_running
         jobs = self._store.list_jobs()
+        self.empty_label.setVisible(len(jobs) == 0)
         self.start_btn.setEnabled(not running and any(j.status == "pending" for j in jobs))
         self.cancel_current_btn.setEnabled(running)
         self.cancel_queue_btn.setEnabled(running)
+        self.cancel_queue_btn.setProperty("variant", "danger" if running else "")
+        self.cancel_queue_btn.style().unpolish(self.cancel_queue_btn)
+        self.cancel_queue_btn.style().polish(self.cancel_queue_btn)
 
         row = self.table.currentRow()
         job = jobs[row] if 0 <= row < len(jobs) else None

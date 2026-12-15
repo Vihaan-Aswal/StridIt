@@ -21,10 +21,8 @@ from vmt.app.ui.icons import make_icon
 from vmt.app.ui.tokens import (
     ACCENT_PRIMARY,
     ACCENT_SUBTLE,
-    BG_ELEVATED,
     BG_HOVER,
     BORDER_DEFAULT,
-    BORDER_SUBTLE,
     RADIUS_SM,
     SEMANTIC_WARNING,
     TEXT_MUTED,
@@ -39,20 +37,20 @@ from vmt.pipeline.project import (
 )
 
 _NAME_BTN_STYLE = (
-    f"QPushButton {{ padding: 2px 4px; border: none; border-radius: {RADIUS_SM}px; "
-    f"background-color: transparent; color: {TEXT_SECONDARY}; "
+    f"QPushButton {{ padding: 1px 4px; border: none; border-radius: 0px; "
+    f"background: transparent; color: {TEXT_SECONDARY}; "
     "font-size: 11px; text-align: left; }\n"
-    f"QPushButton:hover:enabled {{ color: {TEXT_PRIMARY}; }}\n"
+    f"QPushButton:hover:enabled {{ color: {TEXT_PRIMARY}; "
+    "background: transparent; border: none; }\n"
     "QPushButton:checked { color: #FFFFFF; font-weight: 600; "
-    "background-color: transparent; border: none; }"
+    "background: transparent; border: none; }"
 )
 
 _ICON_TOGGLE_STYLE = (
-    f"QPushButton {{ padding: 0px; border: 1px solid transparent; border-radius: {RADIUS_SM}px; "
-    "background-color: transparent; }\n"
-    f"QPushButton:hover:enabled {{ background-color: {BG_HOVER}; "
-    f"border-color: {BORDER_DEFAULT}; }}\n"
-    f"QPushButton:checked {{ background-color: {BG_ELEVATED}; border-color: {BORDER_SUBTLE}; }}"
+    f"QPushButton {{ padding: 0px; border: none; border-radius: {RADIUS_SM}px; "
+    "background: transparent; }\n"
+    f"QPushButton:hover:enabled {{ background-color: {BG_HOVER}; border: none; }}\n"
+    "QPushButton:checked { background: transparent; border: none; }"
 )
 
 
@@ -87,8 +85,8 @@ class LayersPanel(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setProperty("role", "card")
-        self.setMinimumHeight(118)
-        self.setMaximumHeight(168)
+        self.setMinimumHeight(104)
+        self.setMaximumHeight(148)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(8, 6, 8, 6)
@@ -375,7 +373,10 @@ class LayersPanel(QFrame):
 
             stale_dot = QLabel("●", row)
             stale_cnt = self._stale_counts.get(layer.obj_id, 0)
-            stale_dot.setStyleSheet(f"color: {SEMANTIC_WARNING}; font-size: 9px; padding: 0 2px;")
+            stale_dot.setStyleSheet(
+                f"color: {SEMANTIC_WARNING}; font-size: 9px; padding: 0 2px; "
+                "background: transparent; border: none;"
+            )
             stale_dot.setVisible(stale_cnt > 0)
             if stale_cnt > 0:
                 stale_dot.setToolTip(f"{stale_cnt} stale matte frame(s) — run Refine Matte")

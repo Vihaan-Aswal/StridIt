@@ -141,12 +141,26 @@ class TopCanvasBar(QFrame):
 
         layout.addWidget(Divider(Qt.Orientation.Vertical, self))
 
-        # Zoom Pill: - | 100% | + | Fit
+        # Zoom Cluster: [ - ] [ Fit 74% ] [ + ] [ 1:1 ]
         self.zoom_out_btn = IconToolButton(
             "zoom-out", icon_size=13, button_size=24, tooltip="Zoom Out (Ctrl+-)", parent=self
         )
         self.zoom_out_btn.clicked.connect(self.zoom_out_clicked.emit)
         layout.addWidget(self.zoom_out_btn)
+
+        self.zoom_fit_btn = QPushButton("Fit", self)
+        self.zoom_fit_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.zoom_fit_btn.setFont(make_mono_font(8))
+        self.zoom_fit_btn.setFixedSize(62, 24)
+        self.zoom_fit_btn.setToolTip("Zoom Fit (F / Ctrl+0)")
+        self.zoom_fit_btn.clicked.connect(self.zoom_fit_clicked.emit)
+        layout.addWidget(self.zoom_fit_btn)
+
+        self.zoom_in_btn = IconToolButton(
+            "zoom-in", icon_size=13, button_size=24, tooltip="Zoom In (Ctrl+=)", parent=self
+        )
+        self.zoom_in_btn.clicked.connect(self.zoom_in_clicked.emit)
+        layout.addWidget(self.zoom_in_btn)
 
         self.zoom_100_btn = QPushButton("1:1", self)
         self.zoom_100_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -155,25 +169,6 @@ class TopCanvasBar(QFrame):
         self.zoom_100_btn.setToolTip("Zoom 100% (1)")
         self.zoom_100_btn.clicked.connect(self.zoom_100_clicked.emit)
         layout.addWidget(self.zoom_100_btn)
-
-        self.zoom_readout_label = QLabel("Fit", self)
-        self.zoom_readout_label.setFont(make_mono_font(8))
-        self.zoom_readout_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.zoom_readout_label.setFixedSize(56, 24)
-        self.zoom_readout_label.setStyleSheet(f"color: {TEXT_SECONDARY};")
-        layout.addWidget(self.zoom_readout_label)
-
-        self.zoom_in_btn = IconToolButton(
-            "zoom-in", icon_size=13, button_size=24, tooltip="Zoom In (Ctrl+=)", parent=self
-        )
-        self.zoom_in_btn.clicked.connect(self.zoom_in_clicked.emit)
-        layout.addWidget(self.zoom_in_btn)
-
-        self.zoom_fit_btn = IconToolButton(
-            "maximize", icon_size=13, button_size=24, tooltip="Zoom Fit (F / Ctrl+0)", parent=self
-        )
-        self.zoom_fit_btn.clicked.connect(self.zoom_fit_clicked.emit)
-        layout.addWidget(self.zoom_fit_btn)
 
     def set_tool_context(self, mode: ToolMode) -> None:
         is_brush = mode in ("brush", "eraser")
@@ -198,8 +193,8 @@ class TopCanvasBar(QFrame):
     def set_zoom_display(self, zoom: float, is_fit: bool) -> None:
         pct = round(zoom * 100)
         text = f"Fit {pct}%" if is_fit else f"{pct}%"
-        if self.zoom_readout_label.text() != text:
-            self.zoom_readout_label.setText(text)
+        if self.zoom_fit_btn.text() != text:
+            self.zoom_fit_btn.setText(text)
 
     def set_locked_layer_notice(self, layer_name: str | None) -> None:
         if layer_name:
@@ -269,24 +264,20 @@ class PipelineCard(QFrame):
         self.cancel_track_btn.setVisible(False)
         layout.addWidget(self.cancel_track_btn)
 
-        # Row 2: Quality selector + Refine Matte primary CTA
-        matte_row = QHBoxLayout()
-        matte_row.setContentsMargins(0, 0, 0, 0)
-        matte_row.setSpacing(4)
-
+        # Row 2: Full-width Quality selector (never clips Standard (0.42 MP) + chevron)
         self.matte_quality_combo = QComboBox(self)
         self.matte_quality_combo.addItem("Standard (0.42 MP)", 0.42)
         self.matte_quality_combo.addItem("High (0.94 MP)", 0.94)
         self.matte_quality_combo.addItem("Ultra (2.07 MP)", 2.07)
         install_wheel_guard(self.matte_quality_combo)
-        matte_row.addWidget(self.matte_quality_combo, stretch=1)
+        layout.addWidget(self.matte_quality_combo)
 
+        # Row 3: Full-width Refine Matte CTA
         self.refine_matte_btn = QPushButton("Refine Matte", self)
         self.refine_matte_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.refine_matte_btn.setFixedHeight(26)
         self.refine_matte_btn.setToolTip("Refine Final Quality matte for active layer (Ctrl+R)")
-        matte_row.addWidget(self.refine_matte_btn, stretch=1)
-        layout.addLayout(matte_row)
+        layout.addWidget(self.refine_matte_btn)
 
         # Row 3: Compact secondary matting actions
         sec_row = QHBoxLayout()

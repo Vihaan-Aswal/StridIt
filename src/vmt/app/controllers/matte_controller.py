@@ -826,9 +826,17 @@ class MatteController:
     def _on_matte_progress_ui(self, run_id: int, done: int, total: int, eta_text: str) -> None:
         if run_id != self._win._active_matte_run_id or self._win._cancelling_matte:
             return
-        self._win.export_progress_bar.setMaximum(max(1, total))
-        self._win.export_progress_bar.setValue(done)
-        pct = int((done / max(1, total)) * 100)
+        safe_total = max(1, total)
+        now = time.perf_counter()
+        last_t = getattr(self, "_last_progress_ui_t", 0.0)
+        if done < safe_total and (now - last_t) < 0.065:
+            return
+        self._last_progress_ui_t = now
+        if self._win.export_progress_bar.maximum() != safe_total:
+            self._win.export_progress_bar.setMaximum(safe_total)
+        if self._win.export_progress_bar.value() != done:
+            self._win.export_progress_bar.setValue(done)
+        pct = int((done / safe_total) * 100)
         self._win.jobs_label.setText(f"JOBS: Matting {pct}% · {eta_text}")
 
     def _on_matte_done_ui(self, run_id: int, _count: int, cancelled: bool) -> None:

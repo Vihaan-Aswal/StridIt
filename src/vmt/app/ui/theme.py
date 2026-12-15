@@ -6,10 +6,10 @@ import ctypes
 import os
 import sys
 
-from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPalette, QPen
-from PySide6.QtWidgets import QApplication, QProxyStyle, QStyle, QStyleOption, QWidget
+from PySide6.QtGui import QColor, QFont, QPalette
+from PySide6.QtWidgets import QApplication, QWidget
 
+from vmt.app.ui.icons import render_icon_pixmap
 from vmt.app.ui.tokens import (
     ACCENT_HOVER,
     ACCENT_PRIMARY,
@@ -37,9 +37,33 @@ from vmt.app.ui.tokens import (
     TEXT_PRIMARY,
     TEXT_SECONDARY,
 )
+from vmt.core.paths import get_data_root
 
 _DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 _DWMWA_USE_IMMERSIVE_DARK_MODE_PRE_20H1 = 19
+
+
+def _ensure_qss_indicator_icons() -> dict[str, str]:
+    """Render crisp 24x24 QSS indicator PNGs once into ``get_data_root()/ui_cache``."""
+    urls: dict[str, str] = {}
+    try:
+        cache_dir = get_data_root() / "ui_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        specs = (
+            ("chevron_down", "chevron-down", TEXT_SECONDARY),
+            ("chevron_up", "chevron-up", TEXT_SECONDARY),
+            ("check_white", "check", "#FFFFFF"),
+        )
+        for key, icon_name, color in specs:
+            out_path = cache_dir / f"{key}.png"
+            if not out_path.is_file():
+                pm = render_icon_pixmap(icon_name, 24, color, 1.0)
+                pm.save(str(out_path), "PNG")
+            if out_path.is_file():
+                urls[key] = out_path.as_posix()
+    except Exception:
+        return {}
+    return urls
 
 
 def apply_windows_dark_titlebar(widget: QWidget) -> None:
@@ -71,6 +95,10 @@ def apply_windows_dark_titlebar(widget: QWidget) -> None:
 
 def build_global_stylesheet() -> str:
     """Generate the single consolidated global QSS for the studio dark theme."""
+    icons = _ensure_qss_indicator_icons()
+    down_url = f"image: url({icons['chevron_down']});" if "chevron_down" in icons else ""
+    up_url = f"image: url({icons['chevron_up']});" if "chevron_up" in icons else ""
+    check_url = f"image: url({icons['check_white']});" if "check_white" in icons else ""
     return f"""
 QMainWindow, QDialog {{
     background-color: {BG_APP};
@@ -255,16 +283,58 @@ QComboBox {{
     color: {TEXT_PRIMARY};
     border: 1px solid {BORDER_DEFAULT};
     border-radius: {RADIUS_SM}px;
-    padding: 3px 8px;
+    padding: 3px 22px 3px 8px;
 }}
 
 QComboBox:hover:enabled {{
     border-color: {BORDER_STRONG};
 }}
 
+QComboBox:disabled {{
+    background-color: {BG_SURFACE};
+    color: {TEXT_MUTED};
+    border-color: {BORDER_SUBTLE};
+}}
+
 QComboBox::drop-down {{
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
     border: none;
+    width: 20px;
+}}
+
+QComboBox::down-arrow {{
+    {down_url}
+    width: 12px;
+    height: 12px;
+}}
+
+QSpinBox::up-button, QDoubleSpinBox::up-button {{
+    subcontrol-origin: border;
+    subcontrol-position: top right;
     width: 18px;
+    border: none;
+    background: transparent;
+}}
+
+QSpinBox::down-button, QDoubleSpinBox::down-button {{
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 18px;
+    border: none;
+    background: transparent;
+}}
+
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+    {up_url}
+    width: 10px;
+    height: 10px;
+}}
+
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+    {down_url}
+    width: 10px;
+    height: 10px;
 }}
 
 QComboBox QAbstractItemView {{
@@ -276,10 +346,14 @@ QComboBox QAbstractItemView {{
     outline: 0;
 }}
 
-/* Checkboxes: visible 16x16 border fixes Fusion dark-on-dark bug */
+/* Checkboxes: visible 16x16 border + crisp white SVG checkmark */
 QCheckBox {{
     spacing: 8px;
     color: {TEXT_PRIMARY};
+}}
+
+QCheckBox:disabled {{
+    color: {TEXT_MUTED};
 }}
 
 QCheckBox::indicator {{
@@ -297,6 +371,7 @@ QCheckBox::indicator:hover {{
 QCheckBox::indicator:checked {{
     background-color: {ACCENT_PRIMARY};
     border-color: {ACCENT_PRIMARY};
+    {check_url}
 }}
 
 QCheckBox::indicator:disabled {{
@@ -475,44 +550,9 @@ QLabel[role="muted"] {{
 """
 
 
-class _StudioProxyStyle(QProxyStyle):
-    """Fusion proxy style that paints crisp anti-aliased vector combo chevrons."""
-
-    def drawPrimitive(
-        self,
-        element: QStyle.PrimitiveElement,
-        option: QStyleOption,
-        painter: QPainter,
-        widget: QWidget | None = None,
-    ) -> None:
-        if element == QStyle.PrimitiveElement.PE_IndicatorArrowDown:
-            rect = option.rect
-            cx = rect.x() + rect.width() * 0.5
-            cy = rect.y() + rect.height() * 0.5
-            enabled = bool(option.state & QStyle.StateFlag.State_Enabled)
-            color = QColor(TEXT_SECONDARY if enabled else TEXT_MUTED)
-            painter.save()
-            try:
-                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-                pen = QPen(color, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-                pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-                painter.setPen(pen)
-                painter.drawPolyline(
-                    [
-                        QPointF(cx - 3.5, cy - 1.5),
-                        QPointF(cx, cy + 2.0),
-                        QPointF(cx + 3.5, cy - 1.5),
-                    ]
-                )
-            finally:
-                painter.restore()
-            return
-        super().drawPrimitive(element, option, painter, widget)
-
-
 def apply_theme(app: QApplication) -> None:
     """Apply the neutral achromatic studio theme and global stylesheet."""
-    app.setStyle(_StudioProxyStyle("Fusion"))
+    app.setStyle("Fusion")
 
     palette = QPalette()
     palette.setColor(QPalette.ColorRole.Window, QColor(BG_APP))

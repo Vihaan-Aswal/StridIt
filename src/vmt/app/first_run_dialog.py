@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
 )
 
 from vmt.app.ui.dialogs_base import StyledDialog
+from vmt.app.ui.icons import make_icon
+from vmt.app.ui.tokens import TEXT_SECONDARY
 from vmt.core.config import AppConfig
 from vmt.core.identity import APP_NAME
 from vmt.core.paths import resolve_storage_preferences
@@ -71,16 +73,28 @@ class FirstRunDialog(StyledDialog):
         )
 
         self.setWindowTitle(f"Welcome to {APP_NAME}")
-        self.resize(640, 360)
+        self.resize(640, 310)
 
         root = QVBoxLayout(self)
-        root.setSpacing(12)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(10)
+
+        hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(10)
+        icon_lbl = QLabel(self)
+        icon_lbl.setPixmap(make_icon("film", 24, TEXT_SECONDARY).pixmap(24, 24))
+        hdr_row.addWidget(icon_lbl)
+        title_lbl = QLabel(f"Welcome to {APP_NAME}", self)
+        title_lbl.setStyleSheet("font-size: 16px; font-weight: 600;")
+        hdr_row.addWidget(title_lbl, stretch=1)
+        root.addLayout(hdr_row)
 
         intro = QLabel(
             f"Choose where {APP_NAME} stores temporary sessions, AI model weights, and "
             "default exports. You can change these folders anytime in File → Settings.",
             self,
         )
+        intro.setProperty("role", "muted")
         intro.setWordWrap(True)
         root.addWidget(intro)
 
@@ -139,6 +153,7 @@ class FirstRunDialog(StyledDialog):
         self.download_models_btn.setEnabled(on_download_models is not None)
         self.download_models_btn.clicked.connect(self._on_download_clicked)
         self.continue_btn = QPushButton("Continue / Skip for Now", self)
+        self.continue_btn.setProperty("variant", "primary")
         self.continue_btn.setDefault(True)
         self.continue_btn.clicked.connect(self.accept)
 

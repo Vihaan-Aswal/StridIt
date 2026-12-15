@@ -73,6 +73,9 @@ class MarkerExportDialog(StyledDialog):
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
             parent=self,
         )
+        ok_btn = self._buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_btn is not None:
+            ok_btn.setProperty("variant", "primary")
         self._buttons.accepted.connect(self._on_accept)
         self._buttons.rejected.connect(self.reject)
         layout.addWidget(self._buttons)

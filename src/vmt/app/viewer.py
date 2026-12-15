@@ -393,7 +393,8 @@ class ViewerWidget(QWidget):
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
-        self.empty_state.setGeometry(self.rect())
+        if self.empty_state.isVisible():
+            self.empty_state.setGeometry(self.rect())
 
     def set_edge_settings(self, settings: EdgeSettings) -> None:
         """Apply non-destructive Feather/Choke/Gamma/De-fringe preview settings (v0.3-A)."""
