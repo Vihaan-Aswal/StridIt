@@ -25,12 +25,10 @@ from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
-    QColor,
     QDragEnterEvent,
     QDropEvent,
     QIcon,
     QImage,
-    QPalette,
     QShortcut,
 )
 from PySide6.QtWidgets import (
@@ -161,19 +159,10 @@ def load_app_icon() -> QIcon | None:
 
 
 def apply_dark_palette(app: QApplication) -> None:
-    """Apply a clean dark palette suitable for video masking review."""
-    app.setStyle("Fusion")
-    palette = QPalette()
-    palette.setColor(QPalette.ColorRole.Window, QColor(30, 30, 34))
-    palette.setColor(QPalette.ColorRole.WindowText, QColor(235, 235, 240))
-    palette.setColor(QPalette.ColorRole.Base, QColor(22, 22, 26))
-    palette.setColor(QPalette.ColorRole.AlternateBase, QColor(38, 38, 44))
-    palette.setColor(QPalette.ColorRole.Text, QColor(235, 235, 240))
-    palette.setColor(QPalette.ColorRole.Button, QColor(45, 45, 52))
-    palette.setColor(QPalette.ColorRole.ButtonText, QColor(235, 235, 240))
-    palette.setColor(QPalette.ColorRole.Highlight, QColor(64, 132, 224))
-    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))
-    app.setPalette(palette)
+    """Apply StridIt's neutral achromatic studio dark theme."""
+    from vmt.app.ui.theme import apply_theme
+
+    apply_theme(app)
 
 
 def _parse_fps(info: dict[str, Any]) -> float:
