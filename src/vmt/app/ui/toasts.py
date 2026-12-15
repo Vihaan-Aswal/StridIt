@@ -140,7 +140,7 @@ class ToastManager(QObject):
         self._margin_x = margin_x
         self._margin_bottom = margin_bottom
         self._toasts: list[ToastWidget] = []
-        self._host.installEventFilter(self)
+        self._filter_installed = False
 
     def active_toasts(self) -> list[ToastWidget]:
         return list(self._toasts)
@@ -163,6 +163,9 @@ class ToastManager(QObject):
             parent=self._host,
         )
         toast.closed.connect(self._on_toast_closed)
+        if not self._filter_installed:
+            self._host.installEventFilter(self)
+            self._filter_installed = True
         self._toasts.append(toast)
         while len(self._toasts) > 3:
             oldest = self._toasts.pop(0)
@@ -174,6 +177,9 @@ class ToastManager(QObject):
     def _on_toast_closed(self, toast: object) -> None:
         if isinstance(toast, ToastWidget) and toast in self._toasts:
             self._toasts.remove(toast)
+            if not self._toasts and self._filter_installed:
+                self._host.removeEventFilter(self)
+                self._filter_installed = False
             self._reposition()
 
     def _reposition(self) -> None:

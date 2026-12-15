@@ -71,6 +71,7 @@ hiddenimports: list[str] = [
     "pynvml",
     "av",
     "PySide6.QtMultimedia",
+    "PySide6.QtSvg",
 ]
 hiddenimports += collect_submodules("vmt")
 hiddenimports += collect_submodules("torchvision")
