@@ -8,13 +8,15 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import (
     QAction,
     QKeySequence,
     QShortcut,
 )
+from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
+from vmt.app.ui.icons import make_icon
 from vmt.app.ui.primitives import StatusPill
 from vmt.app.ui.shortcuts import guard_single_key
 from vmt.core.identity import APP_NAME
@@ -245,26 +247,38 @@ def build_menus(win: MainWindow) -> None:
     win.about_action.triggered.connect(win.show_about_dialog)
     help_menu.addAction(win.about_action)
 
-    # Clickable GPU readiness status pill (docs/07 §1)
+    # Top-level Export CTA in the menu bar top-right corner
+    corner = QWidget(mb)
+    corner_layout = QHBoxLayout(corner)
+    corner_layout.setContentsMargins(4, 2, 6, 2)
+    corner_layout.setSpacing(6)
+
+    win.export_btn = QPushButton("Export", corner)
+    win.export_btn.setProperty("variant", "primary")
+    win.export_btn.setIcon(make_icon("export", 13, "#FFFFFF"))
+    win.export_btn.setIconSize(QSize(13, 13))
+    win.export_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    win.export_btn.setFixedHeight(24)
+    win.export_btn.setEnabled(False)
+    win.export_btn.setToolTip("Export matte or composite (Ctrl+E)")
+    win.export_btn.clicked.connect(win._on_export_dialog)
+    corner_layout.addWidget(win.export_btn)
+    mb.setCornerWidget(corner, Qt.Corner.TopRightCorner)
+
+    # Clickable GPU readiness status pill (mounted in the status bar by MainWindow)
     gpu = win.hardware.selected_gpu
     if win.hardware.ai_ready and gpu is not None:
-        gpu_text = f"GPU: ● {gpu.name}"
-        dot_color = "#22C55E"
+        gpu_text = f"GPU: {gpu.name}"
+        gpu_variant = "ready"
     elif gpu is not None:
-        gpu_text = f"GPU: ○ driver/VRAM warning ({gpu.name})"
-        dot_color = "#F59E0B"
+        gpu_text = f"GPU: {gpu.name} (driver/VRAM)"
+        gpu_variant = "warning"
     else:
-        gpu_text = "GPU: ○ unavailable"
-        dot_color = "#EF4444"
-    win.gpu_label = StatusPill(gpu_text, variant="neutral", clickable=True)
-    win.gpu_label.setStyleSheet(
-        f"QLabel {{ background-color: #262626; color: #A3A3A3; "
-        f"border: 1px solid #2A2A2A; border-left: 3px solid {dot_color}; "
-        "border-radius: 4px; padding: 2px 8px; font-size: 11px; }"
-    )
+        gpu_text = "GPU: unavailable"
+        gpu_variant = "danger"
+    win.gpu_label = StatusPill(gpu_text, variant=gpu_variant, clickable=True)
     win.gpu_label.setToolTip("Click to open Hardware & Performance settings")
     win.gpu_label.clicked.connect(win.show_settings_dialog)
-    mb.setCornerWidget(win.gpu_label, Qt.Corner.TopRightCorner)
 
 
 def wire_signals(win: MainWindow) -> None:
@@ -289,6 +303,7 @@ def wire_signals(win: MainWindow) -> None:
     win.timeline_bar.volume_changed.connect(win._on_audio_volume_changed)
 
     win.top_canvas_bar.display_mode_selected.connect(win.viewer_panel.set_display_mode)
+    win.top_canvas_bar.overlay_opacity_changed.connect(win.viewer_panel.set_overlay_opacity)
     win.top_canvas_bar.zoom_fit_clicked.connect(win.viewer_panel.fit_to_view)
     win.top_canvas_bar.zoom_100_clicked.connect(win.viewer_panel.zoom_100)
     win.top_canvas_bar.zoom_in_clicked.connect(lambda: win.viewer_panel.zoom_by(1.25))

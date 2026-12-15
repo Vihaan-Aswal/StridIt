@@ -196,3 +196,107 @@ def test_v100_config_json_backward_compat(tmp_path: Path) -> None:
     assert loaded.recent_files == ()
     assert loaded.workspace_splitter_sizes == ()
     assert loaded.clip_meta_collapsed is None
+
+
+def test_top_level_export_btn_state_and_gpu_status_pill(vmt_data_dir: Path) -> None:
+    _ensure_app()
+    win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
+    try:
+        assert win.export_btn.isEnabled() is False
+        assert win.gpu_label.text().startswith("GPU:")
+        assert "1650 Ti" in win.gpu_label.text()
+
+        win._on_clip_opened(
+            {
+                "path": str(vmt_data_dir / "clip.mp4"),
+                "frame_count": 24,
+                "display_w": 640,
+                "display_h": 360,
+                "r_frame_rate": "24/1",
+            }
+        )
+        assert win.export_btn.isEnabled() is True
+
+        win.close_video()
+        assert win.export_btn.isEnabled() is False
+    finally:
+        win.close()
+
+
+def test_qc_segmented_control_sync_and_hold_backslash(vmt_data_dir: Path) -> None:
+    _ensure_app()
+    win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
+    try:
+        seg = win.top_canvas_bar.qc_segmented
+        assert seg.current_key() == "fill"
+
+        outline_btn = seg.button("outline")
+        assert outline_btn is not None
+        outline_btn.click()
+        assert win.viewer_panel.display_mode == "outline"
+        assert seg.current_key() == "outline"
+        assert win.top_canvas_bar._opacity_container.isHidden()
+
+        # Cycle mode via viewer (M shortcut target)
+        win.viewer_panel.cycle_display_mode()
+        assert seg.current_key() == win.viewer_panel.display_mode
+
+        # Hold backslash peeks Original visually and restores on release
+        prev_mode = win.viewer_panel.display_mode
+        press = QKeyEvent(
+            QEvent.Type.KeyPress, Qt.Key.Key_Backslash, Qt.KeyboardModifier.NoModifier
+        )
+        rel = QKeyEvent(
+            QEvent.Type.KeyRelease, Qt.Key.Key_Backslash, Qt.KeyboardModifier.NoModifier
+        )
+        win.keyPressEvent(press)
+        assert seg.current_key() == "source"
+        win.keyReleaseEvent(rel)
+        assert seg.current_key() == prev_mode
+    finally:
+        win.close()
+
+
+def test_overlay_opacity_clamping_and_live_composite(vmt_data_dir: Path) -> None:
+    import numpy as np
+
+    _ensure_app()
+    win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
+    try:
+        img = QImage(16, 16, QImage.Format.Format_RGB888)
+        img.fill(0)
+        mask = np.full((16, 16), 255, dtype=np.uint8)
+        win.viewer_panel.set_frame(0, img, mask_u8=mask)
+        win.viewer_panel.set_display_mode("fill")
+
+        win.viewer_panel.set_overlay_opacity(0.05)
+        assert win.viewer_panel.overlay_opacity == pytest.approx(0.15)
+        low_r = win.viewer_panel._comp_buf[0, 0, 0] if win.viewer_panel._comp_buf is not None else 0
+
+        win.top_canvas_bar.overlay_opacity_slider.setValue(85)
+        assert win.viewer_panel.overlay_opacity == pytest.approx(0.85)
+        assert win.top_canvas_bar.overlay_opacity_label.text() == "85%"
+        high_r = (
+            win.viewer_panel._comp_buf[0, 0, 0] if win.viewer_panel._comp_buf is not None else 0
+        )
+        assert int(high_r) > int(low_r)
+
+        win.viewer_panel.set_overlay_opacity(1.5)
+        assert win.viewer_panel.overlay_opacity == pytest.approx(0.90)
+    finally:
+        win.close()
+
+
+def test_top_canvas_bar_no_clipping_in_brush_mode_at_1280x720(vmt_data_dir: Path) -> None:
+    app = _ensure_app()
+    win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
+    try:
+        win.resize(1280, 720)
+        win.show()
+        win._on_tool_selected("brush")
+        app.processEvents()
+        bar = win.top_canvas_bar
+        assert bar.sizeHint().width() <= bar.width()
+        assert bar.zoom_100_btn.geometry().right() <= bar.rect().right()
+    finally:
+        win.close()

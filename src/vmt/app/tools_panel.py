@@ -20,11 +20,14 @@ from vmt.app.ui.primitives import (
     Divider,
     IconToolButton,
     JumpSlider,
+    SegmentedControl,
     install_wheel_guard,
     make_mono_font,
 )
 from vmt.app.ui.tokens import (
     BG_ELEVATED,
+    BG_SURFACE,
+    BORDER_SUBTLE,
     SEMANTIC_WARNING,
     TEXT_SECONDARY,
 )
@@ -45,6 +48,7 @@ class TopCanvasBar(QFrame):
     """34 px contextual bar above the workspace splitter: tool options (left) + QC/Zoom (right)."""
 
     display_mode_selected = Signal(str)
+    overlay_opacity_changed = Signal(float)
     zoom_fit_clicked = Signal()
     zoom_100_clicked = Signal()
     zoom_in_clicked = Signal()
@@ -59,24 +63,27 @@ class TopCanvasBar(QFrame):
         layout.setContentsMargins(8, 2, 8, 2)
         layout.setSpacing(6)
 
-        # Left: Contextual active-tool options & hint
+        # Left: Contextual active-tool options (verbose hint kept for tooltips & test contract)
         self.click_hint_label = QLabel(
             "Point (+/−): L-click/drag = Add · R-click/drag = Remove",
             self,
         )
         self.click_hint_label.setProperty("role", "muted")
+        self.click_hint_label.setVisible(False)
         layout.addWidget(self.click_hint_label)
 
-        self.undo_prompt_btn = QPushButton("Undo Prompt", self)
+        self.undo_prompt_btn = QPushButton("Undo", self)
         self.undo_prompt_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.undo_prompt_btn.setProperty("variant", "subtle")
+        self.undo_prompt_btn.setProperty("variant", "ghost")
         self.undo_prompt_btn.setFixedHeight(24)
+        self.undo_prompt_btn.setToolTip("Undo last prompt on current frame")
         layout.addWidget(self.undo_prompt_btn)
 
-        self.clear_prompts_btn = QPushButton("Clear Prompts", self)
+        self.clear_prompts_btn = QPushButton("Clear", self)
         self.clear_prompts_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.clear_prompts_btn.setProperty("variant", "subtle")
+        self.clear_prompts_btn.setProperty("variant", "ghost")
         self.clear_prompts_btn.setFixedHeight(24)
+        self.clear_prompts_btn.setToolTip("Clear all prompts on current frame")
         layout.addWidget(self.clear_prompts_btn)
 
         self._brush_container = QWidget(self)
@@ -94,7 +101,8 @@ class TopCanvasBar(QFrame):
         )
         self.brush_size_slider.setRange(4, 120)
         self.brush_size_slider.setValue(24)
-        self.brush_size_slider.setFixedWidth(96)
+        self.brush_size_slider.setFixedWidth(72)
+        self.brush_size_slider.setToolTip("Brush size ([ / ] to adjust, double-click to reset)")
         brush_row.addWidget(self.brush_size_slider)
 
         self.brush_hardness_label = QLabel("Hardness: 80%", self._brush_container)
@@ -107,7 +115,10 @@ class TopCanvasBar(QFrame):
         )
         self.brush_hardness_slider.setRange(0, 100)
         self.brush_hardness_slider.setValue(80)
-        self.brush_hardness_slider.setFixedWidth(84)
+        self.brush_hardness_slider.setFixedWidth(72)
+        self.brush_hardness_slider.setToolTip(
+            "Brush hardness (Shift+[ / ] to adjust, double-click to reset)"
+        )
         brush_row.addWidget(self.brush_hardness_slider)
 
         self._brush_container.setVisible(False)
@@ -120,26 +131,53 @@ class TopCanvasBar(QFrame):
 
         layout.addStretch(1)
 
-        # Right: 7-mode Matte QC Backdrop Switcher (unobstructed above canvas)
-        self._qc_group = QButtonGroup(self)
-        self._qc_group.setExclusive(True)
-        self.qc_buttons: dict[str, QPushButton] = {}
+        # Right: Single unified SegmentedControl for the 7 Matte QC Backdrop Modes
+        self.qc_segmented = SegmentedControl(
+            _QC_MODES,
+            default_key="fill",
+            button_height=22,
+            accent_active=True,
+            parent=self,
+        )
+        self.qc_segmented.changed.connect(self._on_qc_mode_changed)
+        self.qc_buttons: dict[str, QPushButton] = self.qc_segmented.buttons()
         for mode_key, label in _QC_MODES:
-            btn = QPushButton(label, self)
-            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            btn.setCheckable(True)
-            btn.setFixedHeight(24)
-            btn.setStyleSheet("QPushButton { padding: 2px 7px; font-size: 11px; }")
-            btn.setToolTip(f"Display mode: {label} (M to cycle, hold \\ for Original)")
-            btn.clicked.connect(lambda _c=False, m=mode_key: self.display_mode_selected.emit(m))
-            self._qc_group.addButton(btn)
-            self.qc_buttons[mode_key] = btn
-            layout.addWidget(btn)
-        self.qc_buttons["fill"].setChecked(True)
+            btn = self.qc_buttons.get(mode_key)
+            if btn is not None:
+                btn.setToolTip(f"Display mode: {label} (M to cycle, hold \\ for Original)")
+        layout.addWidget(self.qc_segmented)
+
+        # Compact Overlay Opacity control (visible in Overlay / fill mode)
+        self._opacity_container = QWidget(self)
+        opacity_row = QHBoxLayout(self._opacity_container)
+        opacity_row.setContentsMargins(2, 0, 0, 0)
+        opacity_row.setSpacing(4)
+
+        opacity_icon = QLabel(self._opacity_container)
+        opacity_icon.setPixmap(make_icon("opacity", 13, TEXT_SECONDARY).pixmap(13, 13))
+        opacity_icon.setToolTip("Overlay opacity")
+        opacity_row.addWidget(opacity_icon)
+
+        self.overlay_opacity_slider = JumpSlider(
+            Qt.Orientation.Horizontal, self._opacity_container, default_value=45
+        )
+        self.overlay_opacity_slider.setRange(15, 90)
+        self.overlay_opacity_slider.setValue(45)
+        self.overlay_opacity_slider.setFixedWidth(68)
+        self.overlay_opacity_slider.setToolTip("Overlay opacity (double-click to reset to 45%)")
+        self.overlay_opacity_slider.valueChanged.connect(self._on_opacity_slider_changed)
+        opacity_row.addWidget(self.overlay_opacity_slider)
+
+        self.overlay_opacity_label = QLabel("45%", self._opacity_container)
+        self.overlay_opacity_label.setFont(make_mono_font(8))
+        self.overlay_opacity_label.setStyleSheet(f"color: {TEXT_SECONDARY};")
+        self.overlay_opacity_label.setFixedWidth(30)
+        opacity_row.addWidget(self.overlay_opacity_label)
+        layout.addWidget(self._opacity_container)
 
         layout.addWidget(Divider(Qt.Orientation.Vertical, self))
 
-        # Zoom Cluster: [ - ] [ Fit 74% ] [ + ] [ 1:1 ]
+        # Borderless Ghost Zoom Cluster: [ - ] [ Fit 74% ] [ + ] [ 1:1 ]
         self.zoom_out_btn = IconToolButton(
             "zoom-out", icon_size=13, button_size=24, tooltip="Zoom Out (Ctrl+-)", parent=self
         )
@@ -148,8 +186,10 @@ class TopCanvasBar(QFrame):
 
         self.zoom_fit_btn = QPushButton("Fit", self)
         self.zoom_fit_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.zoom_fit_btn.setProperty("variant", "ghost")
         self.zoom_fit_btn.setFont(make_mono_font(8))
-        self.zoom_fit_btn.setFixedSize(62, 24)
+        self.zoom_fit_btn.setFixedHeight(24)
+        self.zoom_fit_btn.setMinimumWidth(52)
         self.zoom_fit_btn.setToolTip("Zoom Fit (F / Ctrl+0)")
         self.zoom_fit_btn.clicked.connect(self.zoom_fit_clicked.emit)
         layout.addWidget(self.zoom_fit_btn)
@@ -162,11 +202,27 @@ class TopCanvasBar(QFrame):
 
         self.zoom_100_btn = QPushButton("1:1", self)
         self.zoom_100_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.zoom_100_btn.setProperty("variant", "ghost")
         self.zoom_100_btn.setFont(make_mono_font(8))
-        self.zoom_100_btn.setFixedSize(34, 24)
+        self.zoom_100_btn.setFixedSize(30, 24)
         self.zoom_100_btn.setToolTip("Zoom 100% (1)")
         self.zoom_100_btn.clicked.connect(self.zoom_100_clicked.emit)
         layout.addWidget(self.zoom_100_btn)
+
+    def _on_qc_mode_changed(self, mode: str) -> None:
+        self._opacity_container.setVisible(mode == "fill")
+        self.display_mode_selected.emit(mode)
+
+    def _on_opacity_slider_changed(self, value: int) -> None:
+        self.overlay_opacity_label.setText(f"{value}%")
+        self.overlay_opacity_changed.emit(value / 100.0)
+
+    def set_overlay_opacity(self, opacity: float) -> None:
+        pct = max(15, min(90, round(float(opacity) * 100.0)))
+        self.overlay_opacity_slider.blockSignals(True)
+        self.overlay_opacity_slider.setValue(pct)
+        self.overlay_opacity_slider.blockSignals(False)
+        self.overlay_opacity_label.setText(f"{pct}%")
 
     def set_tool_context(self, mode: ToolMode) -> None:
         is_brush = mode in ("brush", "eraser")
@@ -184,9 +240,8 @@ class TopCanvasBar(QFrame):
         self.click_hint_label.setText(hints.get(mode, hints["point"]))
 
     def set_display_mode(self, mode: str) -> None:
-        btn = self.qc_buttons.get(mode)
-        if btn is not None and not btn.isChecked():
-            btn.setChecked(True)
+        self.qc_segmented.set_current(mode, emit=False)
+        self._opacity_container.setVisible(mode == "fill")
 
     def set_zoom_display(self, zoom: float, is_fit: bool) -> None:
         pct = round(zoom * 100)
@@ -338,8 +393,13 @@ class ToolsPanel(QFrame):
         pipeline_card: PipelineCard | None = None,
     ) -> None:
         super().__init__(parent)
+        self.setObjectName("toolRail")
         self.setProperty("role", "panel")
         self.setFixedWidth(48)
+        self.setStyleSheet(
+            f"QFrame#toolRail {{ background-color: {BG_SURFACE}; border: none; "
+            f"border-right: 1px solid {BORDER_SUBTLE}; border-radius: 0px; }}"
+        )
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 8, 6, 8)

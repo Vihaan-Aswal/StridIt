@@ -14,11 +14,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from vmt.app.ui.icons import make_icon
+from vmt.app.ui.icons import build_app_icon
 from vmt.app.ui.tokens import (
+    BG_CANVAS,
     BG_ELEVATED,
     BORDER_DEFAULT,
     RADIUS_LG,
+    RADIUS_MD,
     TEXT_MUTED,
     TEXT_PRIMARY,
     TEXT_SECONDARY,
@@ -53,29 +55,40 @@ class EmptyStateOverlay(QWidget):
         card_layout.setContentsMargins(24, 22, 24, 20)
         card_layout.setSpacing(12)
 
-        icon_lbl = QLabel(self.card)
-        icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        icon_lbl.setPixmap(make_icon("film", 28, TEXT_SECONDARY).pixmap(28, 28))
-        icon_lbl.setStyleSheet("border: none; background: transparent;")
-        card_layout.addWidget(icon_lbl)
+        drop_zone = QFrame(self.card)
+        drop_zone.setObjectName("emptyDropZone")
+        drop_zone.setStyleSheet(
+            f"QFrame#emptyDropZone {{ background-color: {BG_CANVAS}; "
+            f"border: 1px dashed {BORDER_DEFAULT}; border-radius: {RADIUS_MD}px; }}"
+        )
+        dz_layout = QVBoxLayout(drop_zone)
+        dz_layout.setContentsMargins(16, 18, 16, 16)
+        dz_layout.setSpacing(8)
 
-        title = QLabel("Drop a video or project here", self.card)
+        icon_lbl = QLabel(drop_zone)
+        icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon_lbl.setPixmap(build_app_icon().pixmap(40, 40))
+        icon_lbl.setStyleSheet("border: none; background: transparent;")
+        dz_layout.addWidget(icon_lbl)
+
+        title = QLabel("Drop a video or project here", drop_zone)
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title.setStyleSheet(
             f"border: none; background: transparent; color: {TEXT_PRIMARY}; "
             "font-size: 15px; font-weight: 600;"
         )
-        card_layout.addWidget(title)
+        dz_layout.addWidget(title)
 
         formats = QLabel(
             f"MP4 · MOV · MKV · AVI · *{PROJECT_FILE_EXTENSION}",
-            self.card,
+            drop_zone,
         )
         formats.setAlignment(Qt.AlignmentFlag.AlignCenter)
         formats.setStyleSheet(
             f"border: none; background: transparent; color: {TEXT_MUTED}; font-size: 11px;"
         )
-        card_layout.addWidget(formats)
+        dz_layout.addWidget(formats)
+        card_layout.addWidget(drop_zone)
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
@@ -131,7 +144,7 @@ class EmptyStateOverlay(QWidget):
         for path_str in existing:
             p = Path(path_str)
             btn = QPushButton(p.name, self._recent_container)
-            btn.setProperty("variant", "subtle")
+            btn.setProperty("variant", "ghost")
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn.setToolTip(path_str)
             btn.setStyleSheet(

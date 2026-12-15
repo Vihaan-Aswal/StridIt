@@ -258,6 +258,7 @@ class MainWindow(QMainWindow):
     model_manager_action: QAction
     copy_diagnostics_action: QAction
     about_action: QAction
+    export_btn: QPushButton
     gpu_label: StatusPill
     top_canvas_bar: TopCanvasBar
     pipeline_card: PipelineCard
@@ -499,6 +500,7 @@ class MainWindow(QMainWindow):
         sb.addWidget(self.cancel_job_btn)
         sb.addWidget(self.reveal_export_btn)
         sb.addPermanentWidget(self.power_label)
+        sb.addPermanentWidget(self.gpu_label)
         sb.addPermanentWidget(self.disk_label)
         self.setStatusBar(sb)
 
@@ -828,6 +830,7 @@ class MainWindow(QMainWindow):
         self.inspector_panel.set_source_info(info)
         self.close_clip_action.setEnabled(True)
         self.export_action.setEnabled(True)
+        self.export_btn.setEnabled(True)
         self.export_markers_action.setEnabled(True)
         self.save_project_action.setEnabled(True)
         self.save_project_as_action.setEnabled(True)
@@ -1063,6 +1066,7 @@ class MainWindow(QMainWindow):
         self.out_frame = None
         self.close_clip_action.setEnabled(False)
         self.export_action.setEnabled(False)
+        self.export_btn.setEnabled(False)
         self.export_markers_action.setEnabled(False)
         self.save_project_action.setEnabled(False)
         self.save_project_as_action.setEnabled(False)
@@ -1448,6 +1452,7 @@ class MainWindow(QMainWindow):
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Backslash and not event.isAutoRepeat():
             self.viewer_panel.set_peek_original(True)
+            self.top_canvas_bar.set_display_mode("source")
             event.accept()
             return
         super().keyPressEvent(event)
@@ -1455,6 +1460,7 @@ class MainWindow(QMainWindow):
     def keyReleaseEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Backslash and not event.isAutoRepeat():
             self.viewer_panel.set_peek_original(False)
+            self.top_canvas_bar.set_display_mode(self.viewer_panel.display_mode)
             event.accept()
             return
         super().keyReleaseEvent(event)

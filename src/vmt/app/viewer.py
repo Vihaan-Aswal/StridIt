@@ -82,6 +82,7 @@ def _compose_overlay_region(
     out_buf: NDArray[np.uint8],
     roi: DirtyRoi | None = None,
     tint_rgb: tuple[int, int, int] = (235, 55, 55),
+    overlay_opacity: float = 0.45,
 ) -> None:
     """Composite ``rgb`` + ``mask`` into ``out_buf`` in-place, restricted to ``roi`` (v0.2-B)."""
     h, w, _ = rgb.shape
@@ -107,6 +108,8 @@ def _compose_overlay_region(
 
     if mode == "fill":
         sub_out[:] = sub_rgb
+        w_fg = max(1, min(255, round(max(0.15, min(0.90, float(overlay_opacity))) * 256.0)))
+        w_bg_full = 256 - w_fg
         full_fg = sub_mask == 255
         if np.any(full_fg):
             tint_u16 = np.array(tint_rgb, dtype=np.uint16)
@@ -116,8 +119,8 @@ def _compose_overlay_region(
                 # gather/scatter over the full frame on the GUI thread.
                 lut = (
                     (
-                        np.arange(256, dtype=np.uint16)[:, None] * np.uint16(141)
-                        + tint_u16[None, :] * np.uint16(115)
+                        np.arange(256, dtype=np.uint16)[:, None] * np.uint16(w_bg_full)
+                        + tint_u16[None, :] * np.uint16(w_fg)
                     )
                     >> 8
                 ).astype(np.uint8)
@@ -130,15 +133,15 @@ def _compose_overlay_region(
             else:
                 sub_out[full_fg] = (
                     (
-                        sub_out[full_fg].astype(np.uint16) * np.uint16(141)
-                        + tint_u16 * np.uint16(115)
+                        sub_out[full_fg].astype(np.uint16) * np.uint16(w_bg_full)
+                        + tint_u16 * np.uint16(w_fg)
                     )
                     >> 8
                 ).astype(np.uint8)
         semi = (sub_mask > 0) & (sub_mask < 255)
         if np.any(semi):
             tint_u16 = np.array(tint_rgb, dtype=np.uint16)
-            w_t = (sub_mask[semi].astype(np.uint16)[:, None] * np.uint16(115)) // np.uint16(255)
+            w_t = (sub_mask[semi].astype(np.uint16)[:, None] * np.uint16(w_fg)) // np.uint16(255)
             w_bg = np.uint16(256) - w_t
             sub_out[semi] = ((sub_out[semi].astype(np.uint16) * w_bg + tint_u16 * w_t) >> 8).astype(
                 np.uint8
@@ -189,6 +192,7 @@ def _compose_overlay_image(
     mask_u8: NDArray[np.uint8] | None,
     mode: str,
     tint_rgb: tuple[int, int, int] = (235, 55, 55),
+    overlay_opacity: float = 0.45,
 ) -> QImage:
     """Build cached composited QImage for ``mode`` off the paint hot-path."""
     if mask_u8 is None or mode == "source":
@@ -209,7 +213,9 @@ def _compose_overlay_image(
 
     if mode in ("matte", "fill", "outline", "green", "magenta"):
         out = np.empty((h, w, 3), dtype=np.uint8)
-        _compose_overlay_region(rgb, mask, mode, out, roi=None, tint_rgb=tint_rgb)
+        _compose_overlay_region(
+            rgb, mask, mode, out, roi=None, tint_rgb=tint_rgb, overlay_opacity=overlay_opacity
+        )
         return QImage(out.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
 
     return base_image
@@ -247,6 +253,7 @@ class ViewerWidget(QWidget):
         self._panning: bool = False
         self._last_mouse_pos = QPointF(0.0, 0.0)
         self._display_mode_idx: int = 0
+        self._overlay_opacity: float = 0.45
         self._peek_original: bool = False
         self._tool_mode: ToolMode = "point"
 
@@ -307,6 +314,20 @@ class ViewerWidget(QWidget):
     @property
     def display_mode(self) -> str:
         return DISPLAY_MODES[self._display_mode_idx]
+
+    @property
+    def overlay_opacity(self) -> float:
+        return self._overlay_opacity
+
+    def set_overlay_opacity(self, opacity: float) -> None:
+        """Set fill-mode overlay opacity in [0.15, 0.90] and refresh composite."""
+        clamped = max(0.15, min(0.90, float(opacity)))
+        if abs(clamped - self._overlay_opacity) < 1e-4:
+            return
+        self._overlay_opacity = clamped
+        if self.display_mode == "fill":
+            self._rebuild_composite(dirty_roi=None)
+            self.update()
 
     @property
     def tool_mode(self) -> ToolMode:
@@ -559,14 +580,26 @@ class ViewerWidget(QWidget):
             self._comp_buf = np.empty((h, w, channels), dtype=np.uint8)
             self._comp_mode = mode
             _compose_overlay_region(
-                rgb, mask, mode, self._comp_buf, roi=None, tint_rgb=self._active_color_rgb
+                rgb,
+                mask,
+                mode,
+                self._comp_buf,
+                roi=None,
+                tint_rgb=self._active_color_rgb,
+                overlay_opacity=self._overlay_opacity,
             )
             qfmt = QImage.Format.Format_RGBA8888 if channels == 4 else QImage.Format.Format_RGB888
             self._composited = QImage(self._comp_buf.data, w, h, w * channels, qfmt)
         else:
             assert self._comp_buf is not None
             _compose_overlay_region(
-                rgb, mask, mode, self._comp_buf, roi=dirty_roi, tint_rgb=self._active_color_rgb
+                rgb,
+                mask,
+                mode,
+                self._comp_buf,
+                roi=dirty_roi,
+                tint_rgb=self._active_color_rgb,
+                overlay_opacity=self._overlay_opacity,
             )
 
     def set_frame(
