@@ -7,22 +7,32 @@ import threading
 from collections.abc import Callable
 from dataclasses import replace
 
-from PySide6.QtCore import QUrl, Signal
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QCloseEvent, QDesktopServices
 from PySide6.QtWidgets import (
-    QDialogButtonBox,
     QFileDialog,
-    QFormLayout,
-    QGroupBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from vmt.app.ui.dialogs_base import StyledDialog
+from vmt.app.ui.dialogs_base import DialogFooter, DialogHeader, StyledDialog
+from vmt.app.ui.primitives import StatusPill, make_mono_font
+from vmt.app.ui.tokens import (
+    BG_CANVAS,
+    BG_ELEVATED,
+    BORDER_SUBTLE,
+    RADIUS_MD,
+    RADIUS_SM,
+    TEXT_MUTED,
+    TEXT_PRIMARY,
+    TEXT_SECONDARY,
+)
 from vmt.core.config import AppConfig
 from vmt.core.errors import CancelledError
 from vmt.core.identity import APP_NAME
@@ -33,10 +43,15 @@ from vmt.core.models import (
     inspect_all_models,
 )
 
-_STATE_LABELS = {
-    "verified": ("Verified (SHA-256 OK)", "#6cd97e"),
-    "missing": ("Missing", "#f0b860"),
-    "corrupt": ("Corrupt (SHA-256 mismatch)", "#f07070"),
+_MODEL_DISPLAY_NAMES: dict[str, str] = {
+    "edgetam": "Subject Tracker (EdgeTAM)",
+    "matanyone_e": "Hair & Edge Refiner (MatAnyone-E)",
+}
+
+_STATE_PILL: dict[str, tuple[str, str]] = {
+    "verified": ("Ready", "ready"),
+    "missing": ("Missing", "warning"),
+    "corrupt": ("Corrupt", "danger"),
 }
 
 
@@ -62,33 +77,51 @@ class ModelManagerDialog(StyledDialog):
         self._cancel_event: threading.Event | None = None
         self._download_thread: threading.Thread | None = None
         self.download_buttons: dict[str, QPushButton] = {}
+        self.status_pills: dict[str, StatusPill] = {}
+        self.details_buttons: dict[str, QPushButton] = {}
+        self.details_panels: dict[str, QLabel] = {}
+        self._meta_labels: dict[str, QLabel] = {}
 
-        self.setWindowTitle(f"{APP_NAME} Model Weights")
-        self.resize(700, 440)
+        self.setWindowTitle(f"{APP_NAME} AI Models")
+        self.resize(700, 480)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(10)
 
-        intro = QLabel(
-            "AI weights are verified strictly offline via SHA-256. No network traffic occurs "
-            "unless you explicitly click Download / Resume below.",
-            self,
+        layout.addWidget(
+            DialogHeader(
+                "AI Models",
+                subtitle=(
+                    "Weights are verified offline via SHA-256. "
+                    "Downloads only run when you click Download."
+                ),
+                icon_name="sparkles",
+                parent=self,
+            )
         )
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
 
         self.models_folder_label = QLabel("", self)
         self.models_folder_label.setWordWrap(True)
-        self.models_folder_label.setStyleSheet("color: #b8c0cc; font-size: 11px;")
+        self.models_folder_label.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
         layout.addWidget(self.models_folder_label)
 
-        self._rows_container = QGroupBox("Registered Models", self)
-        self._rows_layout = QFormLayout(self._rows_container)
-        self._model_labels: dict[str, QLabel] = {}
-        layout.addWidget(self._rows_container, stretch=1)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        self._cards_host = QWidget(scroll)
+        self._cards_layout = QVBoxLayout(self._cards_host)
+        self._cards_layout.setContentsMargins(0, 0, 4, 0)
+        self._cards_layout.setSpacing(10)
+        self._cards_layout.addStretch(1)
+        scroll.setWidget(self._cards_host)
+        layout.addWidget(scroll, stretch=1)
 
         self.download_status_label = QLabel("", self)
         self.download_status_label.setWordWrap(True)
+        self.download_status_label.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
         self.download_status_label.setVisible(False)
         layout.addWidget(self.download_status_label)
 
@@ -97,29 +130,29 @@ class ModelManagerDialog(StyledDialog):
         self.download_progress.setRange(0, 100)
         self.download_progress.setVisible(False)
         self.cancel_download_btn = QPushButton("Cancel Download", self)
+        self.cancel_download_btn.setProperty("variant", "danger")
         self.cancel_download_btn.setVisible(False)
         self.cancel_download_btn.clicked.connect(self._on_cancel_download)
         dl_prog_row.addWidget(self.download_progress, stretch=1)
         dl_prog_row.addWidget(self.cancel_download_btn)
         layout.addLayout(dl_prog_row)
 
-        btn_row = QHBoxLayout()
-        self.locate_btn = QPushButton("Locate Models Folder...", self)
+        self.locate_btn = QPushButton("Locate Folder…", self)
         self.locate_btn.clicked.connect(self._on_locate_folder)
         self.open_folder_btn = QPushButton("Open Models Folder", self)
         self.open_folder_btn.clicked.connect(self._on_open_models_folder)
-        self.reverify_btn = QPushButton("Re-verify Weights", self)
+        self.reverify_btn = QPushButton("Re-verify", self)
         self.reverify_btn.clicked.connect(lambda: self.refresh_status(verify_hash=True))
-        btn_row.addWidget(self.locate_btn)
-        btn_row.addWidget(self.open_folder_btn)
-        btn_row.addWidget(self.reverify_btn)
-        btn_row.addStretch(1)
-        layout.addLayout(btn_row)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
-        buttons.rejected.connect(self.accept)
-        buttons.accepted.connect(self.accept)
-        layout.addWidget(buttons)
+        self.footer = DialogFooter(
+            confirm_text="Close",
+            cancel_text=None,
+            primary=False,
+            left_widgets=[self.locate_btn, self.open_folder_btn, self.reverify_btn],
+            parent=self,
+        )
+        self.footer.confirmed.connect(self.accept)
+        layout.addWidget(self.footer)
 
         self._progress_sig.connect(self._on_download_progress)
         self._done_sig.connect(self._on_download_done)
@@ -129,71 +162,129 @@ class ModelManagerDialog(StyledDialog):
         with contextlib.suppress(OSError):
             self._config.resolved_models_dir().mkdir(parents=True, exist_ok=True)
 
+    def _toggle_details(self, model_name: str) -> None:
+        panel = self.details_panels.get(model_name)
+        btn = self.details_buttons.get(model_name)
+        if panel is None or btn is None:
+            return
+        show = not panel.isVisible()
+        panel.setVisible(show)
+        btn.setText("Technical Details ▾" if show else "Technical Details ▸")
+
     def refresh_status(self, *, verify_hash: bool = True) -> list[ModelStatus]:
-        """Inspect all registered models offline and update status labels."""
+        """Inspect all registered models offline and update studio model cards."""
         self.statuses = inspect_all_models(verify_hash=verify_hash)
         models_root = self._config.resolved_models_dir().resolve()
-        any_fallback = False
+        mono = make_mono_font(8)
         for status in self.statuses:
             spec = MODEL_SPECS.get(status.name)
-            badge, color = _STATE_LABELS[status.state]
+            display_name = _MODEL_DISPLAY_NAMES.get(
+                status.name, status.name.replace("_", " ").title()
+            )
+            pill_text, pill_variant = _STATE_PILL.get(status.state, (status.state, "neutral"))
             size_mb = (
                 f"{status.size_bytes / (1024**2):.1f} MB"
                 if status.size_bytes > 0
                 else (
-                    f"expected {spec.size_bytes / (1024**2):.1f} MB"
+                    f"{spec.size_bytes / (1024**2):.1f} MB"
                     if spec is not None and spec.size_bytes > 0
                     else "0 MB"
                 )
             )
-            licence = f" | {spec.licence_id}" if spec is not None and spec.licence_id else ""
-            fallback_note = ""
-            if status.resolved_path is not None:
-                try:
-                    status.resolved_path.resolve().relative_to(models_root)
-                except ValueError:
-                    fallback_note = " (fallback path)"
-                    any_fallback = True
-            path_str = (
-                f"{status.resolved_path}{fallback_note}" if status.resolved_path else "(not found)"
+            licence = f" · {spec.licence_id}" if spec is not None and spec.licence_id else ""
+            meta_str = f"{size_mb}{licence}"
+            path_str = str(status.resolved_path) if status.resolved_path else "(not installed)"
+            tech_str = (
+                f"File: {status.filename}\n"
+                f"Path: {path_str}\n"
+                f"Expected SHA-256: {status.expected_sha256[:16]}… · {status.detail}"
             )
-            text = (
-                f"<b style='color:{color};'>{badge}</b> — "
-                f"{status.filename} ({size_mb}{licence})<br>"
-                f"Path: {path_str}<br>"
-                f"Expected SHA-256: {status.expected_sha256[:16]}... | {status.detail}"
-            )
-            lbl = self._model_labels.get(status.name)
-            if lbl is None:
-                row_w = QWidget(self._rows_container)
-                row_l = QHBoxLayout(row_w)
-                row_l.setContentsMargins(0, 0, 0, 0)
-                lbl = QLabel(text, row_w)
-                lbl.setWordWrap(True)
-                dl_btn = QPushButton("Download / Resume", row_w)
+
+            if status.name not in self.download_buttons:
+                card = QFrame(self._cards_host)
+                card.setObjectName("modelCard")
+                card.setStyleSheet(
+                    f"QFrame#modelCard {{ background-color: {BG_ELEVATED}; "
+                    f"border: 1px solid {BORDER_SUBTLE}; border-radius: {RADIUS_MD}px; }}"
+                )
+                c_layout = QVBoxLayout(card)
+                c_layout.setContentsMargins(14, 12, 14, 10)
+                c_layout.setSpacing(6)
+
+                top_row = QHBoxLayout()
+                top_row.setContentsMargins(0, 0, 0, 0)
+                top_row.setSpacing(8)
+
+                title_col = QVBoxLayout()
+                title_col.setContentsMargins(0, 0, 0, 0)
+                title_col.setSpacing(2)
+                title_lbl = QLabel(display_name, card)
+                title_lbl.setStyleSheet(
+                    f"color: {TEXT_PRIMARY}; font-size: 13px; font-weight: 600; "
+                    "background: transparent; border: none;"
+                )
+                meta_lbl = QLabel(meta_str, card)
+                meta_lbl.setStyleSheet(
+                    f"color: {TEXT_SECONDARY}; font-size: 11px; "
+                    "background: transparent; border: none;"
+                )
+                title_col.addWidget(title_lbl)
+                title_col.addWidget(meta_lbl)
+                top_row.addLayout(title_col, stretch=1)
+
+                pill = StatusPill(pill_text, variant=pill_variant, show_dot=True, parent=card)
+                top_row.addWidget(pill)
+
+                dl_btn = QPushButton("Download / Resume", card)
+                dl_btn.setProperty("variant", "primary")
                 dl_btn.clicked.connect(lambda _chk=False, n=status.name: self.start_download(n))
-                row_l.addWidget(lbl, stretch=1)
-                row_l.addWidget(dl_btn)
-                self._model_labels[status.name] = lbl
+                top_row.addWidget(dl_btn)
+                c_layout.addLayout(top_row)
+
+                details_btn = QPushButton("Technical Details ▸", card)
+                details_btn.setProperty("variant", "ghost")
+                details_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                details_btn.setFixedHeight(20)
+                details_btn.clicked.connect(
+                    lambda _chk=False, n=status.name: self._toggle_details(n)
+                )
+                c_layout.addWidget(details_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+
+                details_lbl = QLabel(tech_str, card)
+                details_lbl.setFont(mono)
+                details_lbl.setWordWrap(True)
+                details_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                details_lbl.setStyleSheet(
+                    f"background-color: {BG_CANVAS}; color: {TEXT_MUTED}; "
+                    f"border: 1px solid {BORDER_SUBTLE}; border-radius: {RADIUS_SM}px; "
+                    "padding: 6px 8px; font-size: 10px;"
+                )
+                details_lbl.setVisible(False)
+                c_layout.addWidget(details_lbl)
+
+                self._meta_labels[status.name] = meta_lbl
+                self.status_pills[status.name] = pill
                 self.download_buttons[status.name] = dl_btn
-                self._rows_layout.addRow(f"{status.name}:", row_w)
+                self.details_buttons[status.name] = details_btn
+                self.details_panels[status.name] = details_lbl
+                self._cards_layout.insertWidget(self._cards_layout.count() - 1, card)
             else:
-                lbl.setText(text)
-            btn = self.download_buttons.get(status.name)
-            if btn is not None:
-                if status.state == "verified":
-                    btn.setText("Verified")
-                    btn.setEnabled(False)
-                else:
-                    btn.setText("Download / Resume")
-                    btn.setEnabled(self._download_thread is None)
-        folder_note = (
-            " (Note: some weights are currently resolved from a fallback path outside this folder, "
-            "so this folder may appear empty.)"
-            if any_fallback
-            else ""
-        )
-        self.models_folder_label.setText(f"Models Folder: {models_root}{folder_note}")
+                self._meta_labels[status.name].setText(meta_str)
+                self.status_pills[status.name].set_pill_text(pill_text)
+                self.status_pills[status.name].set_variant(pill_variant)
+                self.details_panels[status.name].setText(tech_str)
+
+            btn = self.download_buttons[status.name]
+            if status.state == "verified":
+                btn.setText("Verified")
+                btn.setEnabled(False)
+                btn.setVisible(False)
+            else:
+                btn.setText("Download / Resume")
+                btn.setEnabled(self._download_thread is None)
+                btn.setVisible(True)
+
+        self.models_folder_label.setText(f"Models Folder: {models_root}")
         return self.statuses
 
     def start_download(self, model_name: str) -> None:

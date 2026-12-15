@@ -241,3 +241,120 @@ def test_layer5_marker_export_dialog_pluralization_and_empty_guidance() -> None:
         assert one_dlg.footer.confirm_btn.isEnabled()
     finally:
         one_dlg.close()
+
+
+def test_zero_qgroupbox_in_app_ui() -> None:
+    repo = Path(__file__).resolve().parents[2]
+    app_root = repo / "src" / "vmt" / "app"
+    hits: list[str] = []
+    for py_file in sorted(app_root.rglob("*.py")):
+        if py_file.name in {"theme.py", "primitives.py"}:
+            continue
+        text = py_file.read_text(encoding="utf-8")
+        if "QGroupBox" in text:
+            hits.append(str(py_file.relative_to(repo)))
+    assert hits == [], f"QGroupBox found in: {hits}"
+
+
+def test_layer6_settings_dialog_humanized_labels_and_zero_groupbox(tmp_path: Path) -> None:
+    _ensure_app()
+    from PySide6.QtWidgets import QGroupBox
+
+    from vmt.app.settings_dialog import SettingsDialog
+    from vmt.core.hardware import HardwareReport
+
+    hw = HardwareReport(
+        gpus=(),
+        driver_version=None,
+        driver_meets_minimum=False,
+        selected_gpu_index=None,
+        data_root_free_gb=50.0,
+        power_source="ac",
+    )
+    dlg = SettingsDialog(config=AppConfig(), hardware=hw, data_root=tmp_path)
+    try:
+        assert dlg.findChildren(QGroupBox) == []
+        labels = [dlg.detail_combo.itemText(i) for i in range(dlg.detail_combo.count())]
+        data = [float(dlg.detail_combo.itemData(i)) for i in range(dlg.detail_combo.count())]
+        assert labels == ["Fast (720p)", "Balanced (1080p)", "Full Detail (Native)"]
+        assert data == pytest.approx([0.42, 0.94, 2.07])
+        assert dlg.refine_edges_check.text() == "Smooth edge transitions"
+        assert dlg.power_value_label.text() == "AC Power"
+    finally:
+        dlg.close()
+
+
+def test_layer6_model_manager_cards_hidden_verified_btn_and_details(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ensure_app()
+    from vmt.core.models import ModelStatus
+
+    fake_statuses = [
+        ModelStatus(
+            name="edgetam",
+            filename="edgetam.pt",
+            expected_sha256="A" * 64,
+            resolved_path=tmp_path / "edgetam.pt",
+            state="verified",
+            size_bytes=56116523,
+            detail="SHA-256 verified.",
+        ),
+        ModelStatus(
+            name="matanyone_e",
+            filename="matanyone_e.pth",
+            expected_sha256="B" * 64,
+            resolved_path=None,
+            state="missing",
+            size_bytes=0,
+            detail="Missing.",
+        ),
+    ]
+    monkeypatch.setattr(
+        "vmt.app.model_manager_dialog.inspect_all_models",
+        lambda verify_hash=True: fake_statuses,
+    )
+    dlg = ModelManagerDialog(config=AppConfig(models_dir=str(tmp_path)), verify_on_open=False)
+    try:
+        assert dlg.download_buttons["edgetam"].isHidden()
+        assert "Ready" in dlg.status_pills["edgetam"].text()
+        assert not dlg.download_buttons["matanyone_e"].isHidden()
+        assert dlg.details_panels["edgetam"].isHidden()
+        dlg.details_buttons["edgetam"].click()
+        assert not dlg.details_panels["edgetam"].isHidden()
+    finally:
+        dlg.close()
+
+
+def test_layer6_first_run_shortcuts_and_about_dialogs() -> None:
+    _ensure_app()
+    from PySide6.QtWidgets import QGroupBox
+
+    from vmt.app.about_dialog import AboutDialog
+    from vmt.app.ui.primitives import KeycapSequence
+
+    fr = FirstRunDialog(config=AppConfig())
+    try:
+        assert fr.findChildren(QGroupBox) == []
+        assert fr.continue_btn.text() == "Get Started"
+    finally:
+        fr.close()
+
+    sd = ShortcutsDialog()
+    try:
+        assert len(sd.findChildren(KeycapSequence)) == len(SHORTCUT_ENTRIES)
+        assert sd.footer.confirm_btn.property("variant") != "primary"
+        sd.search_edit.setText("zzz_no_match")
+        assert sd.content_stack.currentIndex() == 1
+        assert "zzz_no_match" in sd.empty_label.text()
+        sd.clear_filter_btn.click()
+        assert sd.content_stack.currentIndex() == 0
+    finally:
+        sd.close()
+
+    ab = AboutDialog()
+    try:
+        assert ab.licenses_view.toPlainText()
+        assert ab.footer.confirm_btn.property("variant") != "primary"
+    finally:
+        ab.close()

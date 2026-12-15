@@ -82,11 +82,14 @@ def test_diagnostics_pkg_version_fallback_without_dist_info(monkeypatch: Any) ->
 
 def test_settings_dialog_storage_paths_title_no_mnemonic(tmp_path: Path) -> None:
     _qapp()
+    from vmt.app.ui.primitives import SectionDivider
+
     dlg = SettingsDialog(config=AppConfig(), hardware=_make_hw(), data_root=tmp_path)
     try:
-        titles = [gb.title() for gb in dlg.findChildren(QGroupBox)]
-        assert "Storage Paths" in titles
-        assert "Storage & Paths" not in titles
+        assert dlg.findChildren(QGroupBox) == []
+        titles = [sd.title_label.text() for sd in dlg.findChildren(SectionDivider)]
+        assert "STORAGE PATHS" in titles
+        assert "STORAGE & PATHS" not in titles
     finally:
         dlg.close()
 
