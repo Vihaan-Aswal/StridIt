@@ -16,12 +16,12 @@
 - **Multi-Subject Layers:** Independent per-subject masks, soft mattes, colors, visibility, locks, cross-layer Undo/Redo, multi-`obj_id` EdgeTAM tracking + 300-frame overlap handoff, sequential `Refine All Layers`, and `Active` / `Combined` / `Separate` export & Batch Render Queue routing.
 - **Pro Compositing & Exports:** Live `Feather`/`Choke`/`Matte Gamma` + Foreground Color Decontamination (De-fringe), ProRes 422 HQ, 16-bit ProRes 4444 RGBA (Straight/Premultiplied), 16-bit PNG, and 32-bit float ZIP16 OpenEXR (`grayf32le` / linear `gbrapf32le`).
 - **Synchronized Audio & Timeline Markers:** Bounded-RAM PyAV audio playback synced to `QAudioSink` (`Ctrl+M` mute, volume slider) and CMX 3600 EDL / DaVinci Resolve XML marker export.
-- **Runtime Pipeline Optimizations:** Zero-disk shared-memory segment loading for EdgeTAM, overlapped CPU crop decode & async PNG persistence during GPU matting, pipelined `export.frame` IPC, stat-validated `MaskStore` LRU chunk caching + batched tracking writes, and vectorized mask hygiene / EXR sRGB LUTs.
+- **Runtime Pipeline & Memory Optimizations:** Zero-disk shared-memory segment loading with lazy `uint8` frame staging for EdgeTAM (**4.55x lower tracker CPU RAM**), lossless temporal-delta + crop-only `MaskStore` soft-alpha storage (synthesizing proxy alpha on the fly with lock-free zlib/disk I/O), zero-copy `memoryview` SHM export streaming, overlapped CPU crop decode & async chunk persistence during GPU matting, streaming mask queries (eliminating full-clip mask RAM spikes), and vectorized mask hygiene / EXR sRGB LUTs.
 
 ---
 
 ## Release Artifacts & Checksums
-- **Windows Per-User Installer (Attached to GitHub Release):** `StridIt-1.0.0-win64-Setup.exe` — `1,725,464,749 B` (`1.607 GiB`) + `StridIt-1.0.0-win64-Setup.exe.sha256`  
-  `SHA-256: 09197F3325230280C23DF23AA8F738AFE455F43F8CD3EB4107324E7655819725`
-- **Portable ZIP (Local Build Only — exceeds GitHub's 2.0 GiB per-asset limit):** `StridIt-1.0.0-win64-portable.zip` — `2,946,671,411 B` (`2.74 GiB`)  
-  `SHA-256: 8BE79D2B3926CC67C823F0A7EA26737D738A5D23EFDD687B05A0DC0A36A411DE`
+- **Windows Per-User Installer (Attached directly to GitHub `v1.0.0` Release):** `StridIt-1.0.0-win64-Setup.exe` — `1,725,494,463 B` (`1.61 GiB`) + `StridIt-1.0.0-win64-Setup.exe.sha256`  
+  `SHA-256: A384F933DC39F96DDE4D220277C57696820BF7176961598FEBFD20963E86EB95`
+- **Portable ZIP (Local Build Only via `scripts/build_release.ps1 -CreateZip` — exceeds GitHub's 2.0 GiB per-asset cap):** `StridIt-1.0.0-win64-portable.zip` — `2,946,675,298 B` (`2.74 GiB`)  
+  `SHA-256: 3EBAA13EDD528B0B3822517F23B7365FC76B434CEFCB8FD42A36C12F6487657F`

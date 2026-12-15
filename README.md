@@ -38,8 +38,8 @@
 ## Installation
 
 ### Option 1: Windows Per-User Installer (Recommended)
-1. Download `StridIt-1.0.0-win64-Setup.exe` (`1.607 GiB`) and `StridIt-1.0.0-win64-Setup.exe.sha256` from the [Releases](https://github.com/Vihaan-Aswal/Masking-Tool/releases) page.
-2. Verify the SHA-256 checksum (`09197F3325230280C23DF23AA8F738AFE455F43F8CD3EB4107324E7655819725`):
+1. Download `StridIt-1.0.0-win64-Setup.exe` (`1.61 GiB`, `1,725,494,463 B`) and `StridIt-1.0.0-win64-Setup.exe.sha256` from the [Releases](https://github.com/Vihaan-Aswal/Masking-Tool/releases) page.
+2. Verify the SHA-256 checksum (`A384F933DC39F96DDE4D220277C57696820BF7176961598FEBFD20963E86EB95`):
    ```powershell
    Get-FileHash .\StridIt-1.0.0-win64-Setup.exe -Algorithm SHA256
    ```
@@ -47,8 +47,8 @@
 4. On first launch, confirm your **App Data**, **AI Models**, and **Default Export** folders and download the AI weights via **Model Weights...**.
 
 ### Option 2: Portable Mode (Self-Contained, Zero `C:\` Writes)
-- Because `StridIt-1.0.0-win64-portable.zip` (`2.74 GiB`, SHA-256 `8BE79D2B3926CC67C823F0A7EA26737D738A5D23EFDD687B05A0DC0A36A411DE`) exceeds GitHub Releases' `2.0 GiB` per-asset cap, it is not attached directly to the GitHub Release.
-- You can either install `StridIt-1.0.0-win64-Setup.exe` onto any folder/drive (no admin privileges required) or build a portable ZIP locally from source with PyInstaller (placing `portable.json` beside `StridIt.exe` keeps all sessions, logs, and settings inside the extracted folder).
+- Because `StridIt-1.0.0-win64-portable.zip` (`2.74 GiB`, `2,946,675,298 B`, SHA-256 `3EBAA13EDD528B0B3822517F23B7365FC76B434CEFCB8FD42A36C12F6487657F`) exceeds GitHub Releases' `2.0 GiB` per-asset cap, it is not attached directly to the GitHub Release.
+- You can either install `StridIt-1.0.0-win64-Setup.exe` onto any folder/drive (no admin privileges required) or build a portable ZIP locally from source via `scripts\build_release.ps1 -CreateZip` (placing `portable.json` beside `StridIt.exe` keeps all sessions, logs, and settings inside the extracted folder).
 
 > **Windows SmartScreen Note:** Because StridIt is a free, non-commercial open-source release without a commercial EV code-signing certificate, Windows SmartScreen may show *"Windows protected your PC"* on first run. Verify the SHA-256 checksum above, then click **More info -> Run anyway**.
 
