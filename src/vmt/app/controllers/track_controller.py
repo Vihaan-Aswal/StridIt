@@ -546,6 +546,8 @@ class TrackController:
         self._win._last_track_preview_t = 0.0
         with self._win._track_buffer_lock:
             self._win._track_mask_buffer.clear()
+        self._win._live_track_preview_mask = None
+        self._win.viewer_panel.set_show_unmasked_hint(False)
 
         self._win.job_state.begin_tracking(total_display_frames, "JOBS: Tracking (0%)")
 
@@ -718,6 +720,7 @@ class TrackController:
 
     def _on_prompt_mask_ui(self, frame_idx: int, mask_obj: object) -> None:
         mask_u8: NDArray[np.uint8] = mask_obj  # type: ignore[assignment]
+        self._win.viewer_panel.set_show_unmasked_hint(False)
         self._win._strip_states[frame_idx] = "locked"
         self._win._dirty_matte_frames.add((self._active_obj_id(), frame_idx))
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
@@ -729,20 +732,22 @@ class TrackController:
     ) -> None:
         if run_id != self._win._active_track_run_id or self._win._cancelling_track:
             return
-        self._win._dirty_matte_frames.add((self._active_obj_id(), frame_idx))
+        self._win.viewer_panel.set_show_unmasked_hint(False)
+        active_oid = self._active_obj_id()
+        self._win._dirty_matte_frames.add((active_oid, frame_idx))
         self._win._tracked_areas[frame_idx] = int(area_px)
         if area_px <= 0:
             self._win._strip_states[frame_idx] = "lost"
         elif (
             self._win._mask_store is not None
-            and self._win._mask_store.get_key_flag(frame_idx, obj_id=self._active_obj_id())
-            == "locked"
+            and self._win._mask_store.get_key_flag(frame_idx, obj_id=active_oid) == "locked"
         ):
             self._win._strip_states[frame_idx] = "locked"
         else:
             self._win._strip_states[frame_idx] = "ai"
 
         mask_u8: NDArray[np.uint8] = mask_obj  # type: ignore[assignment]
+        self._win._live_track_preview_mask = (active_oid, frame_idx, mask_u8)
         if self._win.playback.current_frame == frame_idx:
             self._win.viewer_panel.set_mask(mask_u8)
 
@@ -768,6 +773,7 @@ class TrackController:
         self._win._active_track_run_id = None
         self._win._active_track_write_bounds = None
         self._win._cancelling_track = False
+        self._win._live_track_preview_mask = None
         self._win._active_job_id = None
         self._win.job_state.finish("JOBS: Track cancelled" if cancelled else "JOBS: Tracking done")
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
@@ -783,6 +789,7 @@ class TrackController:
         self._win._active_track_run_id = None
         self._win._active_track_write_bounds = None
         self._win._cancelling_track = False
+        self._win._live_track_preview_mask = None
         self._win._active_job_id = None
         self._win.job_state.finish("JOBS: Track cancelled" if was_cancelling else "JOBS: idle")
         if was_cancelling:

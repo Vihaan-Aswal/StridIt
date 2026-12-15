@@ -98,6 +98,7 @@ class EditController:
             )
         )
         self._win._frame_prompts[idx] = (new_pts, box)
+        self._win.viewer_panel.set_show_unmasked_hint(False)
         self._win.viewer_panel.set_prompts(new_pts, box, frame_index=idx)
         self._win._run_prompt_async(idx)
 
@@ -133,6 +134,7 @@ class EditController:
             )
         )
         self._win._frame_prompts[idx] = (new_pts, box)
+        self._win.viewer_panel.set_show_unmasked_hint(False)
         self._win.viewer_panel.set_prompts(new_pts, box, frame_index=idx)
         self._win._run_prompt_async(idx)
 
@@ -160,6 +162,7 @@ class EditController:
             )
         )
         self._win._frame_prompts[idx] = (pts, new_box)
+        self._win.viewer_panel.set_show_unmasked_hint(False)
         self._win.viewer_panel.set_prompts(pts, new_box, frame_index=idx)
         self._win._run_prompt_async(idx)
 
@@ -169,6 +172,7 @@ class EditController:
         if self._block_if_active_locked():
             self._win._pre_stroke_mask = None
             return
+        self._win.viewer_panel.set_show_unmasked_hint(False)
         idx = self._win.playback.current_frame
         active_obj_id = self._active_obj_id()
         self._win._pre_stroke_obj_id = active_obj_id

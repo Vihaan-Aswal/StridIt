@@ -11,6 +11,7 @@ from collections.abc import Callable
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QShowEvent
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -20,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from vmt.app.ui.icons import make_icon
+from vmt.app.ui.icons import build_app_icon, make_icon
 from vmt.app.ui.motion import animate_property
 from vmt.app.ui.primitives import Divider
 from vmt.app.ui.theme import apply_windows_dark_titlebar
@@ -49,11 +50,12 @@ class StyledDialog(QDialog):
         if title:
             self.setWindowTitle(title)
         self._subtitle_text = subtitle
+        app_icon = QApplication.windowIcon()
+        self.setWindowIcon(app_icon if not app_icon.isNull() else build_app_icon())
 
     def showEvent(self, event: QShowEvent) -> None:
-        if not self._dwm_applied:
-            self._dwm_applied = True
-            apply_windows_dark_titlebar(self)
+        self._dwm_applied = True
+        apply_windows_dark_titlebar(self)
         super().showEvent(event)
         if not self._entrance_played:
             self._entrance_played = True

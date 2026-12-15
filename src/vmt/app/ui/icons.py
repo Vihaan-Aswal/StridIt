@@ -199,3 +199,32 @@ def make_icon(
         QIcon.State.Off,
     )
     return icon
+
+
+_APP_ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+    '<rect x="2" y="2" width="60" height="60" rx="14" fill="#181818" '
+    'stroke="#3A3A3A" stroke-width="2.5"/>'
+    '<rect x="13" y="13" width="38" height="38" rx="7" fill="none" '
+    'stroke="#3B82F6" stroke-width="4" stroke-dasharray="10 6"/>'
+    '<circle cx="32" cy="32" r="11" fill="#3B82F6"/>'
+    '<circle cx="32" cy="32" r="5" fill="#EBEBEB"/>'
+    "</svg>"
+)
+
+
+def build_app_icon() -> QIcon:
+    """Render a crisp multi-resolution vector application icon (16/24/32/48/64 px)."""
+    icon = QIcon()
+    renderer = QSvgRenderer(QByteArray(_APP_ICON_SVG.encode("utf-8")))
+    for px in (16, 24, 32, 48, 64):
+        pm = QPixmap(px, px)
+        pm.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pm)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            renderer.render(painter, QRectF(0.0, 0.0, float(px), float(px)))
+        finally:
+            painter.end()
+        icon.addPixmap(pm)
+    return icon

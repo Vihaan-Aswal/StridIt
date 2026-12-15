@@ -24,9 +24,10 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QResizeEvent,
+    QShowEvent,
     QWheelEvent,
 )
-from PySide6.QtWidgets import QSizePolicy, QWidget
+from PySide6.QtWidgets import QSizePolicy, QVBoxLayout, QWidget
 
 from vmt.app.ui.empty_state import EmptyStateOverlay
 from vmt.app.ui.motion import animate_variant
@@ -260,7 +261,10 @@ class ViewerWidget(QWidget):
         self._last_emitted_zoom_state: tuple[int, bool] | None = None
 
         self.empty_state = EmptyStateOverlay(self)
-        self.empty_state.setGeometry(self.rect())
+        empty_layout = QVBoxLayout(self)
+        empty_layout.setContentsMargins(0, 0, 0, 0)
+        empty_layout.setSpacing(0)
+        empty_layout.addWidget(self.empty_state)
 
         self._points: list[tuple[float, float, int]] = []
         self._box: tuple[float, float, float, float] | None = None
@@ -391,10 +395,13 @@ class ViewerWidget(QWidget):
         self._drop_alpha = max(0.0, min(1.0, float(val)))  # type: ignore[arg-type]
         self.update()
 
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self.empty_state.setGeometry(self.rect())
+
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
-        if self.empty_state.isVisible():
-            self.empty_state.setGeometry(self.rect())
+        self.empty_state.setGeometry(self.rect())
 
     def set_edge_settings(self, settings: EdgeSettings) -> None:
         """Apply non-destructive Feather/Choke/Gamma/De-fringe preview settings (v0.3-A)."""
@@ -590,9 +597,13 @@ class ViewerWidget(QWidget):
                 int(oid): mask for oid, mask in inactive_masks.items() if mask is not None
             }
         self._mask_u8 = mask_u8
+        if mask_u8 is not None and self._show_unmasked_hint:
+            self._show_unmasked_hint = False
         want_empty = not self.has_frame
         if self.empty_state.isVisible() != want_empty:
             self.empty_state.setVisible(want_empty)
+            if want_empty:
+                self.empty_state.setGeometry(self.rect())
         self._rebuild_composite()
         self._emit_zoom_state_if_changed()
         self.update()
@@ -600,6 +611,8 @@ class ViewerWidget(QWidget):
     def set_mask(self, mask_u8: NDArray[np.uint8] | None) -> None:
         """Update only the mask overlay on the currently displayed frame."""
         self._mask_u8 = mask_u8.copy() if mask_u8 is not None else None
+        if mask_u8 is not None and self._show_unmasked_hint:
+            self._show_unmasked_hint = False
         self._rebuild_composite()
         self.update()
 
@@ -614,6 +627,8 @@ class ViewerWidget(QWidget):
         self._points = list(points)
         self._box = box
         self._prompt_frame_index = self._current_index if frame_index is None else frame_index
+        if (points or box is not None) and self._show_unmasked_hint:
+            self._show_unmasked_hint = False
         self.update()
 
     def clear(self) -> None:

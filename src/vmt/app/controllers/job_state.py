@@ -136,7 +136,10 @@ class MainWindowJobUiAdapter:
     ) -> None:
         self._win.cancel_job_btn.setText(text)
         self._win.cancel_job_btn.setEnabled(enabled)
-        self._win.cancel_job_btn.setVisible(visible)
+        has_dock_cancel = (
+            self._win.tools_panel._tracking_active or self._win.tools_panel._matting_active
+        )
+        self._win.cancel_job_btn.setVisible(visible and not has_dock_cancel)
 
     def set_jobs_text(self, text: str) -> None:
         self._win.jobs_label.setText(text)

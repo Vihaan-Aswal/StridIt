@@ -42,10 +42,12 @@ class EmptyStateOverlay(QWidget):
         outer.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.card = QFrame(self)
-        self.card.setFixedWidth(420)
+        self.card.setObjectName("emptyStateCard")
+        self.card.setMinimumWidth(300)
+        self.card.setMaximumWidth(420)
         self.card.setStyleSheet(
-            f"QFrame {{ background-color: {BG_ELEVATED}; border: 1px solid {BORDER_DEFAULT}; "
-            f"border-radius: {RADIUS_LG}px; }}"
+            f"QFrame#emptyStateCard {{ background-color: {BG_ELEVATED}; "
+            f"border: 1px solid {BORDER_DEFAULT}; border-radius: {RADIUS_LG}px; }}"
         )
         card_layout = QVBoxLayout(self.card)
         card_layout.setContentsMargins(24, 22, 24, 20)

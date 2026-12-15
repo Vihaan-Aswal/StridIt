@@ -25,8 +25,6 @@ from vmt.app.ui.primitives import (
 )
 from vmt.app.ui.tokens import (
     BG_ELEVATED,
-    BG_SURFACE,
-    BORDER_SUBTLE,
     SEMANTIC_WARNING,
     TEXT_SECONDARY,
 )
@@ -342,10 +340,6 @@ class ToolsPanel(QFrame):
         super().__init__(parent)
         self.setProperty("role", "panel")
         self.setFixedWidth(48)
-        self.setStyleSheet(
-            f"QFrame {{ background-color: {BG_SURFACE}; border: 1px solid {BORDER_SUBTLE}; "
-            "border-radius: 6px; }"
-        )
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 8, 6, 8)

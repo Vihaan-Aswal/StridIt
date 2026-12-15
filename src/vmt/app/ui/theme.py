@@ -41,6 +41,13 @@ from vmt.core.paths import get_data_root
 
 _DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 _DWMWA_USE_IMMERSIVE_DARK_MODE_PRE_20H1 = 19
+_DWMWA_BORDER_COLOR = 34
+_DWMWA_CAPTION_COLOR = 35
+_DWMWA_TEXT_COLOR = 36
+
+_DWM_CAPTION_COLORREF = 0x00181818
+_DWM_TEXT_COLORREF = 0x00EBEBEB
+_DWM_BORDER_COLORREF = 0x002A2A2A
 
 
 def _ensure_qss_indicator_icons() -> dict[str, str]:
@@ -88,6 +95,18 @@ def apply_windows_dark_titlebar(widget: QWidget) -> None:
                 _DWMWA_USE_IMMERSIVE_DARK_MODE_PRE_20H1,
                 ctypes.byref(value),
                 ctypes.sizeof(value),
+            )
+        for attr, colorref in (
+            (_DWMWA_CAPTION_COLOR, _DWM_CAPTION_COLORREF),
+            (_DWMWA_TEXT_COLOR, _DWM_TEXT_COLORREF),
+            (_DWMWA_BORDER_COLOR, _DWM_BORDER_COLORREF),
+        ):
+            c_val = ctypes.c_uint32(colorref)
+            dwmapi.DwmSetWindowAttribute(
+                hwnd,
+                attr,
+                ctypes.byref(c_val),
+                ctypes.sizeof(c_val),
             )
     except Exception:
         return
@@ -494,10 +513,15 @@ QGroupBox::title {{
 QToolTip {{
     background-color: {BG_ELEVATED};
     color: {TEXT_PRIMARY};
-    border: 1px solid {BORDER_STRONG};
-    border-radius: {RADIUS_SM}px;
+    border: 1px solid {BORDER_DEFAULT};
+    border-radius: 3px;
     padding: 4px 8px;
+    margin: 0px;
+    min-width: 0px;
+    min-height: 0px;
+    font-family: {FONT_UI};
     font-size: 11px;
+    font-weight: 400;
 }}
 
 /* Status Bar */

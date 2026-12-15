@@ -78,6 +78,7 @@ from vmt.app.shortcuts_dialog import ShortcutsDialog
 from vmt.app.timeline import TimelineWidget
 from vmt.app.tools_panel import PipelineCard, ToolsPanel, TopCanvasBar
 from vmt.app.ui.dialogs_base import show_confirm, show_warning
+from vmt.app.ui.icons import build_app_icon
 from vmt.app.ui.primitives import StatusPill
 from vmt.app.ui.theme import apply_windows_dark_titlebar
 from vmt.app.ui.toasts import ToastManager
@@ -163,7 +164,7 @@ def load_app_icon() -> QIcon | None:
             icon = QIcon(str(cand))
             if not icon.isNull():
                 return icon
-    return None
+    return build_app_icon()
 
 
 def apply_dark_palette(app: QApplication) -> None:
@@ -281,6 +282,13 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.setWindowTitle(APP_TITLE)
+        app_icon = QApplication.windowIcon()
+        if app_icon.isNull():
+            loaded_icon = load_app_icon()
+            if loaded_icon is not None:
+                self.setWindowIcon(loaded_icon)
+        else:
+            self.setWindowIcon(app_icon)
         self.resize(1280, 760)
         self.setAcceptDrops(True)
 
@@ -342,6 +350,7 @@ class MainWindow(QMainWindow):
         self._track_mask_buffer: dict[
             int, dict[int, tuple[NDArray[np.uint8], Literal["ai", "locked"]]]
         ] = {}
+        self._live_track_preview_mask: tuple[int, int, NDArray[np.uint8]] | None = None
         self._tracker_load_lock = threading.Lock()
         self._tracker_loaded = False
         self._prompt_lock = threading.Lock()
@@ -570,6 +579,23 @@ class MainWindow(QMainWindow):
             self._project_dirty = True
         self._refresh_viewer_layers_current()
 
+    def _get_mask_for_display(self, index: int, *, obj_id: int) -> NDArray[np.uint8] | None:
+        """Read-through mask lookup: refined alpha -> live track buffer -> MaskStore."""
+        if self._mask_store is not None:
+            alpha = self._mask_store.get_alpha(index, obj_id=obj_id)
+            if alpha is not None:
+                return alpha
+        live = self._live_track_preview_mask
+        if live is not None and live[0] == obj_id and live[1] == index:
+            return live[2]
+        with self._track_buffer_lock:
+            buffered = self._track_mask_buffer.get(obj_id, {}).get(index)
+            if buffered is not None:
+                return buffered[0]
+        if self._mask_store is not None:
+            return self._mask_store.get_mask(index, obj_id=obj_id)
+        return None
+
     def _refresh_viewer_layers_current(self) -> None:
         """Push active + visible-inactive masks for the displayed frame to the viewer."""
         if not hasattr(self, "viewer_panel") or not self.viewer_panel.has_frame:
@@ -577,11 +603,7 @@ class MainWindow(QMainWindow):
         index = self.viewer_panel.current_index
         if index < 0:
             return
-        active_mask: NDArray[np.uint8] | None = None
-        if self._mask_store is not None:
-            active_mask = self._mask_store.get_alpha(index, obj_id=self._active_obj_id)
-            if active_mask is None:
-                active_mask = self._mask_store.get_mask(index, obj_id=self._active_obj_id)
+        active_mask = self._get_mask_for_display(index, obj_id=self._active_obj_id)
         inactive = self._collect_inactive_layer_masks(index)
         pts, box = self._frame_prompts.get(index, ([], None))
         self.viewer_panel.set_inactive_layer_masks(inactive)
@@ -596,9 +618,7 @@ class MainWindow(QMainWindow):
         for layer in self._subject_layers:
             if not layer.visible or layer.obj_id == self._active_obj_id:
                 continue
-            layer_mask = self._mask_store.get_alpha(index, obj_id=layer.obj_id)
-            if layer_mask is None:
-                layer_mask = self._mask_store.get_mask(index, obj_id=layer.obj_id)
+            layer_mask = self._get_mask_for_display(index, obj_id=layer.obj_id)
             if layer_mask is not None:
                 inactive[layer.obj_id] = layer_mask
         return inactive
@@ -821,6 +841,7 @@ class MainWindow(QMainWindow):
         self._tracked_areas.clear()
         self._dirty_matte_frames.clear()
         self._last_matted_budget_mp = None
+        self._live_track_preview_mask = None
         self.reveal_export_btn.setVisible(False)
         self._undo_stack.clear()
         self._loaded_tracker_seg = None
@@ -927,12 +948,7 @@ class MainWindow(QMainWindow):
 
     def _on_frame_ready(self, index: int, image: QImage, latency_ms: float) -> None:
         self.last_frame_latency_ms = latency_ms
-        mask_u8: NDArray[np.uint8] | None = None
-        inactive_masks: dict[int, NDArray[np.uint8]] = {}
-        if self._mask_store is not None:
-            mask_u8 = self._mask_store.get_alpha(index, obj_id=self._active_obj_id)
-            if mask_u8 is None:
-                mask_u8 = self._mask_store.get_mask(index, obj_id=self._active_obj_id)
+        mask_u8 = self._get_mask_for_display(index, obj_id=self._active_obj_id)
         inactive_masks = self._collect_inactive_layer_masks(index)
         pts, box = self._frame_prompts.get(index, ([], None))
         self.viewer_panel.set_frame(index, image, mask_u8=mask_u8, inactive_masks=inactive_masks)
@@ -1022,6 +1038,7 @@ class MainWindow(QMainWindow):
         self._mask_store = None
         with self._track_buffer_lock:
             self._track_mask_buffer.clear()
+        self._live_track_preview_mask = None
         self._frame_prompts.clear()
         self._frame_seed_masks.clear()
         self._strip_states.clear()
@@ -1030,6 +1047,7 @@ class MainWindow(QMainWindow):
         self._tracked_areas.clear()
         self._dirty_matte_frames.clear()
         self._last_matted_budget_mp = None
+        self._live_track_preview_mask = None
         self.reveal_export_btn.setVisible(False)
         self._undo_stack.clear()
         self._reset_subject_layers()
@@ -1418,9 +1436,8 @@ class MainWindow(QMainWindow):
         return self.project_ctrl.recover_autosave(relink_resolver=relink_resolver)
 
     def showEvent(self, event: QShowEvent) -> None:
-        if not self._dwm_applied:
-            self._dwm_applied = True
-            apply_windows_dark_titlebar(self)
+        self._dwm_applied = True
+        apply_windows_dark_titlebar(self)
         super().showEvent(event)
         self.inspector_panel.apply_responsive_collapse(self.height())
 
