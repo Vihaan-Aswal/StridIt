@@ -33,9 +33,12 @@ from vmt.app.ui.tokens import (
     SEMANTIC_SUCCESS_BG,
     SEMANTIC_WARNING,
     SEMANTIC_WARNING_BG,
+    TEXT_DANGER,
     TEXT_MUTED,
     TEXT_PRIMARY,
     TEXT_SECONDARY,
+    TEXT_SUCCESS,
+    TEXT_WARNING,
 )
 from vmt.core.paths import get_data_root
 
@@ -133,8 +136,8 @@ QWidget {{
 
 QFrame[role="panel"] {{
     background-color: {BG_SURFACE};
-    border: 1px solid {BORDER_SUBTLE};
-    border-radius: {RADIUS_MD}px;
+    border: none;
+    border-radius: 0px;
 }}
 
 QFrame[role="card"] {{
@@ -145,6 +148,7 @@ QFrame[role="card"] {{
 
 QFrame[role="bar"] {{
     background-color: {BG_SURFACE};
+    border: none;
     border-bottom: 1px solid {BORDER_SUBTLE};
 }}
 
@@ -250,7 +254,7 @@ QPushButton[variant="primary"]:disabled {{
 QPushButton[variant="danger"] {{
     background-color: {SEMANTIC_DANGER_BG};
     border-color: {SEMANTIC_DANGER};
-    color: #FCA5A5;
+    color: {TEXT_DANGER};
 }}
 
 QPushButton[variant="danger"]:hover:enabled {{
@@ -258,21 +262,47 @@ QPushButton[variant="danger"]:hover:enabled {{
     color: #FFFFFF;
 }}
 
+QPushButton[variant="ghost"], QToolButton[variant="ghost"],
 QPushButton[variant="subtle"], QToolButton[variant="subtle"] {{
     background-color: transparent;
-    border: 1px solid transparent;
+    border: none;
+    border-radius: {RADIUS_SM}px;
+    color: {TEXT_SECONDARY};
     padding: 3px 6px;
 }}
 
+QPushButton[variant="ghost"]:hover:enabled, QToolButton[variant="ghost"]:hover:enabled,
 QPushButton[variant="subtle"]:hover:enabled, QToolButton[variant="subtle"]:hover:enabled {{
     background-color: {BG_HOVER};
-    border-color: {BORDER_SUBTLE};
+    border: none;
+    color: {TEXT_PRIMARY};
+}}
+
+QPushButton[variant="ghost"]:pressed:enabled, QToolButton[variant="ghost"]:pressed:enabled,
+QPushButton[variant="subtle"]:pressed:enabled, QToolButton[variant="subtle"]:pressed:enabled {{
+    background-color: {BG_ACTIVE};
+    border: none;
+    color: {TEXT_PRIMARY};
+}}
+
+QPushButton[variant="ghost"]:checked, QToolButton[variant="ghost"]:checked,
+QPushButton[variant="subtle"]:checked, QToolButton[variant="subtle"]:checked {{
+    background-color: {ACCENT_SUBTLE};
+    border: none;
+    color: #FFFFFF;
+}}
+
+QPushButton[variant="ghost"]:disabled, QToolButton[variant="ghost"]:disabled,
+QPushButton[variant="subtle"]:disabled, QToolButton[variant="subtle"]:disabled {{
+    background-color: transparent;
+    border: none;
+    color: {TEXT_MUTED};
 }}
 
 QPushButton[stale="true"] {{
     border: 1px solid {SEMANTIC_WARNING};
     background-color: {SEMANTIC_WARNING_BG};
-    color: #FDE68A;
+    color: {TEXT_WARNING};
     font-weight: 600;
 }}
 
@@ -493,6 +523,50 @@ QProgressBar::chunk {{
     border-radius: 2px;
 }}
 
+/* Tables & Headers */
+QTableWidget, QTableView {{
+    background-color: {BG_CANVAS};
+    alternate-background-color: {BG_APP};
+    color: {TEXT_PRIMARY};
+    border: 1px solid {BORDER_SUBTLE};
+    border-radius: {RADIUS_MD}px;
+    gridline-color: transparent;
+    selection-background-color: {ACCENT_SUBTLE};
+    selection-color: #FFFFFF;
+    outline: 0;
+}}
+
+QTableWidget::item, QTableView::item {{
+    padding: 6px 10px;
+    border: none;
+    border-bottom: 1px solid {BORDER_SUBTLE};
+}}
+
+QTableWidget::item:hover, QTableView::item:hover {{
+    background-color: {BG_HOVER};
+}}
+
+QTableWidget::item:selected, QTableView::item:selected {{
+    background-color: {ACCENT_SUBTLE};
+    color: #FFFFFF;
+}}
+
+QHeaderView::section {{
+    background-color: {BG_SURFACE};
+    color: {TEXT_SECONDARY};
+    border: none;
+    border-bottom: 1px solid {BORDER_SUBTLE};
+    padding: 6px 10px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+
+QTableCornerButton::section {{
+    background-color: {BG_SURFACE};
+    border: none;
+    border-bottom: 1px solid {BORDER_SUBTLE};
+}}
+
 /* GroupBox */
 QGroupBox {{
     border: 1px solid {BORDER_SUBTLE};
@@ -538,7 +612,7 @@ QStatusBar::item {{
 /* Semantic Callout & Pill Helpers */
 QLabel[callout="warning"] {{
     background-color: {SEMANTIC_WARNING_BG};
-    color: #FDE68A;
+    color: {TEXT_WARNING};
     border: 1px solid {SEMANTIC_WARNING};
     border-radius: {RADIUS_SM}px;
     padding: 4px 8px;
@@ -546,7 +620,7 @@ QLabel[callout="warning"] {{
 
 QLabel[callout="danger"] {{
     background-color: {SEMANTIC_DANGER_BG};
-    color: #FCA5A5;
+    color: {TEXT_DANGER};
     border: 1px solid {SEMANTIC_DANGER};
     border-radius: {RADIUS_SM}px;
     padding: 4px 8px;
@@ -554,7 +628,7 @@ QLabel[callout="danger"] {{
 
 QLabel[callout="success"] {{
     background-color: {SEMANTIC_SUCCESS_BG};
-    color: #86EFAC;
+    color: {TEXT_SUCCESS};
     border: 1px solid {SEMANTIC_SUCCESS};
     border-radius: {RADIUS_SM}px;
     padding: 4px 8px;

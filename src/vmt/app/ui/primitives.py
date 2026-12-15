@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -13,6 +16,7 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyleOptionSlider,
     QToolButton,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -20,9 +24,10 @@ from vmt.app.ui.icons import make_icon
 from vmt.app.ui.tokens import (
     ACCENT_PRIMARY,
     ACCENT_SUBTLE,
+    BG_ACTIVE,
+    BG_CANVAS,
     BG_ELEVATED,
     BG_HOVER,
-    BG_SURFACE,
     BORDER_DEFAULT,
     BORDER_STRONG,
     BORDER_SUBTLE,
@@ -30,13 +35,19 @@ from vmt.app.ui.tokens import (
     RADIUS_SM,
     SEMANTIC_DANGER,
     SEMANTIC_DANGER_BG,
+    SEMANTIC_INFO,
+    SEMANTIC_INFO_BG,
     SEMANTIC_SUCCESS,
     SEMANTIC_SUCCESS_BG,
     SEMANTIC_WARNING,
     SEMANTIC_WARNING_BG,
+    TEXT_DANGER,
+    TEXT_INFO,
     TEXT_MUTED,
     TEXT_PRIMARY,
     TEXT_SECONDARY,
+    TEXT_SUCCESS,
+    TEXT_WARNING,
 )
 
 
@@ -195,18 +206,17 @@ class JumpSlider(QSlider):
 
 
 _ICON_TOOL_BTN_STYLE = (
-    f"QToolButton {{ background-color: {BG_ELEVATED}; border: 1px solid {BORDER_SUBTLE}; "
+    f"QToolButton {{ background-color: transparent; border: none; "
     f"border-radius: {RADIUS_SM}px; padding: 0px; }}\n"
-    f"QToolButton:hover:enabled {{ background-color: {BG_HOVER}; "
-    f"border-color: {BORDER_STRONG}; }}\n"
-    f"QToolButton:checked {{ background-color: {ACCENT_SUBTLE}; "
-    f"border: 1px solid {ACCENT_PRIMARY}; }}\n"
-    f"QToolButton:disabled {{ background-color: {BG_SURFACE}; border-color: {BORDER_SUBTLE}; }}"
+    f"QToolButton:hover:enabled {{ background-color: {BG_HOVER}; border: none; }}\n"
+    f"QToolButton:pressed:enabled {{ background-color: {BG_ACTIVE}; border: none; }}\n"
+    f"QToolButton:checked {{ background-color: {ACCENT_SUBTLE}; border: none; }}\n"
+    "QToolButton:disabled { background-color: transparent; border: none; }"
 )
 
 
 class IconToolButton(QToolButton):
-    """Focus-free SVG icon button for tool rails, transport, and layer controls."""
+    """Borderless ghost SVG icon button for tool rails, transport, and layer controls."""
 
     def __init__(
         self,
@@ -215,6 +225,7 @@ class IconToolButton(QToolButton):
         icon_size: int = 16,
         button_size: int = 34,
         tooltip: str = "",
+        text: str = "",
         checkable: bool = False,
         parent: QWidget | None = None,
     ) -> None:
@@ -223,6 +234,8 @@ class IconToolButton(QToolButton):
         self._icon_size = icon_size
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        if text:
+            self.setText(text)
         self.setCheckable(checkable)
         self.setFixedSize(button_size, button_size)
         self.setIconSize(QSize(icon_size, icon_size))
@@ -236,17 +249,224 @@ class IconToolButton(QToolButton):
         self.setIcon(make_icon(icon_name, self._icon_size, color_hex))
 
 
+class SegmentedControl(QFrame):
+    """Single-container segmented pill control with zero inner double-borders."""
+
+    changed = Signal(str)
+
+    def __init__(
+        self,
+        items: Sequence[tuple[str, str]],
+        *,
+        default_key: str | None = None,
+        button_height: int = 24,
+        accent_active: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("segmentedControl")
+        self.setStyleSheet(
+            f"QFrame#segmentedControl {{ background-color: {BG_CANVAS}; "
+            f"border: 1px solid {BORDER_SUBTLE}; border-radius: {RADIUS_SM}px; }}"
+        )
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setSpacing(2)
+
+        active_bg = ACCENT_SUBTLE if accent_active else BG_ELEVATED
+        btn_style = (
+            f"QPushButton {{ background-color: transparent; border: none; "
+            f"border-radius: {RADIUS_SM - 1}px; color: {TEXT_SECONDARY}; "
+            "padding: 2px 8px; font-size: 11px; font-weight: 500; }\n"
+            f"QPushButton:hover:enabled {{ background-color: {BG_HOVER}; "
+            f"color: {TEXT_PRIMARY}; border: none; }}\n"
+            f"QPushButton:checked {{ background-color: {active_bg}; "
+            "color: #FFFFFF; font-weight: 600; border: none; }\n"
+            f"QPushButton:disabled {{ color: {TEXT_MUTED}; background: transparent; }}"
+        )
+
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+        self._buttons: dict[str, QPushButton] = {}
+        self._current_key: str = ""
+
+        for key, label in items:
+            btn = QPushButton(label, self)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.setCheckable(True)
+            btn.setFixedHeight(button_height)
+            btn.setStyleSheet(btn_style)
+            btn.clicked.connect(lambda _c=False, k=key: self._on_button_clicked(k))
+            self._group.addButton(btn)
+            self._buttons[key] = btn
+            layout.addWidget(btn)
+
+        initial = default_key if default_key in self._buttons else (items[0][0] if items else "")
+        if initial:
+            self.set_current(initial, emit=False)
+
+    def _on_button_clicked(self, key: str) -> None:
+        if key == self._current_key:
+            return
+        self._current_key = key
+        self.changed.emit(key)
+
+    def set_current(self, key: str, *, emit: bool = False) -> bool:
+        btn = self._buttons.get(key)
+        if btn is None:
+            return False
+        changed = key != self._current_key
+        self._current_key = key
+        if not btn.isChecked():
+            btn.setChecked(True)
+        if emit and changed:
+            self.changed.emit(key)
+        return True
+
+    def current_key(self) -> str:
+        return self._current_key
+
+    def button(self, key: str) -> QPushButton | None:
+        return self._buttons.get(key)
+
+    def buttons(self) -> dict[str, QPushButton]:
+        return dict(self._buttons)
+
+
+def _split_shortcut_tokens(shortcut: str) -> list[str]:
+    """Split a shortcut string like ``Ctrl+Shift+O`` or ``Ctrl++`` into keycap tokens."""
+    text = shortcut.strip()
+    if not text:
+        return []
+    if text == "+":
+        return ["+"]
+    tokens: list[str] = []
+    buf: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "+":
+            if buf:
+                tokens.append("".join(buf).strip())
+                buf = []
+                # Handle trailing literal '+' (e.g. "Ctrl++")
+                if i + 1 == n - 1 and text[i + 1] == "+":
+                    tokens.append("+")
+                    break
+            else:
+                tokens.append("+")
+        else:
+            buf.append(ch)
+        i += 1
+    if buf:
+        tokens.append("".join(buf).strip())
+    return [t for t in tokens if t]
+
+
+class KeycapBadge(QLabel):
+    """Monospace keyboard shortcut chip with subtle bottom bevel."""
+
+    def __init__(self, key_text: str, parent: QWidget | None = None) -> None:
+        super().__init__(key_text, parent)
+        self.setFont(make_mono_font(8))
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setStyleSheet(
+            f"QLabel {{ background-color: {BG_ELEVATED}; color: {TEXT_PRIMARY}; "
+            f"border: 1px solid {BORDER_DEFAULT}; border-bottom: 2px solid {BORDER_STRONG}; "
+            f"border-radius: {RADIUS_SM}px; padding: 1px 6px; font-size: 11px; }}"
+        )
+
+
+class KeycapSequence(QWidget):
+    """Horizontal row of ``KeycapBadge`` chips separated by muted ``+`` glyphs."""
+
+    def __init__(self, shortcut: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.tokens: list[str] = _split_shortcut_tokens(shortcut)
+        self.badges: list[KeycapBadge] = []
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(3)
+
+        for idx, tok in enumerate(self.tokens):
+            if idx > 0:
+                sep = QLabel("+", self)
+                sep.setStyleSheet(
+                    f"color: {TEXT_MUTED}; font-size: 10px; background: transparent; border: none;"
+                )
+                layout.addWidget(sep)
+            badge = KeycapBadge(tok, self)
+            self.badges.append(badge)
+            layout.addWidget(badge)
+        layout.addStretch(1)
+
+
+class SectionDivider(QWidget):
+    """Borderless hairline section header replacing QGroupBox legends."""
+
+    def __init__(
+        self,
+        title: str,
+        *,
+        top_hairline: bool = True,
+        action_widget: QWidget | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 4 if top_hairline else 0, 0, 2)
+        outer.setSpacing(6)
+
+        self._hairline: Divider | None = None
+        if top_hairline:
+            self._hairline = Divider(Qt.Orientation.Horizontal, self)
+            outer.addWidget(self._hairline)
+
+        self._row = QHBoxLayout()
+        self._row.setContentsMargins(0, 0, 0, 0)
+        self._row.setSpacing(6)
+
+        self.title_label = QLabel(title.upper(), self)
+        self.title_label.setStyleSheet(
+            f"color: {TEXT_MUTED}; font-size: 10px; font-weight: 600; "
+            "letter-spacing: 0.06em; background: transparent; border: none;"
+        )
+        self._row.addWidget(self.title_label)
+        self._row.addStretch(1)
+
+        self._action_widget: QWidget | None = None
+        if action_widget is not None:
+            self.set_action_widget(action_widget)
+
+        outer.addLayout(self._row)
+
+    def set_title(self, title: str) -> None:
+        self.title_label.setText(title.upper())
+
+    def set_action_widget(self, widget: QWidget) -> None:
+        if self._action_widget is not None:
+            self._row.removeWidget(self._action_widget)
+            self._action_widget.setParent(None)
+        self._action_widget = widget
+        self._row.addWidget(widget)
+
+
 class StatusPill(QLabel):
-    """Compact semantic status pill (neutral/success/warning/danger/accent)."""
+    """Compact semantic status pill (neutral/ready/success/warning/danger/info/accent)."""
 
     clicked = Signal()
 
     _VARIANTS: dict[str, tuple[str, str, str]] = {
         "neutral": (BG_ELEVATED, TEXT_SECONDARY, BORDER_DEFAULT),
-        "success": (SEMANTIC_SUCCESS_BG, "#86EFAC", SEMANTIC_SUCCESS),
-        "warning": (SEMANTIC_WARNING_BG, "#FDE68A", SEMANTIC_WARNING),
-        "danger": (SEMANTIC_DANGER_BG, "#FCA5A5", SEMANTIC_DANGER),
-        "accent": (ACCENT_SUBTLE, "#BFDBFE", ACCENT_PRIMARY),
+        "ready": (SEMANTIC_SUCCESS_BG, TEXT_SUCCESS, SEMANTIC_SUCCESS),
+        "success": (SEMANTIC_SUCCESS_BG, TEXT_SUCCESS, SEMANTIC_SUCCESS),
+        "warning": (SEMANTIC_WARNING_BG, TEXT_WARNING, SEMANTIC_WARNING),
+        "danger": (SEMANTIC_DANGER_BG, TEXT_DANGER, SEMANTIC_DANGER),
+        "info": (SEMANTIC_INFO_BG, TEXT_INFO, SEMANTIC_INFO),
+        "accent": (ACCENT_SUBTLE, TEXT_INFO, ACCENT_PRIMARY),
     }
 
     def __init__(
@@ -255,15 +475,28 @@ class StatusPill(QLabel):
         *,
         variant: str = "neutral",
         clickable: bool = False,
+        show_dot: bool = False,
         parent: QWidget | None = None,
     ) -> None:
-        super().__init__(text, parent)
+        self._base_text = text
+        self._show_dot = show_dot
+        super().__init__(self._format_text(text, show_dot), parent)
         self._clickable = clickable
+        self._variant = variant
         if clickable:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.set_variant(variant)
 
+    @staticmethod
+    def _format_text(text: str, show_dot: bool) -> str:
+        return f"● {text}" if (show_dot and text) else text
+
+    def set_pill_text(self, text: str) -> None:
+        self._base_text = text
+        self.setText(self._format_text(text, self._show_dot))
+
     def set_variant(self, variant: str) -> None:
+        self._variant = variant
         bg, fg, border = self._VARIANTS.get(variant, self._VARIANTS["neutral"])
         self.setStyleSheet(
             f"QLabel {{ background-color: {bg}; color: {fg}; "

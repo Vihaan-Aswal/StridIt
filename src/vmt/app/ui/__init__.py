@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from vmt.app.ui.dialogs_base import (
+    DialogFooter,
+    DialogHeader,
     StyledDialog,
     show_confirm,
     show_crash,
@@ -10,13 +12,17 @@ from vmt.app.ui.dialogs_base import (
     show_warning,
 )
 from vmt.app.ui.empty_state import EmptyStateOverlay
-from vmt.app.ui.icons import ICON_NAMES, make_icon, render_icon_pixmap
+from vmt.app.ui.icons import ICON_NAMES, build_app_icon, make_icon, render_icon_pixmap
 from vmt.app.ui.motion import animate_property, animate_variant, animations_enabled
 from vmt.app.ui.primitives import (
     Divider,
     IconToolButton,
     JumpSlider,
+    KeycapBadge,
+    KeycapSequence,
+    SectionDivider,
     SectionHeader,
+    SegmentedControl,
     StatusPill,
     WheelGuardFilter,
     install_wheel_guard,
@@ -38,11 +44,17 @@ from vmt.app.ui.toasts import ToastManager, ToastSeverity, ToastWidget
 __all__ = [
     "ICON_NAMES",
     "SHORTCUT_SPECS",
+    "DialogFooter",
+    "DialogHeader",
     "Divider",
     "EmptyStateOverlay",
     "IconToolButton",
     "JumpSlider",
+    "KeycapBadge",
+    "KeycapSequence",
+    "SectionDivider",
     "SectionHeader",
+    "SegmentedControl",
     "ShortcutSpec",
     "StatusPill",
     "StyledDialog",
@@ -55,6 +67,7 @@ __all__ = [
     "animations_enabled",
     "apply_theme",
     "apply_windows_dark_titlebar",
+    "build_app_icon",
     "build_global_stylesheet",
     "guard_single_key",
     "install_wheel_guard",

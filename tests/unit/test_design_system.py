@@ -188,3 +188,114 @@ def test_styled_dialog_and_theme_offscreen_instant_snap() -> None:
     app.processEvents()
     assert msg.graphicsEffect() is None
     msg.close()
+
+
+def test_segmented_control_selection_and_signal() -> None:
+    _ensure_app()
+    from vmt.app.ui.primitives import SegmentedControl
+
+    seen: list[str] = []
+    seg = SegmentedControl(
+        [("fill", "Overlay"), ("outline", "Outline"), ("matte", "Alpha")],
+        default_key="fill",
+    )
+    seg.changed.connect(seen.append)
+    assert seg.current_key() == "fill"
+    outline_btn = seg.button("outline")
+    assert outline_btn is not None
+    outline_btn.click()
+    assert seg.current_key() == "outline"
+    assert seen == ["outline"]
+
+    assert seg.set_current("matte", emit=False) is True
+    assert seg.current_key() == "matte"
+    assert seen == ["outline"]
+    assert seg.set_current("nonexistent") is False
+    seg.close()
+
+
+def test_keycap_badge_and_sequence_tokenization() -> None:
+    _ensure_app()
+    from vmt.app.ui.primitives import KeycapBadge, KeycapSequence
+
+    badge = KeycapBadge("Space")
+    assert badge.text() == "Space"
+
+    seq = KeycapSequence("Ctrl+Shift+O")
+    assert seq.tokens == ["Ctrl", "Shift", "O"]
+    assert len(seq.badges) == 3
+
+    plus_seq = KeycapSequence("Ctrl++")
+    assert plus_seq.tokens == ["Ctrl", "+"]
+    assert len(plus_seq.badges) == 2
+
+    badge.close()
+    seq.close()
+    plus_seq.close()
+
+
+def test_section_divider_and_status_pill_variants() -> None:
+    _ensure_app()
+    from PySide6.QtWidgets import QPushButton
+
+    from vmt.app.ui.primitives import SectionDivider, StatusPill
+
+    action = QPushButton("Reset")
+    sec = SectionDivider("Edge Finishing", top_hairline=True, action_widget=action)
+    assert sec.title_label.text() == "EDGE FINISHING"
+    sec.set_title("Clip Metadata")
+    assert sec.title_label.text() == "CLIP METADATA"
+    sec.close()
+
+    pill = StatusPill("Ready", variant="ready", show_dot=True)
+    assert pill.text() == "● Ready"
+    pill.set_variant("info")
+    pill.set_pill_text("Downloading")
+    assert pill.text() == "● Downloading"
+    pill.close()
+
+
+def test_borderless_icon_tool_button_and_dialog_chrome() -> None:
+    _ensure_app()
+    from vmt.app.ui.dialogs_base import DialogFooter, DialogHeader
+    from vmt.app.ui.primitives import IconToolButton
+
+    btn = IconToolButton("export", text="Export", tooltip="Export (Ctrl+E)")
+    assert btn.text() == "Export"
+    assert "border: none" in btn.styleSheet()
+    assert "background-color: transparent" in btn.styleSheet()
+    btn.close()
+
+    hdr = DialogHeader("Export Matte", subtitle="Configure output format", icon_name="export")
+    assert hdr.title_label.text() == "Export Matte"
+    assert hdr.subtitle_label is not None
+    assert hdr.icon_label is not None
+    hdr.close()
+
+    confirmed: list[bool] = []
+    cancelled: list[bool] = []
+    ftr = DialogFooter(confirm_text="Export", cancel_text="Cancel")
+    ftr.confirmed.connect(lambda: confirmed.append(True))
+    ftr.cancelled.connect(lambda: cancelled.append(True))
+    ftr.confirm_btn.click()
+    assert ftr.cancel_btn is not None
+    ftr.cancel_btn.click()
+    assert confirmed == [True]
+    assert cancelled == [True]
+    assert ftr.graphicsEffect() is None
+    ftr.close()
+
+
+def test_layer1_global_stylesheet_flat_chrome_and_table_rules() -> None:
+    _ensure_app()
+    from vmt.app.ui.theme import build_global_stylesheet
+
+    qss = build_global_stylesheet()
+    assert 'QFrame[role="panel"]' in qss
+    assert "border: none;" in qss
+    assert "border-radius: 0px;" in qss
+    assert "QTableWidget, QTableView" in qss
+    assert "QHeaderView::section" in qss
+    assert 'QPushButton[variant="ghost"]' in qss
+    assert "QToolTip" in qss
+    assert "min-width: 0px;" in qss
