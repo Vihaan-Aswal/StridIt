@@ -19,7 +19,7 @@ REPLACE_MAX_RETRIES = 5
 REPLACE_BACKOFF_SEC = 0.1
 
 
-def _replace_with_retry(src: Path, dst: Path) -> None:
+def replace_with_retry(src: Path, dst: Path) -> None:
     """Replace dst with src, retrying up to 5 times on Windows PermissionError."""
     for attempt in range(REPLACE_MAX_RETRIES):
         try:
@@ -29,6 +29,9 @@ def _replace_with_retry(src: Path, dst: Path) -> None:
             if attempt == REPLACE_MAX_RETRIES - 1:
                 raise
             time.sleep(REPLACE_BACKOFF_SEC)
+
+
+_replace_with_retry = replace_with_retry
 
 
 def atomic_write_bytes(dest: Path, data: bytes) -> None:

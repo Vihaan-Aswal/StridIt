@@ -23,21 +23,22 @@ import torch
 from numpy.typing import NDArray
 
 from vmt.core.errors import BadInputError, VmtError, exception_to_vmt_error
-from vmt.core.ipc_schemas import TrackOpenSegmentShmCmd, parse_obj_id, parse_obj_ids
+from vmt.core.ipc_schemas import (
+    TrackOpenSegmentShmCmd,
+    parse_obj_id,
+    parse_obj_ids,
+)
+from vmt.core.ipc_schemas import (
+    req_int as _req_int,
+)
 from vmt.core.models import verify_model_weights
 from vmt.core.protocol import Message
 from vmt.core.shm import FrameDescriptor, ShmChunkBuffer, ShmSenderChannel, read_shm_frame
 from vmt.pipeline.mask_hygiene import clean_binary_mask_u8
 from vmt.pipeline.memory_gate import PerObjectMemoryGate
 from vmt.workers.base import WorkerBase
+from vmt.workers.base import percentile as _percentile
 from vmt.workers.vram_guard import TRACKER_ESTIMATE_BYTES, VramGuard
-
-
-def _req_int(payload: dict[str, Any], key: str) -> int:
-    val = payload.get(key)
-    if isinstance(val, bool) or not isinstance(val, int):
-        raise BadInputError(f"'{key}' must be an integer")
-    return val
 
 
 def _cv2_connected_components(mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -253,9 +254,59 @@ def _offline_timm_backbone() -> Any:
         timm_models.create_model = orig_models
 
 
+class _LazyNormalizedFrames:
+    """Memory-efficient uint8 frame store that normalizes 1 FP32 tensor on demand.
+
+    Replaces a contiguous ``(N, 3, 1024, 1024)`` FP32 tensor (3.52 GiB for 300
+    frames) with uint8 RGB24 proxy frames (791 MiB for 300 720p frames, 4.55x
+    smaller) while matching SAM2/EdgeTAM's ``images[idx]`` / ``len(images)``
+    interface and exact FP32 ImageNet normalization (D-04).
+    """
+
+    def __init__(self, count: int, h: int, w: int, img_size: int) -> None:
+        self._frames: NDArray[np.uint8] = np.empty((count, h, w, 3), dtype=np.uint8)
+        self._img_size = img_size
+        self._mean = torch.tensor(_SAM2_IMG_MEAN, dtype=torch.float32)[:, None, None]
+        self._std = torch.tensor(_SAM2_IMG_STD, dtype=torch.float32)[:, None, None]
+        self.dtype = torch.float32
+
+    @property
+    def shape(self) -> tuple[int, int, int, int]:
+        return (int(self._frames.shape[0]), 3, self._img_size, self._img_size)
+
+    def size(self, dim: int | None = None) -> tuple[int, int, int, int] | int:
+        s = self.shape
+        return s if dim is None else s[dim]
+
+    def __len__(self) -> int:
+        return int(self._frames.shape[0])
+
+    def write_slice(self, offset: int, src: NDArray[np.uint8]) -> None:
+        self._frames[offset : offset + int(src.shape[0])] = src
+
+    def __getitem__(self, idx: int) -> torch.Tensor:
+        rgb = self._frames[idx]
+        if rgb.shape[0] != self._img_size or rgb.shape[1] != self._img_size:
+            rgb_r = cv2.resize(
+                rgb, (self._img_size, self._img_size), interpolation=cv2.INTER_LINEAR
+            )
+        else:
+            rgb_r = rgb
+        t = (
+            torch.from_numpy(np.ascontiguousarray(rgb_r))
+            .permute(2, 0, 1)
+            .to(dtype=torch.float32)
+            .mul_(1.0 / 255.0)
+        )
+        return t.sub_(self._mean).div_(self._std)
+
+    def to(self, *_args: Any, **_kwargs: Any) -> _LazyNormalizedFrames:
+        return self
+
+
 @contextlib.contextmanager
-def _inject_preloaded_frames(images: torch.Tensor, h: int, w: int) -> Any:
-    """Temporarily replace ``load_video_frames`` so ``init_state`` uses preloaded SHM tensors."""
+def _inject_preloaded_frames(images: Any, h: int, w: int) -> Any:
+    """Temporarily replace ``load_video_frames`` so ``init_state`` uses preloaded SHM frames."""
     patched: list[tuple[Any, Any]] = []
     try:
         import sam2.sam2_video_predictor as sam2_vp  # type: ignore[import-not-found]
@@ -266,7 +317,7 @@ def _inject_preloaded_frames(images: torch.Tensor, h: int, w: int) -> Any:
     except ImportError:
         sam2_misc = None
 
-    def _return_preloaded(*_args: Any, **_kwargs: Any) -> tuple[torch.Tensor, int, int]:
+    def _return_preloaded(*_args: Any, **_kwargs: Any) -> tuple[Any, int, int]:
         return images, h, w
 
     if sam2_vp is not None and hasattr(sam2_vp, "load_video_frames"):
@@ -280,14 +331,6 @@ def _inject_preloaded_frames(images: torch.Tensor, h: int, w: int) -> Any:
     finally:
         for mod, orig in patched:
             mod.load_video_frames = orig
-
-
-def _percentile(values: list[float], pct: float) -> float:
-    if not values:
-        return 0.0
-    ordered = sorted(values)
-    idx = min(len(ordered) - 1, max(0, int(math.ceil(pct * len(ordered))) - 1))
-    return ordered[idx]
 
 
 class TrackerWorker(WorkerBase):
@@ -305,7 +348,7 @@ class TrackerWorker(WorkerBase):
         self._seg_count: int = 0
         self._proxy_w: int = 0
         self._proxy_h: int = 0
-        self._staging_images: torch.Tensor | None = None
+        self._staging_images: _LazyNormalizedFrames | None = None
         self._staging_start: int = 0
         self._staging_total: int = 0
         self._staging_w: int = 0
@@ -447,9 +490,7 @@ class TrackerWorker(WorkerBase):
             self._guard.release_cache()
             if torch.cuda.is_available():
                 torch.cuda.reset_peak_memory_stats()
-            self._staging_images = torch.empty(
-                (cmd.total_count, 3, img_size, img_size), dtype=torch.float32
-            )
+            self._staging_images = _LazyNormalizedFrames(cmd.total_count, cmd.h, cmd.w, img_size)
             self._staging_start = cmd.start
             self._staging_total = cmd.total_count
             self._staging_w = cmd.w
@@ -467,8 +508,6 @@ class TrackerWorker(WorkerBase):
 
         assert self._staging_images is not None
         need_bytes = cmd.count * cmd.h * cmd.w * 3
-        img_mean = torch.tensor(_SAM2_IMG_MEAN, dtype=torch.float32)[:, None, None]
-        img_std = torch.tensor(_SAM2_IMG_STD, dtype=torch.float32)[:, None, None]
 
         try:
             with ShmChunkBuffer(cmd.shm_name, create=False) as shm_buf:
@@ -479,22 +518,7 @@ class TrackerWorker(WorkerBase):
                 src_view = np.ndarray(
                     (cmd.count, cmd.h, cmd.w, 3), dtype=np.uint8, buffer=shm_buf.buf
                 )
-                for i in range(cmd.count):
-                    rgb = src_view[i]
-                    if rgb.shape[0] != img_size or rgb.shape[1] != img_size:
-                        rgb_r = cv2.resize(
-                            rgb, (img_size, img_size), interpolation=cv2.INTER_LINEAR
-                        )
-                    else:
-                        rgb_r = rgb
-                    t = (
-                        torch.from_numpy(np.ascontiguousarray(rgb_r))
-                        .permute(2, 0, 1)
-                        .to(dtype=torch.float32)
-                        .mul_(1.0 / 255.0)
-                    )
-                    t.sub_(img_mean).div_(img_std)
-                    self._staging_images[cmd.frame_offset + i] = t
+                self._staging_images.write_slice(cmd.frame_offset, src_view)
         except BaseException:
             self._staging_images = None
             raise

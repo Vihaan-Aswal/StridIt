@@ -13,8 +13,10 @@ from pathlib import Path
 from typing import Any
 
 from vmt.core.errors import BadInputError
+from vmt.core.ipc_schemas import req_int as _req_int
+from vmt.core.ipc_schemas import req_str as _req_str
 from vmt.core.protocol import Message
-from vmt.core.shm import FrameDescriptor, read_shm_frame
+from vmt.core.shm import FrameDescriptor, open_shm_frame
 from vmt.pipeline.exporter import ExportConfig, ExportMode, ExportSession
 from vmt.pipeline.presets import (
     DEFAULT_RESERVE_BYTES,
@@ -23,20 +25,6 @@ from vmt.pipeline.presets import (
     validate_destination,
 )
 from vmt.workers.base import WorkerBase
-
-
-def _req_int(payload: dict[str, Any], key: str) -> int:
-    val = payload.get(key)
-    if isinstance(val, bool) or not isinstance(val, int):
-        raise BadInputError(f"'{key}' must be an integer")
-    return val
-
-
-def _req_str(payload: dict[str, Any], key: str) -> str:
-    val = payload.get(key)
-    if not isinstance(val, str) or not val.strip():
-        raise BadInputError(f"'{key}' must be a non-empty string")
-    return val
 
 
 class ExportWorker(WorkerBase):
@@ -143,8 +131,8 @@ class ExportWorker(WorkerBase):
         desc = FrameDescriptor.from_dict(raw_desc)
 
         t0 = time.perf_counter()
-        raw = read_shm_frame(desc)
-        self._session.write_frame(raw)
+        with open_shm_frame(desc) as raw_view:
+            self._session.write_frame(raw_view)
         encode_ms = (time.perf_counter() - t0) * 1000.0
 
         done = self._session.frames_written

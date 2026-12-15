@@ -627,7 +627,11 @@ def test_tracker_open_segment_shm_multibatch_ingestion() -> None:
         "        'frame_offset': 2, 'w': w, 'h': h, 'finalize': True}))\n"
         "    assert r2['finalized'] is True\n"
         "imgs = captured['images']\n"
-        "assert isinstance(imgs, torch.Tensor) and tuple(imgs.shape) == (3, 3, 16, 16)\n"
+        "assert len(imgs) == 3 and tuple(imgs.shape) == (3, 3, 16, 16)\n"
+        "f0 = imgs[0]\n"
+        "assert isinstance(f0, torch.Tensor) and tuple(f0.shape) == (3, 16, 16)\n"
+        "assert f0.dtype == torch.float32\n"
+        "assert imgs._frames.dtype == np.uint8\n"
         "assert captured['hw'] == (16, 16)\n"
         "assert worker._seg_start == 10 and worker._seg_count == 3\n"
     )

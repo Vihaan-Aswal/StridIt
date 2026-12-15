@@ -14,7 +14,6 @@ import logging
 import os
 import sys
 import threading
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from vmt.core.atomic import replace_with_retry
 from vmt.core.config import load_config
 from vmt.core.errors import BadInputError, CancelledError, ModelMissingError
 from vmt.core.identity import (
@@ -283,17 +283,6 @@ def _validate_download_url(url: str) -> str:
     raise BadInputError(f"Unsupported or insecure model download URL: {url!r}")
 
 
-def _replace_with_retry(src: Path, dst: Path) -> None:
-    for attempt in range(5):
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError:
-            if attempt == 4:
-                raise
-            time.sleep(0.1)
-
-
 def download_model_weights(
     model_name: str,
     *,
@@ -391,6 +380,6 @@ def download_model_weights(
             f"expected {expected_sha[:12]}...). Partial file deleted; click Download to retry."
         )
 
-    _replace_with_retry(partial_path, final_path)
+    replace_with_retry(partial_path, final_path)
     logger.info("Downloaded and verified %s -> %s", model_name, final_path)
     return final_path

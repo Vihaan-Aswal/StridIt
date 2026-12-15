@@ -7,11 +7,13 @@ a clean 4-byte length-prefixed binary IPC channel (docs/04 §1).
 from __future__ import annotations
 
 import logging
+import math
 import os
+import queue
 import sys
 import threading
 from collections.abc import Callable
-from typing import IO, Any
+from typing import IO, Any, TypeVar
 
 from vmt.core.errors import BadInputError, ErrorCode, VmtError, exception_to_vmt_error
 from vmt.core.protocol import (
@@ -25,6 +27,16 @@ from vmt.core.protocol import (
 )
 
 CommandHandler = Callable[[Message], dict[str, Any]]
+_TShmCmd = TypeVar("_TShmCmd")
+
+
+def percentile(values: list[float], pct: float) -> float:
+    """Return the nearest-rank percentile of ``values`` (0.0 when empty)."""
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    idx = min(len(ordered) - 1, max(0, int(math.ceil(pct * len(ordered))) - 1))
+    return ordered[idx]
 
 
 def configure_worker_stderr_logging(role: str, level: int = logging.INFO) -> logging.Logger:
@@ -127,6 +139,147 @@ class WorkerBase:
                     self._logger.exception("Unhandled error in %s", msg.name)
                     vmt_err = exception_to_vmt_error(exc)
                     self.send(make_error_from_exception(msg.name, msg.id, vmt_err))
+                else:
+                    self.send(make_result(msg.name, msg.id, result_payload))
+        finally:
+            self.on_shutdown()
+            self._logger.info("Worker %s stopped", self.role)
+        return 0
+
+    def run_threaded_matte_loop(
+        self,
+        *,
+        reader_thread_name: str,
+        cancel_events: tuple[threading.Event, ...],
+        matte_cancel_event: threading.Event,
+        validate_shm_cmd: Callable[[Message], _TShmCmd],
+        run_shm_sync: Callable[[_TShmCmd, bool], None],
+    ) -> int:
+        """Run the IPC reader on a daemon thread while executing CUDA work on the main thread.
+
+        Fast-paths ``matte.cancel``, ``sys.heartbeat``, and ``sys.shutdown`` on the
+        reader thread; queues all other commands for sequential main-thread dispatch.
+        A monotonic ``cancel_seq`` prevents a cancel-before-dispatch race on
+        ``matte.run_chunk_shm``.
+        """
+        self._logger.info("Worker %s started (pid=%d)", self.role, os.getpid())
+        cmd_queue: queue.Queue[tuple[Message, int] | None] = queue.Queue()
+        seq_lock = threading.Lock()
+        cancel_seq = 0
+
+        def _set_all_cancels() -> None:
+            for ev in cancel_events:
+                ev.set()
+
+        def _safe_send(reply: Message) -> bool:
+            try:
+                self.send(reply)
+            except (BrokenPipeError, OSError):
+                self._stop = True
+                _set_all_cancels()
+                return False
+            return True
+
+        def _reader() -> None:
+            nonlocal cancel_seq
+            try:
+                while not self._stop:
+                    try:
+                        msg = read_message(self._stdin)
+                    except BadInputError as exc:
+                        self._logger.warning("Malformed IPC message: %s", exc.detail)
+                        _safe_send(make_error_from_exception("sys.protocol", None, exc))
+                        break
+                    if msg is None:
+                        self._logger.info("stdin closed; exiting worker %s cleanly", self.role)
+                        self._stop = True
+                        _set_all_cancels()
+                        break
+                    if msg.name == "matte.cancel":
+                        with seq_lock:
+                            cancel_seq += 1
+                            matte_cancel_event.set()
+                        if not _safe_send(make_result(msg.name, msg.id, {"cancelled": True})):
+                            break
+                        continue
+                    if msg.name == "sys.heartbeat":
+                        if not _safe_send(
+                            make_result(msg.name, msg.id, {"ok": True, "pid": os.getpid()})
+                        ):
+                            break
+                        continue
+                    if msg.name == "sys.shutdown":
+                        _set_all_cancels()
+                        self._stop = True
+                        _safe_send(make_result(msg.name, msg.id, {"ok": True}))
+                        break
+                    if msg.name == "matte.run_chunk_shm":
+                        with seq_lock:
+                            snap_seq = cancel_seq
+                        cmd_queue.put((msg, snap_seq))
+                    else:
+                        cmd_queue.put((msg, 0))
+            finally:
+                cmd_queue.put(None)
+
+        reader_thread = threading.Thread(target=_reader, name=reader_thread_name, daemon=True)
+        reader_thread.start()
+
+        try:
+            while True:
+                item = cmd_queue.get()
+                if item is None or self._stop:
+                    break
+                msg, enqueued_seq = item
+                handler = self._handlers.get(msg.name)
+                if handler is None:
+                    self.send(
+                        make_error(
+                            msg.name,
+                            msg.id,
+                            ErrorCode.E_BAD_INPUT,
+                            f"Unknown command: {msg.name}",
+                        )
+                    )
+                    continue
+
+                if msg.name == "matte.run_chunk_shm":
+                    try:
+                        shm_cmd = validate_shm_cmd(msg)
+                    except VmtError as exc:
+                        self.send(make_error_from_exception(msg.name, msg.id, exc))
+                        continue
+                    except Exception as exc:
+                        self._logger.exception("Unhandled error in %s", msg.name)
+                        self.send(
+                            make_error_from_exception(msg.name, msg.id, exception_to_vmt_error(exc))
+                        )
+                        continue
+                    self.send(
+                        make_result(
+                            msg.name,
+                            msg.id,
+                            {
+                                "started": True,
+                                "out_shm": getattr(shm_cmd, "out_shm", ""),
+                                "count": getattr(shm_cmd, "count", 0),
+                            },
+                        )
+                    )
+                    with seq_lock:
+                        should_clear = cancel_seq == enqueued_seq
+                    run_shm_sync(shm_cmd, should_clear)
+                    continue
+
+                try:
+                    result_payload = handler(msg)
+                except VmtError as exc:
+                    self.send(make_error_from_exception(msg.name, msg.id, exc))
+                except Exception as exc:
+                    self._logger.exception("Unhandled error in %s", msg.name)
+                    self.send(
+                        make_error_from_exception(msg.name, msg.id, exception_to_vmt_error(exc))
+                    )
                 else:
                     self.send(make_result(msg.name, msg.id, result_payload))
         finally:

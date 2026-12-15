@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import threading
 from collections.abc import Callable
@@ -271,8 +270,10 @@ class ProjectController:
 
     def _on_autosave_timer(self) -> None:
         if self._win._project_dirty and self._win.current_source_info is not None:
-            with contextlib.suppress(Exception):
+            try:
                 self._win.write_autosave()
+            except Exception:
+                logger.warning("Autosave failed", exc_info=True)
 
     def has_recoverable_autosave(self) -> bool:
         return find_autosave(self._win.workspace.data_root) is not None

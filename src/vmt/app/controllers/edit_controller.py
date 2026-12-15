@@ -420,26 +420,26 @@ class EditController:
         elif cur_touched:
             self._win.viewer_panel.set_mask(cur_viewer_mask)
 
-    def undo_edit(self) -> bool:
-        """Revert the most recent mask brush/eraser, range, or prompt edit (M4-04, T-U03)."""
-        rec = self._win._undo_stack.undo()
+    def _apply_history_step(self, *, redo: bool) -> bool:
+        """Apply one undo (``redo=False``) or redo (``redo=True``) record."""
+        rec = self._win._undo_stack.redo() if redo else self._win._undo_stack.undo()
         if rec is None:
             return False
         if isinstance(rec, PromptEdit):
             if self._win.playback.current_frame != rec.frame_idx:
                 self._win.playback.set_current_frame(rec.frame_idx, emit=True)
-            self._win._apply_prompt_state(
-                rec.frame_idx, list(rec.before_points), rec.before_box, obj_id=rec.obj_id
-            )
+            pts = list(rec.after_points) if redo else list(rec.before_points)
+            box = rec.after_box if redo else rec.before_box
+            self._win._apply_prompt_state(rec.frame_idx, pts, box, obj_id=rec.obj_id)
             self._win._project_dirty = True
             return True
 
         if isinstance(rec, BatchMaskEdit):
-            self._win._apply_batch_edit(rec, reverse=True)
+            self._win._apply_batch_edit(rec, reverse=not redo)
             self._win._project_dirty = True
             return True
 
-        ok, restored = self._win._apply_patch_record(rec, reverse=True)
+        ok, restored = self._win._apply_patch_record(rec, reverse=not redo)
         if not ok:
             return False
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
@@ -450,37 +450,14 @@ class EditController:
                 self._win._refresh_viewer_layers_current()
         self._win._project_dirty = True
         return True
+
+    def undo_edit(self) -> bool:
+        """Revert the most recent mask brush/eraser, range, or prompt edit (M4-04, T-U03)."""
+        return self._apply_history_step(redo=False)
 
     def redo_edit(self) -> bool:
         """Re-apply the most recently undone mask, range, or prompt edit (M4-04, T-U03)."""
-        rec = self._win._undo_stack.redo()
-        if rec is None:
-            return False
-        if isinstance(rec, PromptEdit):
-            if self._win.playback.current_frame != rec.frame_idx:
-                self._win.playback.set_current_frame(rec.frame_idx, emit=True)
-            self._win._apply_prompt_state(
-                rec.frame_idx, list(rec.after_points), rec.after_box, obj_id=rec.obj_id
-            )
-            self._win._project_dirty = True
-            return True
-
-        if isinstance(rec, BatchMaskEdit):
-            self._win._apply_batch_edit(rec, reverse=False)
-            self._win._project_dirty = True
-            return True
-
-        ok, restored = self._win._apply_patch_record(rec, reverse=False)
-        if not ok:
-            return False
-        self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
-        if self._win.playback.current_frame == rec.frame_idx:
-            if parse_obj_id(rec.obj_id) == self._active_obj_id():
-                self._win.viewer_panel.set_mask(restored)
-            else:
-                self._win._refresh_viewer_layers_current()
-        self._win._project_dirty = True
-        return True
+        return self._apply_history_step(redo=True)
 
     def _active_range_bounds(self) -> tuple[int, int]:
         total = (
@@ -603,21 +580,43 @@ class EditController:
             return 0
         h, w = self._win._mask_store.height, self._win._mask_store.width
         after_u8 = np.zeros((h, w), dtype=np.uint8)
-        existing_map = self._win._mask_store.get_masks_in_range(lo, hi, obj_id=active_obj_id)
+        empty_u8 = after_u8
         edits: list[MaskPatchEdit] = []
         to_delete: list[int] = []
-        for idx in range(lo, hi + 1):
-            before = existing_map.get(idx)
+        seen_mask_frames: set[int] = set()
+        for idx, before in self._win._mask_store.iter_masks_in_range(lo, hi, obj_id=active_obj_id):
+            seen_mask_frames.add(idx)
             prev_flag = self._win._mask_store.get_key_flag(idx, obj_id=active_obj_id)
-            has_a = self._win._mask_store.has_alpha(idx, obj_id=active_obj_id)
-            if before is None and prev_flag is None and not has_a:
-                continue
-            before_u8 = before if before is not None else np.zeros((h, w), dtype=np.uint8)
             edits.append(
                 make_mask_patch_edit(
                     idx,
                     "mask",
-                    before_u8,
+                    before,
+                    after_u8,
+                    (0, 0, w, h),
+                    prev_key_flag=prev_flag,
+                    prev_strip_state=self._win._strip_states.get(idx),
+                    new_key_flag=None,
+                    new_strip_state=None,
+                    obj_id=active_obj_id,
+                )
+            )
+            to_delete.append(idx)
+            self._win._frame_prompts.pop(idx, None)
+            self._win._frame_seed_masks.pop(idx, None)
+            self._win._strip_states.pop(idx, None)
+        for idx in range(lo, hi + 1):
+            if idx in seen_mask_frames:
+                continue
+            prev_flag = self._win._mask_store.get_key_flag(idx, obj_id=active_obj_id)
+            has_a = self._win._mask_store.has_alpha(idx, obj_id=active_obj_id)
+            if prev_flag is None and not has_a:
+                continue
+            edits.append(
+                make_mask_patch_edit(
+                    idx,
+                    "mask",
+                    empty_u8,
                     after_u8,
                     (0, 0, w, h),
                     prev_key_flag=prev_flag,
@@ -645,6 +644,8 @@ class EditController:
 
     def fill_mask_gaps_in_range(self) -> int:
         """AI-track empty contiguous mask gaps inside the active In/Out range (M4-05)."""
+        if self._block_if_active_locked():
+            return 0
         if self._win._mask_store is None or self._win.current_source_info is None:
             return 0
         if not self._win.hardware.ai_ready:
@@ -660,10 +661,9 @@ class EditController:
         total_frames = int(self._win.current_source_info["frame_count"])
         scan_lo = max(0, lo - 1)
         scan_hi = min(total_frames - 1, hi + 1)
-        existing_map = self._win._mask_store.get_masks_in_range(
+        non_empty = self._win._mask_store.list_nonzero_mask_frames(
             scan_lo, scan_hi, obj_id=active_obj_id
         )
-        non_empty = [f for f, m in existing_map.items() if int(np.count_nonzero(m)) > 0]
         gaps = find_mask_gaps(lo, hi, non_empty, total_frames=total_frames)
         if not gaps:
             self._win.jobs_label.setText("JOBS: No fillable mask gaps in range")
@@ -702,6 +702,8 @@ class EditController:
             self._win.clear_frame_prompts()
 
     def clear_frame_prompts(self) -> None:
+        if self._block_if_active_locked():
+            return
         idx = self._win.playback.current_frame
         self._win._frame_prompts.pop(idx, None)
         self._win._frame_seed_masks.pop(idx, None)

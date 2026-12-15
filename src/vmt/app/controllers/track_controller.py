@@ -7,12 +7,20 @@ import logging
 import threading
 import time
 import uuid
-from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
+from vmt.app.controllers.common import (
+    active_obj_id as _win_active_obj_id,
+)
+from vmt.app.controllers.common import (
+    await_cancellable_future,
+)
+from vmt.app.controllers.common import (
+    win_layers as _win_layers_helper,
+)
 from vmt.app.controllers.job_state import UiJobState
 from vmt.app.controllers.shell_builder import flush_track_mask_buffer
 from vmt.core.errors import (
@@ -28,14 +36,13 @@ from vmt.core.ipc_schemas import (
     TrackOpenSegmentShmCmd,
     TrackPromptCmd,
     TrackPropagateCmd,
-    parse_obj_id,
 )
 from vmt.core.jobs import JobContext
 from vmt.core.models import inspect_model_status
 from vmt.core.shm import FrameDescriptor, ShmChunkBuffer, ShmSenderChannel, read_shm_frame
 from vmt.core.workspace import SessionHandle
 from vmt.pipeline.metrics import detect_area_jump_frames
-from vmt.pipeline.project import SubjectLayer, default_subject_layer, locked_layer_obj_ids
+from vmt.pipeline.project import SubjectLayer, locked_layer_obj_ids
 from vmt.pipeline.segments import (
     SegmentPlan,
     collect_handoff_seeds,
@@ -57,13 +64,10 @@ class TrackController:
         self._win = win
 
     def _active_obj_id(self) -> int:
-        return parse_obj_id(getattr(self._win, "_active_obj_id", 1))
+        return _win_active_obj_id(self._win)
 
     def _win_layers(self) -> tuple[SubjectLayer, ...]:
-        layers = getattr(self._win, "_subject_layers", None)
-        if isinstance(layers, (list, tuple)) and layers:
-            return tuple(layers)
-        return (default_subject_layer(1),)
+        return _win_layers_helper(self._win)
 
     def _locked_layer_ids(self) -> frozenset[int]:
         return locked_layer_obj_ids(self._win_layers())
@@ -115,26 +119,21 @@ class TrackController:
                     session_id=session.session_id,
                 ).to_dict(),
             )
-            deadline = time.monotonic() + 90.0
-            while True:
-                if cancel_event is not None and cancel_event.is_set():
-                    with contextlib.suppress(Exception):
-                        self._win.supervisor.stop_worker("gpu", timeout=0.3)
-                    self._win._tracker_loaded = False
-                    self._win._loaded_tracker_seg = None
-                    raise CancelledError("Tracker load cancelled")
-                remaining = deadline - time.monotonic()
-                if remaining <= 0.0:
-                    with contextlib.suppress(Exception):
-                        self._win.supervisor.stop_worker("gpu", timeout=0.3)
-                    self._win._tracker_loaded = False
-                    self._win._loaded_tracker_seg = None
-                    raise FutureTimeoutError("Timed out loading EdgeTAM model")
-                try:
-                    fut.result(timeout=min(0.05, remaining))
-                    break
-                except FutureTimeoutError:
-                    continue
+
+            def _abort_load() -> None:
+                with contextlib.suppress(Exception):
+                    self._win.supervisor.stop_worker("gpu", timeout=0.3)
+                self._win._tracker_loaded = False
+                self._win._loaded_tracker_seg = None
+
+            await_cancellable_future(
+                fut,
+                timeout_s=90.0,
+                cancel_event=cancel_event,
+                on_cancel=_abort_load,
+                cancel_message="Tracker load cancelled",
+                timeout_message="Timed out loading EdgeTAM model",
+            )
             self._win._tracker_loaded = True
 
     def start_prewarm(self, session: SessionHandle) -> bool:

@@ -320,18 +320,8 @@ def flush_track_mask_buffer(win: MainWindow, *, obj_id: int | None = None) -> No
     if store is None or buf_map is None:
         return
     drained: list[tuple[int, dict[int, tuple[NDArray[np.uint8], Literal["ai", "locked"]]]]] = []
-    if lock is not None:
-        with lock:
-            if obj_id is not None:
-                batch = buf_map.pop(obj_id, None)
-                if batch:
-                    drained.append((obj_id, batch))
-            else:
-                for oid, batch in list(buf_map.items()):
-                    if batch:
-                        drained.append((oid, batch))
-                buf_map.clear()
-    else:
+    ctx = lock if lock is not None else contextlib.nullcontext()
+    with ctx:
         if obj_id is not None:
             batch = buf_map.pop(obj_id, None)
             if batch:
@@ -375,9 +365,12 @@ def handle_supervisor_event(win: MainWindow, role: str, msg: Message) -> None:
             win._matte_error_msg = str(msg.payload.get("detail", "Matting failed."))
             win._matte_done_event.set()
         elif msg.name == "worker.crashed":
-            win._matting_loaded = False
-            win._tracker_loaded = False
-            win._matting_loaded_budget_mp = None
+            with win._matting_load_lock:
+                win._matting_loaded = False
+                win._matting_loaded_budget_mp = None
+            with win._tracker_load_lock:
+                win._tracker_loaded = False
+                win._loaded_tracker_seg = None
             win._matte_error_msg = "GPU worker stopped unexpectedly."
             win._matte_done_event.set()
         return
@@ -440,7 +433,8 @@ def handle_supervisor_event(win: MainWindow, role: str, msg: Message) -> None:
         win._track_done_event.set()
     elif msg.name == "worker.crashed":
         flush_track_mask_buffer(win)
-        win._tracker_loaded = False
-        win._loaded_tracker_seg = None
+        with win._tracker_load_lock:
+            win._tracker_loaded = False
+            win._loaded_tracker_seg = None
         win._track_error_msg = "Tracker worker stopped unexpectedly."
         win._track_done_event.set()

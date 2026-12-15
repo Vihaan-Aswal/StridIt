@@ -12,19 +12,9 @@ from __future__ import annotations
 
 import contextlib
 import gc
-import os
-import queue
-import threading
 from typing import Any
 
-from vmt.core.errors import BadInputError, ErrorCode, VmtError, exception_to_vmt_error
-from vmt.core.protocol import (
-    Message,
-    make_error,
-    make_error_from_exception,
-    make_result,
-    read_message,
-)
+from vmt.core.protocol import Message
 from vmt.workers.base import WorkerBase
 from vmt.workers.matting import MattingWorker
 from vmt.workers.tracker import TrackerWorker
@@ -68,137 +58,16 @@ class GpuWorker(WorkerBase):
         self.register("shm.ack", self._tracker._handle_shm_ack)
 
     def run(self) -> int:
-        """Run the IPC reader on a daemon thread; all handlers (and every
-        PyTorch/CUDA call) execute only on this main thread.
-
-        Mirrors ``MattingWorker.run``: the reader fast-paths ``matte.cancel``
-        (sets the matting component's cancel event and replies immediately on
-        the shared ``WorkerBase.send`` stdout lock) plus heartbeat/shutdown,
-        and queues everything else for sequential main-thread dispatch.
-        ``matte.run_chunk_shm`` validates and replies ``started=True`` immediately
-        before running synchronously on the main thread so parent commands never
-        time out, while a monotonic ``cancel_seq`` prevents a cancel-before-dispatch
-        race from being cleared.
-        """
-        self._logger.info("Worker %s started (pid=%d)", self.role, os.getpid())
-        cmd_queue: queue.Queue[tuple[Message, int] | None] = queue.Queue()
-        seq_lock = threading.Lock()
-        cancel_seq = 0
-
-        def _safe_send(reply: Message) -> bool:
-            try:
-                self.send(reply)
-            except (BrokenPipeError, OSError):
-                self._stop = True
-                self._tracker._cancel_event.set()
-                self._matting._cancel_event.set()
-                return False
-            return True
-
-        def _reader() -> None:
-            nonlocal cancel_seq
-            try:
-                while not self._stop:
-                    try:
-                        msg = read_message(self._stdin)
-                    except BadInputError as exc:
-                        self._logger.warning("Malformed IPC message: %s", exc.detail)
-                        _safe_send(make_error_from_exception("sys.protocol", None, exc))
-                        break
-                    if msg is None:
-                        self._logger.info("stdin closed; exiting worker %s cleanly", self.role)
-                        self._stop = True
-                        self._tracker._cancel_event.set()
-                        self._matting._cancel_event.set()
-                        break
-                    if msg.name == "matte.cancel":
-                        with seq_lock:
-                            cancel_seq += 1
-                            self._matting._cancel_event.set()
-                        if not _safe_send(make_result(msg.name, msg.id, {"cancelled": True})):
-                            break
-                        continue
-                    if msg.name == "sys.heartbeat":
-                        if not _safe_send(
-                            make_result(msg.name, msg.id, {"ok": True, "pid": os.getpid()})
-                        ):
-                            break
-                        continue
-                    if msg.name == "sys.shutdown":
-                        self._tracker._cancel_event.set()
-                        self._matting._cancel_event.set()
-                        self._stop = True
-                        _safe_send(make_result(msg.name, msg.id, {"ok": True}))
-                        break
-                    if msg.name == "matte.run_chunk_shm":
-                        with seq_lock:
-                            snap_seq = cancel_seq
-                        cmd_queue.put((msg, snap_seq))
-                    else:
-                        cmd_queue.put((msg, 0))
-            finally:
-                cmd_queue.put(None)
-
-        reader_thread = threading.Thread(target=_reader, name="vmt-gpu-stdin", daemon=True)
-        reader_thread.start()
-
-        try:
-            while True:
-                item = cmd_queue.get()
-                if item is None or self._stop:
-                    break
-                msg, enqueued_seq = item
-                handler = self._handlers.get(msg.name)
-                if handler is None:
-                    self.send(
-                        make_error(
-                            msg.name,
-                            msg.id,
-                            ErrorCode.E_BAD_INPUT,
-                            f"Unknown command: {msg.name}",
-                        )
-                    )
-                    continue
-
-                if msg.name == "matte.run_chunk_shm":
-                    try:
-                        shm_cmd = self._matting._validate_run_chunk_shm(msg)
-                    except VmtError as exc:
-                        self.send(make_error_from_exception(msg.name, msg.id, exc))
-                        continue
-                    except Exception as exc:
-                        self._logger.exception("Unhandled error in %s", msg.name)
-                        self.send(
-                            make_error_from_exception(msg.name, msg.id, exception_to_vmt_error(exc))
-                        )
-                        continue
-                    self.send(
-                        make_result(
-                            msg.name,
-                            msg.id,
-                            {"started": True, "out_shm": shm_cmd.out_shm, "count": shm_cmd.count},
-                        )
-                    )
-                    with seq_lock:
-                        should_clear = cancel_seq == enqueued_seq
-                    self._matting._run_chunk_shm_sync(shm_cmd, clear_cancel=should_clear)
-                    continue
-
-                try:
-                    result_payload = handler(msg)
-                except VmtError as exc:
-                    self.send(make_error_from_exception(msg.name, msg.id, exc))
-                except Exception as exc:
-                    self._logger.exception("Unhandled error in %s", msg.name)
-                    self.send(
-                        make_error_from_exception(msg.name, msg.id, exception_to_vmt_error(exc))
-                    )
-                else:
-                    self.send(make_result(msg.name, msg.id, result_payload))
-        finally:
-            self.on_shutdown()
-            self._logger.info("Worker %s stopped", self.role)
-        return 0
+        """Run the IPC reader on a daemon thread; all CUDA work executes on this main thread."""
+        return self.run_threaded_matte_loop(
+            reader_thread_name="vmt-gpu-stdin",
+            cancel_events=(self._tracker._cancel_event, self._matting._cancel_event),
+            matte_cancel_event=self._matting._cancel_event,
+            validate_shm_cmd=self._matting._validate_run_chunk_shm,
+            run_shm_sync=lambda cmd, clear: self._matting._run_chunk_shm_sync(
+                cmd, clear_cancel=clear
+            ),
+        )
 
     def _release_active_model(self, target: str) -> None:
         """Strictly unload any other GPU model before loading ``target`` (CR-10 / D-07)."""

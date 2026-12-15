@@ -15,13 +15,13 @@ import re
 import shutil
 import subprocess
 import threading
-import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import IO, Literal
 
+from vmt.core.atomic import replace_with_retry
 from vmt.core.errors import BadInputError, DiskFullError, FfmpegError
 from vmt.pipeline.ffmpeg_utils import ffmpeg_path_arg, find_executable, windows_creationflags
 from vmt.pipeline.presets import detect_nvenc_available, get_preset_spec
@@ -76,17 +76,6 @@ def _sar_filter(sar: str | None) -> str | None:
     if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit() and parts[0] != parts[1]:
         return f"setsar={parts[0]}/{parts[1]}"
     return None
-
-
-def _replace_with_retry(src: Path, dst: Path) -> None:
-    for attempt in range(5):
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError:
-            if attempt == 4:
-                raise
-            time.sleep(0.1)
 
 
 _SAFE_COLOR_TAG_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -452,7 +441,7 @@ class ExportSession:
         if self.is_sequence:
             if self.config.dest.exists() and self.config.overwrite:
                 shutil.rmtree(self.config.dest)
-            _replace_with_retry(self.partial_path, self.config.dest)
+            replace_with_retry(self.partial_path, self.config.dest)
             suffix = (
                 ".exr" if self.config.preset in {"exr_sequence", "exr_rgba_sequence"} else ".png"
             )
@@ -460,7 +449,7 @@ class ExportSession:
         else:
             with self.partial_path.open("r+b") as fh:
                 os.fsync(fh.fileno())
-            _replace_with_retry(self.partial_path, self.config.dest)
+            replace_with_retry(self.partial_path, self.config.dest)
             total_bytes = self.config.dest.stat().st_size
 
         self._closed = True

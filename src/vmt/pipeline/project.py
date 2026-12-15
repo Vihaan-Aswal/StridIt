@@ -14,7 +14,6 @@ import base64
 import hashlib
 import json
 import logging
-import zlib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,6 +29,8 @@ from vmt.core.identity import (
     PROJECT_FILE_EXTENSION,
     PROJECT_FILE_EXTENSIONS,
 )
+from vmt.core.ipc_schemas import parse_obj_id as _parse_obj_id
+from vmt.pipeline.mask_store import pack_binary_mask, unpack_binary_mask
 
 logger = logging.getLogger(__name__)
 
@@ -67,9 +68,7 @@ def compute_head_tail_hash(path: Path) -> str:
 
 def encode_mask_b64(mask_u8: NDArray[np.uint8]) -> str:
     """Encode binary ``(H, W)`` mask using ``packbits -> zlib -> base64``."""
-    packed = np.packbits((mask_u8 > 127).astype(np.uint8).ravel()).tobytes()
-    compressed = zlib.compress(packed, level=6)
-    return base64.b64encode(compressed).decode("ascii")
+    return base64.b64encode(pack_binary_mask(mask_u8)).decode("ascii")
 
 
 def decode_mask_b64(encoded: str, *, width: int, height: int) -> NDArray[np.uint8]:
@@ -78,14 +77,11 @@ def decode_mask_b64(encoded: str, *, width: int, height: int) -> NDArray[np.uint
         raise BadInputError(f"Invalid mask dimensions {width}x{height}")
     try:
         compressed = base64.b64decode(encoded.encode("ascii"), validate=True)
-        packed = np.frombuffer(zlib.decompress(compressed), dtype=np.uint8)
+        return unpack_binary_mask(compressed, width, height)
+    except ValueError as exc:
+        raise BadInputError(f"Locked key mask length mismatch: {exc}") from exc
     except Exception as exc:
         raise BadInputError(f"Corrupt locked key mask payload: {exc}") from exc
-    n_px = width * height
-    bits = np.unpackbits(packed)[:n_px]
-    if bits.size != n_px:
-        raise BadInputError("Locked key mask length mismatch")
-    return np.ascontiguousarray(bits.reshape((height, width)) * np.uint8(255), dtype=np.uint8)
 
 
 # Curated high-contrast palette for subject layers (v0.4 Stage 3A). Index cycles
@@ -343,17 +339,6 @@ def save_project(path: Path, project: VmtProject) -> int:
             size_bytes / (1024 * 1024),
         )
     return size_bytes
-
-
-def _parse_obj_id(raw: Any) -> int:
-    """Lenient obj_id parse for project entries: invalid/missing -> 1."""
-    try:
-        obj_id = int(raw)
-    except (TypeError, ValueError):
-        return 1
-    if isinstance(raw, bool) or obj_id < 1:
-        return 1
-    return obj_id
 
 
 def _parse_layers(raw: dict[str, Any], ver: Any) -> tuple[tuple[SubjectLayer, ...], int]:

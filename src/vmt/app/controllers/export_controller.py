@@ -17,6 +17,8 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
+from vmt.app.controllers.common import active_obj_id as _win_active_obj_id
+from vmt.app.controllers.common import win_layers as _win_layers_helper
 from vmt.app.export_dialog import ExportDialog, ExportRequest
 from vmt.core.errors import (
     CancelledError,
@@ -24,10 +26,10 @@ from vmt.core.errors import (
     exception_to_vmt_error,
     format_error_for_user,
 )
-from vmt.core.ipc_schemas import ExportStartCmd, parse_obj_id
+from vmt.core.ipc_schemas import ExportStartCmd
 from vmt.core.jobs import JobContext
 from vmt.core.protocol import Message
-from vmt.core.shm import PixelFormat, ShmSenderChannel
+from vmt.core.shm import FrameDescriptor, PixelFormat, ShmSenderChannel, read_shm_frame
 from vmt.pipeline.compositing import (
     apply_alpha_mode_rgba,
     apply_edge_finishing_f32,
@@ -48,7 +50,7 @@ from vmt.pipeline.presets import (
     get_preset_spec,
     select_export_frame_rate,
 )
-from vmt.pipeline.project import SubjectLayer, default_subject_layer, visible_layer_obj_ids
+from vmt.pipeline.project import SubjectLayer, visible_layer_obj_ids
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +61,20 @@ if TYPE_CHECKING:
     from vmt.app.main_window import MainWindow
 
 
+def _defringe_crop_bounds(
+    alpha_f32: NDArray[np.float32], fw: int, fh: int, pad: int = 24
+) -> tuple[int, int, int, int] | None:
+    """Return padded ``(y0, y1, x0, x1)`` ROI around non-zero alpha, or ``None`` if empty."""
+    ys, xs = np.nonzero(alpha_f32 > 0.004)
+    if ys.size == 0:
+        return None
+    y0 = max(0, int(np.min(ys)) - pad)
+    y1 = min(fh, int(np.max(ys)) + pad + 1)
+    x0 = max(0, int(np.min(xs)) - pad)
+    x1 = min(fw, int(np.max(xs)) + pad + 1)
+    return (y0, y1, x0, x1)
+
+
 class ExportController:
     """Export dialog, streaming ExportWorker job, and status bar lifecycle (v0.2-A)."""
 
@@ -66,13 +82,10 @@ class ExportController:
         self._win = win
 
     def _active_obj_id(self) -> int:
-        return parse_obj_id(getattr(self._win, "_active_obj_id", 1))
+        return _win_active_obj_id(self._win)
 
     def _win_layers(self) -> tuple[SubjectLayer, ...]:
-        layers = getattr(self._win, "_subject_layers", None)
-        if isinstance(layers, (list, tuple)) and layers:
-            return tuple(layers)
-        return (default_subject_layer(1),)
+        return _win_layers_helper(self._win)
 
     def _resolve_export_obj_ids(
         self, scope: str, active_obj_id: int, target_obj_ids: tuple[int, ...]
@@ -276,8 +289,6 @@ class ExportController:
             f_res = self._win.supervisor.send_command(
                 "media", "media.full_frame", {"index": idx}
             ).result(timeout=30.0)
-            from vmt.core.shm import FrameDescriptor, read_shm_frame
-
             f_desc = FrameDescriptor.from_dict(f_res.payload)
             f_raw = read_shm_frame(f_desc)
             self._win.supervisor.send_command("media", "shm.ack", {"shm": f_desc.shm})
@@ -287,13 +298,9 @@ class ExportController:
                 # to linear and pack with ffmpeg-premultiply compensation.
                 if do_defringe:
                     fg_srgb_f32 = rgb_u8.astype(np.float32) * (1.0 / 255.0)
-                    ys, xs = np.nonzero(alpha_f32 > 0.004)
-                    if ys.size > 0:
-                        pad = 24
-                        y0 = max(0, int(np.min(ys)) - pad)
-                        y1 = min(fh, int(np.max(ys)) + pad + 1)
-                        x0 = max(0, int(np.min(xs)) - pad)
-                        x1 = min(fw, int(np.max(xs)) + pad + 1)
+                    roi = _defringe_crop_bounds(alpha_f32, fw, fh)
+                    if roi is not None:
+                        y0, y1, x0, x1 = roi
                         fg_srgb_f32[y0:y1, x0:x1] = estimate_foreground_rgb_f32(
                             rgb_u8[y0:y1, x0:x1], alpha_f32[y0:y1, x0:x1]
                         )
@@ -303,13 +310,9 @@ class ExportController:
                 return pack_gbrapf32le(rgb_lin, alpha_f32, request.alpha_mode)
             if do_defringe:
                 # Crop-local foreground color decontamination on un-multiplied RGB first
-                ys, xs = np.nonzero(alpha_f32 > 0.004)
-                if ys.size > 0:
-                    pad = 24
-                    y0 = max(0, int(np.min(ys)) - pad)
-                    y1 = min(fh, int(np.max(ys)) + pad + 1)
-                    x0 = max(0, int(np.min(xs)) - pad)
-                    x1 = min(fw, int(np.max(xs)) + pad + 1)
+                roi = _defringe_crop_bounds(alpha_f32, fw, fh)
+                if roi is not None:
+                    y0, y1, x0, x1 = roi
                     rgb_u8[y0:y1, x0:x1] = estimate_foreground_rgb(
                         rgb_u8[y0:y1, x0:x1], alpha_f32[y0:y1, x0:x1]
                     )

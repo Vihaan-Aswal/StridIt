@@ -145,25 +145,21 @@ class BatchController(QObject):
             self.queue_changed.emit()
         return removed
 
-    def move_up(self, job_id: str) -> BatchJob:
+    def _move_by(self, job_id: str, delta: int) -> BatchJob:
         jobs = self._store.list_jobs()
         idx = next((i for i, j in enumerate(jobs) if j.job_id == job_id), None)
         if idx is None:
             raise KeyError(f"Unknown batch job id: {job_id!r}")
-        moved = self._store.move_job(job_id, idx - 1)
+        moved = self._store.move_job(job_id, idx + delta)
         self.job_updated.emit(moved.job_id)
         self.queue_changed.emit()
         return moved
 
+    def move_up(self, job_id: str) -> BatchJob:
+        return self._move_by(job_id, -1)
+
     def move_down(self, job_id: str) -> BatchJob:
-        jobs = self._store.list_jobs()
-        idx = next((i for i, j in enumerate(jobs) if j.job_id == job_id), None)
-        if idx is None:
-            raise KeyError(f"Unknown batch job id: {job_id!r}")
-        moved = self._store.move_job(job_id, idx + 1)
-        self.job_updated.emit(moved.job_id)
-        self.queue_changed.emit()
-        return moved
+        return self._move_by(job_id, 1)
 
     def retry_job(self, job_id: str) -> BatchJob:
         retried = self._store.retry_job(job_id)
@@ -434,7 +430,7 @@ class BatchController(QObject):
             started = self._start_matting(job)
         except Exception as exc:
             logger.exception("batch matting starter raised for job %s", job.job_id)
-            self._fail_current(str(exc) or repr(exc), disconnect_matte=True)
+            self._fail_current(str(exc) or repr(exc))
             return
         if started:
             # Capture here (not only in the real starter) so substituted
@@ -444,7 +440,7 @@ class BatchController(QObject):
             reason = ""
             if self._win is not None:
                 reason = str(getattr(self._win, "last_error_message", "") or "")
-            self._fail_current(reason or "Matting unavailable", disconnect_matte=True)
+            self._fail_current(reason or "Matting unavailable")
 
     def _begin_export(self, job: BatchJob) -> None:
         self._phase = _Phase.EXPORTING
@@ -452,10 +448,10 @@ class BatchController(QObject):
             started = self._start_export(job)
         except Exception as exc:
             logger.exception("batch export starter raised for job %s", job.job_id)
-            self._fail_current(str(exc) or repr(exc), disconnect_export=True)
+            self._fail_current(str(exc) or repr(exc))
             return
         if not started:
-            self._fail_current("Export failed to start", disconnect_export=True)
+            self._fail_current("Export failed to start")
 
     # -- completion handlers (connected to win signals; called directly in tests)
 
@@ -573,14 +569,7 @@ class BatchController(QObject):
         self._cancel_requested_current = False
         self._phase = _Phase.IDLE
 
-    def _fail_current(
-        self,
-        message: str,
-        *,
-        disconnect_matte: bool = False,
-        disconnect_export: bool = False,
-    ) -> None:
-        del disconnect_matte, disconnect_export
+    def _fail_current(self, message: str) -> None:
         self._disconnect_all_phase_signals()
         job_id = self._active_job_id
         if job_id is not None:

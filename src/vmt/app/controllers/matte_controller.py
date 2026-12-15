@@ -16,6 +16,15 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
+from vmt.app.controllers.common import (
+    active_obj_id as _win_active_obj_id,
+)
+from vmt.app.controllers.common import (
+    await_cancellable_future,
+)
+from vmt.app.controllers.common import (
+    win_layers as _win_layers_helper,
+)
 from vmt.core.errors import (
     CancelledError,
     VmtError,
@@ -48,7 +57,6 @@ from vmt.pipeline.matting import (
 )
 from vmt.pipeline.project import (
     SubjectLayer,
-    default_subject_layer,
     locked_layer_obj_ids,
     visible_layer_obj_ids,
 )
@@ -67,13 +75,10 @@ class MatteController:
         self._win = win
 
     def _active_obj_id(self) -> int:
-        return parse_obj_id(getattr(self._win, "_active_obj_id", 1))
+        return _win_active_obj_id(self._win)
 
     def _win_layers(self) -> tuple[SubjectLayer, ...]:
-        layers = getattr(self._win, "_subject_layers", None)
-        if isinstance(layers, (list, tuple)) and layers:
-            return tuple(layers)
-        return (default_subject_layer(1),)
+        return _win_layers_helper(self._win)
 
     def _matte_target_obj_ids(
         self, *, obj_id: int | None, refine_all_layers: bool
@@ -150,28 +155,22 @@ class MatteController:
                     engine=engine,
                 ).to_dict(),
             )
-            deadline = time.monotonic() + 120.0
-            while True:
-                if ctx is not None and ctx.cancelled:
-                    with contextlib.suppress(Exception):
-                        self._win.supervisor.stop_worker("gpu", timeout=0.3)
-                    self._win._matting_loaded = False
-                    self._win._tracker_loaded = False
-                    self._win._matting_loaded_budget_mp = None
-                    raise CancelledError("Matting cancelled during model load")
-                remaining = deadline - time.monotonic()
-                if remaining <= 0.0:
-                    with contextlib.suppress(Exception):
-                        self._win.supervisor.stop_worker("gpu", timeout=0.3)
-                    self._win._matting_loaded = False
-                    self._win._tracker_loaded = False
-                    self._win._matting_loaded_budget_mp = None
-                    raise FutureTimeoutError("Timed out loading matting model")
-                try:
-                    fut.result(timeout=min(0.05, remaining))
-                    break
-                except FutureTimeoutError:
-                    continue
+
+            def _abort_load() -> None:
+                with contextlib.suppress(Exception):
+                    self._win.supervisor.stop_worker("gpu", timeout=0.3)
+                self._win._matting_loaded = False
+                self._win._tracker_loaded = False
+                self._win._matting_loaded_budget_mp = None
+
+            await_cancellable_future(
+                fut,
+                timeout_s=120.0,
+                cancel_event=ctx.cancel_event if ctx is not None else None,
+                on_cancel=_abort_load,
+                cancel_message="Matting cancelled during model load",
+                timeout_message="Timed out loading matting model",
+            )
             self._win._matting_loaded = True
             self._win._matting_loaded_budget_mp = eff_budget
             self._win._matting_loaded_engine = engine
@@ -197,18 +196,17 @@ class MatteController:
     ) -> tuple[int, bool]:
         """Run planned MatAnyone-E chunks for one ``obj_id`` on ``[start_f, end_f]``."""
         obj_id = parse_obj_id(obj_id)
-        masks_by_frame = store.get_masks_in_range(start_f, end_f, obj_id=obj_id)
         all_chunks = plan_matting_chunks(
             start_f,
             end_f,
-            masks_by_frame.get,
+            lambda f: store.get_mask(f, obj_id=obj_id),
             store.width,
             store.height,
             full_w,
             full_h,
             budget_mp=budget_mp,
         )
-        # Dynamic SHM sizing: cap frames/chunk so in+out+seed buffers fit the
+        # Dynamic SHM sizing: cap frames/chunk so in+out+seed+prefetch buffers fit the
         # 512 MiB SHM cap for the largest actual crop in this segment (two-pass;
         # re-plan only when the cap actually binds below the default length).
         worst = max(
@@ -217,12 +215,17 @@ class MatteController:
             default=None,
         )
         if worst is not None:
-            capped = plan_shm_frame_count(worst.matte_w, worst.matte_h, DEFAULT_CHUNK_LENGTH)
+            capped = plan_shm_frame_count(
+                worst.matte_w,
+                worst.matte_h,
+                DEFAULT_CHUNK_LENGTH,
+                include_prefetch=True,
+            )
             if capped < DEFAULT_CHUNK_LENGTH:
                 all_chunks = plan_matting_chunks(
                     start_f,
                     end_f,
-                    masks_by_frame.get,
+                    lambda f: store.get_mask(f, obj_id=obj_id),
                     store.width,
                     store.height,
                     full_w,
@@ -250,15 +253,12 @@ class MatteController:
                 store.has_alpha(f, obj_id=obj_id) for f in range(start_f, end_f + 1)
             )
             if has_existing_alpha:
+                nonzero_set = set(store.list_nonzero_mask_frames(start_f, end_f, obj_id=obj_id))
                 dirty_or_missing = {
                     f
                     for f in range(start_f, end_f + 1)
                     if (obj_id, f) in self._win._dirty_matte_frames
-                    or (
-                        not store.has_alpha(f, obj_id=obj_id)
-                        and (m := masks_by_frame.get(f)) is not None
-                        and int(np.count_nonzero(m)) > 0
-                    )
+                    or (not store.has_alpha(f, obj_id=obj_id) and f in nonzero_set)
                 }
                 affected = select_dirty_matting_chunks(all_chunks, dirty_or_missing)
                 if affected and len(affected) < len(non_empty):
@@ -520,7 +520,6 @@ class MatteController:
                         )
                         alpha_crops = [out_view[offset].copy() for offset in range(plan.count)]
 
-                    proxy_batch: dict[int, NDArray[np.uint8]] = {}
                     crop_batch: dict[int, CropAlphaEntry] = {}
                     box_tuple = (
                         plan.crop_box.x0,
@@ -581,21 +580,11 @@ class MatteController:
                                 ],
                                 dtype=np.uint8,
                             )
-                        tail_full_alphas[fidx] = full_alpha
+                        if fidx >= plan.end_frame - DEFAULT_CHUNK_OVERLAP + 1:
+                            tail_full_alphas[fidx] = full_alpha
                         if on_finalized_frame is not None:
                             pending_export_alphas[fidx] = full_alpha
 
-                        if full_alpha.shape != (store.height, store.width):
-                            resized = cv2.resize(
-                                full_alpha,
-                                (store.width, store.height),
-                                interpolation=cv2.INTER_AREA,
-                            )
-                            proxy_alpha = np.ascontiguousarray(resized, dtype=np.uint8)
-                        else:
-                            proxy_alpha = full_alpha
-
-                        proxy_batch[fidx] = proxy_alpha
                         crop_batch[fidx] = CropAlphaEntry(
                             alpha_u8=stored_crop,
                             crop_box=box_tuple,
@@ -605,19 +594,24 @@ class MatteController:
                         self._win._dirty_matte_frames.discard((obj_id, fidx))
                         total_refined += 1
                         if run_id is not None and obj_id == self._active_obj_id():
+                            if full_alpha.shape != (store.height, store.width):
+                                resized = cv2.resize(
+                                    full_alpha,
+                                    (store.width, store.height),
+                                    interpolation=cv2.INTER_AREA,
+                                )
+                                proxy_alpha = np.ascontiguousarray(resized, dtype=np.uint8)
+                            else:
+                                proxy_alpha = full_alpha
                             self._win._matte_frame_sig.emit(run_id, fidx, proxy_alpha)
 
-                    if proxy_batch or crop_batch:
+                    if crop_batch:
                         _wait_pending_save()
 
                         def _persist_chunk(
-                            pb: dict[int, NDArray[np.uint8]] = proxy_batch,
                             cb: dict[int, CropAlphaEntry] = crop_batch,
                         ) -> None:
-                            if pb:
-                                store.put_alphas_batch(pb, obj_id=obj_id)
-                            if cb:
-                                store.put_crop_alphas_batch(cb, obj_id=obj_id)
+                            store.put_crop_alphas_batch(cb, obj_id=obj_id)
 
                         pending_save = save_pool.submit(_persist_chunk)
 
@@ -729,11 +723,7 @@ class MatteController:
                 "Active layer is locked or no visible layer is available for matting.",
             )
             return ""
-        has_masks = any(
-            int(np.count_nonzero(m)) > 0
-            for oid in target_obj_ids
-            for m in store.get_masks_in_range(start_f, end_f, obj_id=oid).values()
-        )
+        has_masks = any(store.has_any_mask(start_f, end_f, obj_id=oid) for oid in target_obj_ids)
         if not has_masks:
             self._win._show_error(
                 "No Tracked Masks",

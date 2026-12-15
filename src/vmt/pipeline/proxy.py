@@ -11,8 +11,6 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import os
-import time
 from pathlib import Path
 from types import TracebackType
 
@@ -20,6 +18,7 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
+from vmt.core.atomic import replace_with_retry
 from vmt.core.config import load_config
 from vmt.pipeline.cache import FrameCache, compute_proxy_cache_budget_bytes
 from vmt.pipeline.decoder import FrameDecoder
@@ -54,17 +53,6 @@ def resize_to_proxy(rgb: NDArray[np.uint8], target_w: int, target_h: int) -> NDA
         return np.ascontiguousarray(rgb, dtype=np.uint8)
     resized = cv2.resize(rgb, (target_w, target_h), interpolation=cv2.INTER_AREA)
     return np.ascontiguousarray(resized, dtype=np.uint8)
-
-
-def _replace_with_retry(src: Path, dst: Path) -> None:
-    for attempt in range(5):
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError:
-            if attempt == 4:
-                raise
-            time.sleep(0.1)
 
 
 class ProxyService:
@@ -160,7 +148,7 @@ class ProxyService:
             )
             return self
 
-        _replace_with_retry(partial_path, final_path)
+        replace_with_retry(partial_path, final_path)
         self._proxy_file_path = final_path
         self._proxy_decoder = FrameDecoder(final_path).open()
         logger.info(

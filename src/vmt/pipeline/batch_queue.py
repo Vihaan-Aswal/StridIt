@@ -13,6 +13,7 @@ import dataclasses
 import json
 import logging
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -22,6 +23,7 @@ from typing import Any, Literal
 
 from vmt.core.atomic import atomic_write_json
 from vmt.core.config import VALID_MATTE_PRESETS
+from vmt.core.ipc_schemas import parse_obj_ids
 from vmt.core.paths import get_batch_queue_path
 
 logger = logging.getLogger(__name__)
@@ -180,13 +182,7 @@ def cast_layer_scope(value: Any) -> BatchLayerScope:
 
 def parse_target_obj_ids(value: Any) -> tuple[int, ...]:
     """Lenient target_obj_ids parse: deduped ints >= 1, anything else -> ``()``."""
-    if not isinstance(value, (list, tuple)):
-        return ()
-    out: list[int] = []
-    for item in value:
-        if isinstance(item, int) and not isinstance(item, bool) and item >= 1 and item not in out:
-            out.append(item)
-    return tuple(out)
+    return parse_obj_ids(value)
 
 
 class BatchQueueStore:
@@ -201,6 +197,7 @@ class BatchQueueStore:
         self._path = Path(path) if path is not None else get_batch_queue_path()
         self._lock = threading.RLock()
         self._jobs: list[BatchJob] = []
+        self._last_progress_saved: dict[str, tuple[float, float]] = {}
         with self._lock:
             self._load_locked()
 
@@ -342,8 +339,18 @@ class BatchQueueStore:
     def update_progress(self, job_id: str, progress: float) -> BatchJob:
         with self._lock:
             job = self._require_locked(job_id)
-            job.progress = min(1.0, max(0.0, float(progress)))
-            self._save_locked()
+            clamped = min(1.0, max(0.0, float(progress)))
+            job.progress = clamped
+            now = time.monotonic()
+            prev = self._last_progress_saved.get(job_id)
+            if (
+                prev is None
+                or clamped in (0.0, 1.0)
+                or abs(clamped - prev[0]) >= 0.05
+                or (now - prev[1]) >= 1.0
+            ):
+                self._save_locked()
+                self._last_progress_saved[job_id] = (clamped, now)
             return self._copy(job)
 
     def mark_completed(self, job_id: str, output_paths: Iterable[str]) -> BatchJob:

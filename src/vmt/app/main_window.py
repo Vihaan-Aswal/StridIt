@@ -36,7 +36,6 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
-    QFrame,
     QLabel,
     QMainWindow,
     QMenu,
@@ -151,7 +150,6 @@ def load_app_icon() -> QIcon | None:
         [
             exe_dir / "_internal" / "vmt.ico",
             exe_dir / "vmt.ico",
-            Path(r"D:\Video Masking Project Downloads\build\vmt.ico"),
         ]
     )
     for cand in candidates:
@@ -176,20 +174,6 @@ def apply_dark_palette(app: QApplication) -> None:
     palette.setColor(QPalette.ColorRole.Highlight, QColor(64, 132, 224))
     palette.setColor(QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))
     app.setPalette(palette)
-
-
-def _make_placeholder_panel(title: str, subtitle: str) -> QFrame:
-    frame = QFrame()
-    frame.setFrameShape(QFrame.Shape.StyledPanel)
-    layout = QVBoxLayout(frame)
-    heading = QLabel(title)
-    heading.setStyleSheet("font-weight: bold;")
-    body = QLabel(subtitle)
-    body.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    body.setWordWrap(True)
-    layout.addWidget(heading)
-    layout.addWidget(body, stretch=1)
-    return frame
 
 
 def _parse_fps(info: dict[str, Any]) -> float:
@@ -563,23 +547,30 @@ class MainWindow(QMainWindow):
         if index < 0:
             return
         active_mask: NDArray[np.uint8] | None = None
-        inactive: dict[int, NDArray[np.uint8]] = {}
         if self._mask_store is not None:
             active_mask = self._mask_store.get_alpha(index, obj_id=self._active_obj_id)
             if active_mask is None:
                 active_mask = self._mask_store.get_mask(index, obj_id=self._active_obj_id)
-            for layer in self._subject_layers:
-                if not layer.visible or layer.obj_id == self._active_obj_id:
-                    continue
-                layer_mask = self._mask_store.get_alpha(index, obj_id=layer.obj_id)
-                if layer_mask is None:
-                    layer_mask = self._mask_store.get_mask(index, obj_id=layer.obj_id)
-                if layer_mask is not None:
-                    inactive[layer.obj_id] = layer_mask
+        inactive = self._collect_inactive_layer_masks(index)
         pts, box = self._frame_prompts.get(index, ([], None))
         self.viewer_panel.set_inactive_layer_masks(inactive)
         self.viewer_panel.set_mask(active_mask)
         self.viewer_panel.set_prompts(pts, box, frame_index=index)
+
+    def _collect_inactive_layer_masks(self, index: int) -> dict[int, NDArray[np.uint8]]:
+        """Load visible non-active layer alphas/masks for ``index``."""
+        inactive: dict[int, NDArray[np.uint8]] = {}
+        if self._mask_store is None:
+            return inactive
+        for layer in self._subject_layers:
+            if not layer.visible or layer.obj_id == self._active_obj_id:
+                continue
+            layer_mask = self._mask_store.get_alpha(index, obj_id=layer.obj_id)
+            if layer_mask is None:
+                layer_mask = self._mask_store.get_mask(index, obj_id=layer.obj_id)
+            if layer_mask is not None:
+                inactive[layer.obj_id] = layer_mask
+        return inactive
 
     def _on_layers_changed(self, layers_obj: object, active_obj_id: int) -> None:
         layers: tuple[SubjectLayer, ...] = layers_obj  # type: ignore[assignment]
@@ -717,7 +708,6 @@ class MainWindow(QMainWindow):
 
     def show_model_manager_dialog(self, *, verify_on_open: bool = True) -> None:
         """Open the offline Model Weights dialog (M6A-02, FR-Y01)."""
-        from dataclasses import replace
 
         def _on_dir_changed(new_dir: str) -> None:
             updated = replace(self.config, models_dir=new_dir)
@@ -904,14 +894,7 @@ class MainWindow(QMainWindow):
             mask_u8 = self._mask_store.get_alpha(index, obj_id=self._active_obj_id)
             if mask_u8 is None:
                 mask_u8 = self._mask_store.get_mask(index, obj_id=self._active_obj_id)
-            for layer in self._subject_layers:
-                if not layer.visible or layer.obj_id == self._active_obj_id:
-                    continue
-                layer_mask = self._mask_store.get_alpha(index, obj_id=layer.obj_id)
-                if layer_mask is None:
-                    layer_mask = self._mask_store.get_mask(index, obj_id=layer.obj_id)
-                if layer_mask is not None:
-                    inactive_masks[layer.obj_id] = layer_mask
+        inactive_masks = self._collect_inactive_layer_masks(index)
         pts, box = self._frame_prompts.get(index, ([], None))
         self.viewer_panel.set_frame(index, image, mask_u8=mask_u8, inactive_masks=inactive_masks)
         self.viewer_panel.set_prompts(pts, box, frame_index=index)
@@ -1392,7 +1375,7 @@ class MainWindow(QMainWindow):
             for url in mime.urls():
                 if url.isLocalFile():
                     p = Path(url.toLocalFile())
-                    if p.name.endswith(PROJECT_EXT):
+                    if is_project_file(p):
                         self.load_project_file_async(p)
                     else:
                         self.open_video(p)

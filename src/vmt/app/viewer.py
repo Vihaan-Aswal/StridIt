@@ -15,12 +15,14 @@ import numpy as np
 from numpy.typing import NDArray
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QImage,
     QMouseEvent,
     QPainter,
     QPaintEvent,
     QPen,
+    QPixmap,
     QWheelEvent,
 )
 from PySide6.QtWidgets import QSizePolicy, QWidget
@@ -611,20 +613,34 @@ class ViewerWidget(QWidget):
         wy = dst.y() + (iy / max(1, self._image.height())) * dst.height()
         return QPointF(wx, wy)
 
+    _checker_brushes: dict[int, QBrush] = {}
+
+    @classmethod
+    def _get_checker_brush(cls, tile: int) -> QBrush:
+        brush = cls._checker_brushes.get(tile)
+        if brush is None:
+            size = max(2, tile) * 2
+            pm = QPixmap(size, size)
+            pm.fill(QColor(34, 34, 38))
+            p = QPainter(pm)
+            try:
+                c2 = QColor(44, 44, 50)
+                p.fillRect(tile, 0, tile, tile, c2)
+                p.fillRect(0, tile, tile, tile, c2)
+            finally:
+                p.end()
+            brush = QBrush(pm)
+            cls._checker_brushes[tile] = brush
+        return brush
+
     def _draw_checkerboard(self, painter: QPainter, rect: QRectF, tile: int = 16) -> None:
-        c1 = QColor(34, 34, 38)
-        c2 = QColor(44, 44, 50)
-        painter.fillRect(rect, c1)
-        left = int(rect.left())
-        top = int(rect.top())
-        right = int(rect.right()) + 1
-        bottom = int(rect.bottom()) + 1
-        for y in range(top, bottom, tile):
-            row = (y - top) // tile
-            for x in range(left, right, tile):
-                col = (x - left) // tile
-                if (row + col) % 2 == 1:
-                    painter.fillRect(x, y, tile, tile, c2)
+        brush = self._get_checker_brush(tile)
+        painter.save()
+        try:
+            painter.setBrushOrigin(rect.topLeft())
+            painter.fillRect(rect, brush)
+        finally:
+            painter.restore()
 
     def paintEvent(self, event: QPaintEvent) -> None:
         t0 = time.perf_counter()

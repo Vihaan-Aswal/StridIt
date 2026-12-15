@@ -29,15 +29,18 @@ def plan_shm_frame_count(
     crop_h: int,
     desired_frames: int,
     max_bytes: int = MAX_SHM_CHUNK_BYTES,
+    *,
+    include_prefetch: bool = False,
 ) -> int:
     """Largest frame count whose SHM chunk buffers fit within ``max_bytes``.
 
     Per-frame layout (matte chunk buffers): input ``rgb24`` at ``crop_w * crop_h * 3``
-    bytes plus output ``gray8`` alpha at ``crop_w * crop_h`` bytes; the seed mask
+    bytes plus output ``gray8`` alpha at ``crop_w * crop_h`` bytes (plus an extra
+    ``rgb24`` prefetch buffer when ``include_prefetch=True``); the seed mask
     buffer (``crop_w * crop_h`` bytes, once per chunk) is accounted separately.
     Returns ``max(1, min(desired, (max_bytes - seed) // per_frame))`` so the
-    in+out+seed total never exceeds the cap for any returned count > 1; a single
-    frame is always returned (buffer creation then enforces the cap honestly).
+    in+out+seed(+prefetch) total never exceeds the cap for any returned count > 1;
+    a single frame is always returned (buffer creation then enforces the cap honestly).
     """
     if crop_w < 1 or crop_h < 1:
         raise BadInputError(f"Crop dimensions must be >= 1, got {crop_w}x{crop_h}")
@@ -45,7 +48,8 @@ def plan_shm_frame_count(
         raise BadInputError(f"desired_frames must be >= 1, got {desired_frames}")
     if max_bytes < 1:
         raise BadInputError(f"max_bytes must be >= 1, got {max_bytes}")
-    per_frame = crop_w * crop_h * (3 + 1)
+    bytes_per_px = (3 + 1 + 3) if include_prefetch else (3 + 1)
+    per_frame = crop_w * crop_h * bytes_per_px
     seed_bytes = crop_w * crop_h
     available = max_bytes - seed_bytes
     if available < per_frame:
@@ -120,16 +124,27 @@ class FrameDescriptor:
         )
 
 
-def read_shm_frame(desc: FrameDescriptor) -> bytes:
-    """Receiver-side helper: attach to ``desc.shm``, copy ``nbytes``, and close handle."""
+@contextlib.contextmanager
+def open_shm_frame(desc: FrameDescriptor) -> Any:
+    """Zero-copy context manager yielding a ``memoryview`` of ``desc.nbytes``."""
     shm = shared_memory.SharedMemory(name=desc.shm, create=False)
+    view: memoryview | None = None
     try:
         buf = shm.buf
         if buf is None:
             raise BadInputError(f"SharedMemory buffer unavailable for {desc.shm}")
-        return bytes(buf[: desc.nbytes])
+        view = buf[: desc.nbytes]
+        yield view
     finally:
+        if view is not None:
+            view.release()
         shm.close()
+
+
+def read_shm_frame(desc: FrameDescriptor) -> bytes:
+    """Receiver-side helper: attach to ``desc.shm``, copy ``nbytes``, and close handle."""
+    with open_shm_frame(desc) as view:
+        return bytes(view)
 
 
 class ShmSenderChannel:

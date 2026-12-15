@@ -13,11 +13,14 @@ from typing import Any
 from vmt.core.errors import BadInputError
 
 
-def _req_str(d: dict[str, Any], key: str) -> str:
+def req_str(d: dict[str, Any], key: str) -> str:
     val = d.get(key)
     if not isinstance(val, str) or not val.strip():
         raise BadInputError(f"IPC field '{key}' must be a non-empty string")
     return val
+
+
+_req_str = req_str
 
 
 def _opt_str(d: dict[str, Any], key: str) -> str | None:
@@ -29,11 +32,14 @@ def _opt_str(d: dict[str, Any], key: str) -> str | None:
     return val
 
 
-def _req_int(d: dict[str, Any], key: str) -> int:
+def req_int(d: dict[str, Any], key: str) -> int:
     val = d.get(key)
     if isinstance(val, bool) or not isinstance(val, int):
         raise BadInputError(f"IPC field '{key}' must be an integer")
     return val
+
+
+_req_int = req_int
 
 
 def _opt_int(d: dict[str, Any], key: str, default: int = 0) -> int:
