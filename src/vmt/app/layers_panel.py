@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QKeyEvent
 from PySide6.QtWidgets import (
     QColorDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -18,11 +19,14 @@ from PySide6.QtWidgets import (
 )
 
 from vmt.app.ui.icons import make_icon
+from vmt.app.ui.primitives import SectionDivider
 from vmt.app.ui.tokens import (
     ACCENT_PRIMARY,
     ACCENT_SUBTLE,
+    BG_ELEVATED,
     BG_HOVER,
     BORDER_DEFAULT,
+    RADIUS_LG,
     RADIUS_SM,
     SEMANTIC_WARNING,
     TEXT_MUTED,
@@ -59,6 +63,90 @@ def _color_hex(color_rgb: tuple[int, int, int]) -> str:
     return f"#{r:02x}{g:02x}{b:02x}"
 
 
+_STUDIO_SWATCH_PALETTE: tuple[tuple[int, int, int], ...] = (
+    (235, 55, 55),
+    (59, 130, 246),
+    (34, 197, 94),
+    (245, 158, 11),
+    (168, 85, 247),
+    (6, 182, 212),
+    (236, 72, 153),
+    (250, 204, 21),
+)
+
+
+class _InlineRenameEdit(QLineEdit):
+    """Compact inline rename editor: Enter/focus-out commits, Escape cancels."""
+
+    cancelled = Signal()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Escape:
+            self.cancelled.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+class _ColorSwatchPopover(QFrame):
+    """Dark frameless studio swatch popover with optional Custom color fallback."""
+
+    color_selected = Signal(object)  # tuple[int, int, int]
+
+    def __init__(
+        self,
+        current_rgb: tuple[int, int, int],
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.setObjectName("colorSwatchPopover")
+        self.setStyleSheet(
+            f"QFrame#colorSwatchPopover {{ background-color: {BG_ELEVATED}; "
+            f"border: 1px solid {BORDER_DEFAULT}; border-radius: {RADIUS_LG}px; }}"
+        )
+        self._current_rgb = current_rgb
+        self.swatch_buttons: list[QPushButton] = []
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(10, 10, 10, 8)
+        root.setSpacing(8)
+
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(6)
+        for idx, rgb in enumerate(_STUDIO_SWATCH_PALETTE):
+            btn = QPushButton(self)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.setFixedSize(22, 22)
+            is_cur = rgb == current_rgb
+            border = f"2px solid {TEXT_PRIMARY}" if is_cur else f"1px solid {BORDER_DEFAULT}"
+            btn.setStyleSheet(
+                f"QPushButton {{ background-color: {_color_hex(rgb)}; "
+                f"border: {border}; border-radius: 11px; padding: 0px; }}"
+            )
+            btn.clicked.connect(lambda _c=False, c=rgb: self._pick(c))
+            grid.addWidget(btn, idx // 4, idx % 4)
+            self.swatch_buttons.append(btn)
+        root.addLayout(grid)
+
+        self.custom_btn = QPushButton("Custom…", self)
+        self.custom_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.custom_btn.setProperty("variant", "ghost")
+        self.custom_btn.setFixedHeight(22)
+        self.custom_btn.clicked.connect(self._on_custom)
+        root.addWidget(self.custom_btn)
+
+    def _pick(self, rgb: tuple[int, int, int]) -> None:
+        self.color_selected.emit(rgb)
+        self.close()
+
+    def _on_custom(self) -> None:
+        chosen = QColorDialog.getColor(QColor(*self._current_rgb), self, "Layer Color")
+        if chosen.isValid():
+            self.color_selected.emit((chosen.red(), chosen.green(), chosen.blue()))
+        self.close()
+
+
 class _DoubleClickFilter(QObject):
     """Forward double-click on a layer name button to rename."""
 
@@ -84,56 +172,55 @@ class LayersPanel(QFrame):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setProperty("role", "card")
-        self.setMinimumHeight(104)
-        self.setMaximumHeight(148)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setMinimumHeight(86)
+        self.setMaximumHeight(140)
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(8, 6, 8, 6)
+        outer.setContentsMargins(8, 4, 8, 6)
         outer.setSpacing(4)
 
-        header = QHBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(4)
+        actions_host = QWidget(self)
+        actions_row = QHBoxLayout(actions_host)
+        actions_row.setContentsMargins(0, 0, 0, 0)
+        actions_row.setSpacing(2)
 
-        heading = QLabel("LAYERS", self)
-        heading.setProperty("role", "section-title")
-        header.addWidget(heading, stretch=1)
-
-        self.add_btn = QPushButton("+", self)
+        self.add_btn = QPushButton("", actions_host)
         self.add_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.add_btn.setToolTip("Add subject layer (Ctrl+Shift+N)")
         self.add_btn.setAccessibleName("Add subject layer")
-        self.add_btn.setFixedSize(24, 22)
+        self.add_btn.setFixedSize(22, 22)
         self.add_btn.setIcon(make_icon("plus", 13))
         self.add_btn.setIconSize(QSize(13, 13))
-        self.add_btn.setText("")
-        self.add_btn.setProperty("variant", "subtle")
+        self.add_btn.setProperty("variant", "ghost")
         self.add_btn.clicked.connect(lambda _checked=False: self.add_layer())
-        header.addWidget(self.add_btn)
+        actions_row.addWidget(self.add_btn)
 
-        self.rename_btn = QPushButton("", self)
+        self.rename_btn = QPushButton("", actions_host)
         self.rename_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.rename_btn.setToolTip("Rename active layer (F2)")
         self.rename_btn.setAccessibleName("Rename active layer")
-        self.rename_btn.setFixedSize(24, 22)
+        self.rename_btn.setFixedSize(22, 22)
         self.rename_btn.setIcon(make_icon("pencil", 12))
         self.rename_btn.setIconSize(QSize(12, 12))
-        self.rename_btn.setProperty("variant", "subtle")
+        self.rename_btn.setProperty("variant", "ghost")
         self.rename_btn.clicked.connect(self._on_rename_clicked)
-        header.addWidget(self.rename_btn)
+        actions_row.addWidget(self.rename_btn)
 
-        self.delete_btn = QPushButton("", self)
+        self.delete_btn = QPushButton("", actions_host)
         self.delete_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.delete_btn.setToolTip("Delete active layer")
         self.delete_btn.setAccessibleName("Delete active layer")
-        self.delete_btn.setFixedSize(24, 22)
+        self.delete_btn.setFixedSize(22, 22)
         self.delete_btn.setIcon(make_icon("trash", 12))
         self.delete_btn.setIconSize(QSize(12, 12))
-        self.delete_btn.setProperty("variant", "subtle")
+        self.delete_btn.setProperty("variant", "ghost")
         self.delete_btn.clicked.connect(lambda _checked=False: self.delete_layer())
-        header.addWidget(self.delete_btn)
-        outer.addLayout(header)
+        actions_row.addWidget(self.delete_btn)
+
+        outer.addWidget(
+            SectionDivider("Layers", top_hairline=True, action_widget=actions_host, parent=self)
+        )
 
         self._scroll = QScrollArea(self)
         self._scroll.setWidgetResizable(True)
@@ -153,6 +240,10 @@ class LayersPanel(QFrame):
         self._stale_counts: dict[int, int] = {}
         self._syncing: bool = False
         self._last_published_active: int = 1
+        self._active_rename_edit: _InlineRenameEdit | None = None
+        self._rename_obj_id: int | None = None
+        self._color_popover: _ColorSwatchPopover | None = None
+        self._row_layouts: dict[int, QHBoxLayout] = {}
         self.name_buttons: dict[int, QPushButton] = {}
         self.visibility_buttons: dict[int, QPushButton] = {}
         self.lock_buttons: dict[int, QPushButton] = {}
@@ -293,23 +384,72 @@ class LayersPanel(QFrame):
             self._last_published_active = self._active_obj_id
             self.active_changed.emit(self._active_obj_id)
 
-    def _on_rename_clicked(self) -> None:
-        layer = self.layer_by_id(self._active_obj_id)
-        if layer is None:
+    def start_inline_rename(self, obj_id: int | None = None) -> QLineEdit | None:
+        """Replace the target layer's name button with an inline QLineEdit."""
+        target = self._active_obj_id if obj_id is None else obj_id
+        layer = self.layer_by_id(target)
+        row_layout = self._row_layouts.get(target)
+        name_btn = self.name_buttons.get(target)
+        if layer is None or row_layout is None or name_btn is None:
+            return None
+        if self._active_rename_edit is not None:
+            self._cancel_inline_rename()
+
+        edit = _InlineRenameEdit(layer.name, name_btn.parentWidget())
+        edit.setFixedHeight(22)
+        edit.selectAll()
+        self._active_rename_edit = edit
+        self._rename_obj_id = target
+
+        idx = row_layout.indexOf(name_btn)
+        name_btn.setVisible(False)
+        row_layout.insertWidget(max(0, idx), edit, stretch=1)
+        edit.setFocus()
+
+        edit.returnPressed.connect(self._commit_inline_rename)
+        edit.editingFinished.connect(self._commit_inline_rename)
+        edit.cancelled.connect(self._cancel_inline_rename)
+        return edit
+
+    def _commit_inline_rename(self) -> None:
+        edit = self._active_rename_edit
+        target = self._rename_obj_id
+        if edit is None or target is None:
             return
-        text, ok = QInputDialog.getText(self, "Rename Layer", "Layer name:", text=layer.name)
-        if ok:
-            self.rename_layer(layer.obj_id, text)
+        text = edit.text()
+        self._active_rename_edit = None
+        self._rename_obj_id = None
+        if not self.rename_layer(target, text):
+            self._rebuild_rows()
+
+    def _cancel_inline_rename(self) -> None:
+        if self._active_rename_edit is None:
+            return
+        self._active_rename_edit = None
+        self._rename_obj_id = None
+        self._rebuild_rows()
+
+    def _on_rename_clicked(self) -> None:
+        self.start_inline_rename(self._active_obj_id)
 
     def _on_swatch_clicked(self, obj_id: int) -> None:
         layer = self.layer_by_id(obj_id)
+        swatch_btn = self.swatch_buttons.get(obj_id)
         if layer is None:
             return
-        chosen = QColorDialog.getColor(QColor(*layer.color_rgb), self, "Layer Color")
-        if chosen.isValid():
-            self.set_layer_color(obj_id, (chosen.red(), chosen.green(), chosen.blue()))
+        if self._color_popover is not None:
+            self._color_popover.close()
+        pop = _ColorSwatchPopover(layer.color_rgb, self)
+        pop.color_selected.connect(lambda rgb, oid=obj_id: self.set_layer_color(oid, rgb))
+        self._color_popover = pop
+        if swatch_btn is not None:
+            pos = swatch_btn.mapToGlobal(QPoint(0, swatch_btn.height() + 4))
+            pop.move(pos)
+        pop.show()
 
     def _rebuild_rows(self) -> None:
+        self._active_rename_edit = None
+        self._rename_obj_id = None
         while self._rows_layout.count() > 1:
             item = self._rows_layout.takeAt(0)
             if item is None:
@@ -317,6 +457,7 @@ class LayersPanel(QFrame):
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
+        self._row_layouts = {}
         self.name_buttons = {}
         self.visibility_buttons = {}
         self.lock_buttons = {}
@@ -341,6 +482,7 @@ class LayersPanel(QFrame):
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(6, 2, 4, 2)
             row_layout.setSpacing(4)
+            self._row_layouts[layer.obj_id] = row_layout
 
             swatch = QPushButton(row)
             swatch.setFocusPolicy(Qt.FocusPolicy.NoFocus)

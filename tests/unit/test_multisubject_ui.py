@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QColor, QImage, QMouseEvent
-from PySide6.QtWidgets import QApplication, QColorDialog, QInputDialog
+from PySide6.QtWidgets import QApplication, QColorDialog
 
 from vmt.app.export_dialog import ExportDialog
 from vmt.app.layers_panel import LayersPanel
@@ -153,8 +153,10 @@ def test_layers_panel_add_select_rename_vis_lock_color_delete(
         panel.name_buttons[1].click()  # active selection via row name button
         assert panel.active_obj_id() == 1
 
-        monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("Hero", True))
         panel.rename_btn.click()
+        assert panel._active_rename_edit is not None
+        panel._active_rename_edit.setText("Hero")
+        panel._active_rename_edit.returnPressed.emit()
         assert panel.layers()[0].name == "Hero"
         assert panel.rename_layer(1, "   ") is False  # blank rename rejected
 
@@ -168,6 +170,8 @@ def test_layers_panel_add_select_rename_vis_lock_color_delete(
 
         monkeypatch.setattr(QColorDialog, "getColor", lambda *a, **k: QColor(10, 20, 30))
         panel.swatch_buttons[3].click()
+        assert panel._color_popover is not None
+        panel._color_popover.custom_btn.click()
         assert panel.layers()[2].color_rgb == (10, 20, 30)
         assert "#0a141e" in panel.swatch_buttons[3].styleSheet()
 
@@ -185,7 +189,7 @@ def test_layers_panel_add_select_rename_vis_lock_color_delete(
         assert published  # layers_changed fired for real mutations
     finally:
         panel.close()
-    assert QInputDialog is not None and QColorDialog is not None  # patched classes exist
+    assert QColorDialog is not None  # patched class exists
 
 
 # -- Viewer multi-layer render + cache + locked block ---------------------------

@@ -300,3 +300,99 @@ def test_top_canvas_bar_no_clipping_in_brush_mode_at_1280x720(vmt_data_dir: Path
         assert bar.zoom_100_btn.geometry().right() <= bar.rect().right()
     finally:
         win.close()
+
+
+def test_layer3_pipeline_humanized_quality_and_refine_icon(vmt_data_dir: Path) -> None:
+    _ensure_app()
+    win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
+    try:
+        combo = win.tools_panel.matte_quality_combo
+        labels = [combo.itemText(i) for i in range(combo.count())]
+        data = [float(combo.itemData(i)) for i in range(combo.count())]
+        assert labels == ["Fast (720p)", "Balanced (1080p)", "Full Detail (Native)"]
+        assert data == pytest.approx([0.42, 0.94, 2.07])
+
+        # Refine Matte icon is always non-null across idle, active, and stale states
+        assert not win.tools_panel.refine_matte_btn.icon().isNull()
+        win.tools_panel.set_has_masks(True)
+        assert not win.tools_panel.refine_matte_btn.icon().isNull()
+        win.tools_panel.set_stale_matte_count(3)
+        assert not win.tools_panel.refine_matte_btn.icon().isNull()
+    finally:
+        win.close()
+
+
+def test_layer3_inline_rename_escape_and_swatch_popover() -> None:
+    _ensure_app()
+    from vmt.app.layers_panel import LayersPanel
+
+    panel = LayersPanel()
+    try:
+        # Escape cancels inline rename without mutating layer name
+        edit = panel.start_inline_rename(1)
+        assert edit is not None
+        edit.setText("ShouldNotSave")
+        esc = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+        edit.keyPressEvent(esc)
+        assert panel.layers()[0].name == "Subject 1"
+
+        # Clicking a swatch in the dark popover updates layer color directly
+        panel.swatch_buttons[1].click()
+        assert panel._color_popover is not None
+        panel._color_popover.swatch_buttons[2].click()
+        assert panel.layers()[0].color_rgb == (34, 197, 94)
+    finally:
+        panel.close()
+
+
+def test_layer3_inspector_tabs_humanized_fps_and_1280x720_fit(vmt_data_dir: Path) -> None:
+    app = _ensure_app()
+    win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
+    try:
+        win.inspector_panel.set_source_info(
+            {
+                "path": "D:/clips/hero.mov",
+                "codec": "prores",
+                "display_w": 1920,
+                "display_h": 1080,
+                "coded_w": 1920,
+                "coded_h": 1080,
+                "r_frame_rate": "24000/1001",
+                "avg_frame_rate": "24000/1001",
+                "vfr": False,
+                "frame_count": 120,
+                "duration_s": 5.0,
+                "pix_fmt": "yuv422p10le",
+                "bit_depth": 10,
+            }
+        )
+        assert win.inspector_panel._fields["fps"].text() == "23.98 fps"
+        assert win.inspector_panel._fields["frames"].text() == "120 frames · 5.00 s"
+        assert win.inspector_panel._fields["pix_fmt"].text() == "10-bit (yuv422p10le)"
+
+        win.inspector_panel.set_source_info(
+            {
+                "path": "D:/clips/pal.mp4",
+                "r_frame_rate": "25/1",
+                "avg_frame_rate": "25/1",
+                "vfr": False,
+                "frame_count": 50,
+                "duration_s": 2.0,
+                "pix_fmt": "yuv420p",
+                "bit_depth": 8,
+            }
+        )
+        assert win.inspector_panel._fields["fps"].text() == "25 fps"
+
+        win.resize(1280, 720)
+        win.show()
+        app.processEvents()
+        assert win.inspector_panel.inspector_tabs.current_key() == "edge"
+        info_btn = win.inspector_panel.inspector_tabs.button("info")
+        assert info_btn is not None
+        info_btn.click()
+        assert win.inspector_panel.inspector_tabs.current_key() == "info"
+        assert win.inspector_panel.height() > 0
+        assert win.pipeline_card.height() <= 180
+    finally:
+        win.close()

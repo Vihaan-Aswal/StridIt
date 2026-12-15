@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -14,15 +15,29 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from vmt.app.ui.icons import make_icon
-from vmt.app.ui.primitives import JumpSlider, SectionHeader, make_mono_font
-from vmt.app.ui.tokens import TEXT_SECONDARY
+from vmt.app.ui.primitives import Divider, JumpSlider, SegmentedControl, make_mono_font
+from vmt.app.ui.tokens import BG_SURFACE, BORDER_SUBTLE, TEXT_SECONDARY
 from vmt.core.errors import MessageKey, format_user_message
 from vmt.pipeline.compositing import EdgeSettings
+
+
+def _format_fps_display(r_fps: str, avg_fps: str, vfr: bool) -> str:
+    """Format rational FFprobe frame rate strings into clean editor labels."""
+    raw = avg_fps if vfr and avg_fps not in {"", "0/0", "N/A"} else r_fps
+    try:
+        val = float(Fraction(raw))
+        if val > 0.0:
+            base = f"{round(val)} fps" if abs(val - round(val)) < 1e-3 else f"{val:.2f} fps"
+            return f"{base} (VFR)" if vfr else base
+    except (ValueError, ZeroDivisionError):
+        pass
+    return f"{raw} (VFR)" if vfr else raw
 
 
 class InspectorPanel(QFrame):
@@ -33,54 +48,65 @@ class InspectorPanel(QFrame):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setObjectName("rightStudioDock")
         self.setProperty("role", "panel")
         self.setMinimumWidth(260)
+        self.setStyleSheet(
+            f"QFrame#rightStudioDock {{ background-color: {BG_SURFACE}; border: none; "
+            f"border-left: 1px solid {BORDER_SUBTLE}; border-radius: 0px; }}"
+        )
 
         self._outer = QVBoxLayout(self)
-        self._outer.setContentsMargins(6, 6, 6, 6)
-        self._outer.setSpacing(6)
+        self._outer.setContentsMargins(0, 0, 0, 0)
+        self._outer.setSpacing(0)
 
         # Optional dock slots populated by MainWindow (Pipeline pinned top, Layers middle)
         self._dock_top_slot = QVBoxLayout()
         self._dock_top_slot.setContentsMargins(0, 0, 0, 0)
-        self._dock_top_slot.setSpacing(6)
+        self._dock_top_slot.setSpacing(0)
         self._outer.addLayout(self._dock_top_slot)
+
+        self._outer.addWidget(Divider(Qt.Orientation.Horizontal, self))
+
+        # 2-Tab Segmented Inspector Header (solves 1280x720 vertical clipping cleanly)
+        tab_row = QHBoxLayout()
+        tab_row.setContentsMargins(8, 6, 8, 4)
+        tab_row.setSpacing(6)
+
+        self.inspector_tabs = SegmentedControl(
+            [("edge", "Edge Finishing"), ("info", "Clip Info")],
+            default_key="edge",
+            button_height=22,
+            accent_active=False,
+            parent=self,
+        )
+        self.inspector_tabs.changed.connect(self._on_inspector_tab_changed)
+        tab_row.addWidget(self.inspector_tabs)
+        tab_row.addStretch(1)
+
+        self.reset_edge_btn = QPushButton("Reset", self)
+        self.reset_edge_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.reset_edge_btn.setIcon(make_icon("rotate-ccw", 12, TEXT_SECONDARY))
+        self.reset_edge_btn.setIconSize(QSize(12, 12))
+        self.reset_edge_btn.setProperty("variant", "ghost")
+        self.reset_edge_btn.setFixedHeight(22)
+        self.reset_edge_btn.setToolTip("Reset Edge Finishing to defaults")
+        self.reset_edge_btn.clicked.connect(self.reset_edge_settings)
+        tab_row.addWidget(self.reset_edge_btn)
+        self._outer.addLayout(tab_row)
 
         self._scroll = QScrollArea(self)
         self._scroll.setWidgetResizable(True)
         self._scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
-        content = QWidget(self._scroll)
-        content_layout = QVBoxLayout(content)
-        content_layout.setContentsMargins(2, 2, 2, 2)
-        content_layout.setSpacing(8)
+        self._inspector_stack = QStackedWidget(self._scroll)
 
-        # Edge Finishing card (always visible at top of scrollable Inspector)
-        edge_card = QFrame(content)
-        edge_card.setProperty("role", "card")
-        edge_layout = QVBoxLayout(edge_card)
-        edge_layout.setContentsMargins(8, 8, 8, 8)
+        # Page 0: Edge Finishing (flat hairline section, zero nested card box)
+        edge_page = QWidget(self._inspector_stack)
+        edge_layout = QVBoxLayout(edge_page)
+        edge_layout.setContentsMargins(8, 4, 8, 8)
         edge_layout.setSpacing(6)
-
-        edge_hdr_row = QHBoxLayout()
-        edge_hdr_row.setContentsMargins(0, 0, 0, 0)
-        edge_hdr_row.setSpacing(4)
-        edge_hdr = QLabel("EDGE FINISHING", edge_card)
-        edge_hdr.setProperty("role", "section-title")
-        edge_hdr_row.addWidget(edge_hdr)
-        edge_hdr_row.addStretch(1)
-
-        self.reset_edge_btn = QPushButton("Reset", edge_card)
-        self.reset_edge_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.reset_edge_btn.setIcon(make_icon("rotate-ccw", 12, TEXT_SECONDARY))
-        self.reset_edge_btn.setIconSize(QSize(12, 12))
-        self.reset_edge_btn.setProperty("variant", "subtle")
-        self.reset_edge_btn.setFixedHeight(20)
-        self.reset_edge_btn.setToolTip("Reset Edge Finishing to defaults")
-        self.reset_edge_btn.clicked.connect(self.reset_edge_settings)
-        edge_hdr_row.addWidget(self.reset_edge_btn)
-        edge_layout.addLayout(edge_hdr_row)
 
         mono = make_mono_font(8)
 
@@ -95,9 +121,9 @@ class InspectorPanel(QFrame):
         ) -> tuple[QLabel, JumpSlider]:
             hdr = QHBoxLayout()
             hdr.setContentsMargins(0, 0, 0, 0)
-            name_lbl = QLabel(label_text, edge_card)
+            name_lbl = QLabel(label_text, edge_page)
             name_lbl.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
-            val_lbl = QLabel(initial_txt, edge_card)
+            val_lbl = QLabel(initial_txt, edge_page)
             val_lbl.setFont(mono)
             val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             hdr.addWidget(name_lbl)
@@ -107,7 +133,7 @@ class InspectorPanel(QFrame):
 
             slider = JumpSlider(
                 Qt.Orientation.Horizontal,
-                edge_card,
+                edge_page,
                 default_value=default_v,
                 neutral_value=neutral_v,
             )
@@ -126,40 +152,40 @@ class InspectorPanel(QFrame):
             "Gamma", 25, 400, 100, "1.00", neutral_v=100
         )
 
-        self.defringe_check = QCheckBox("De-fringe Preview", edge_card)
+        self.defringe_check = QCheckBox("De-fringe Preview", edge_page)
         self.defringe_check.setToolTip(
             "Estimate clean foreground colors in Checker / Green / Magenta BG modes (CPU-only)."
         )
         self.defringe_check.stateChanged.connect(self._on_edge_control_changed)
         edge_layout.addWidget(self.defringe_check)
 
-        self._edge_card = edge_card
-        content_layout.addWidget(edge_card)
+        # Warnings section (hidden completely when zero warnings)
+        self._warnings_container = QWidget(edge_page)
+        self._warnings_layout = QVBoxLayout(self._warnings_container)
+        self._warnings_layout.setContentsMargins(0, 4, 0, 0)
+        self._warnings_layout.setSpacing(4)
+        self._warnings_container.setVisible(False)
+        edge_layout.addWidget(self._warnings_container)
+        edge_layout.addStretch(1)
 
-        # Collapsible Clip Metadata card
-        meta_card = QFrame(content)
-        meta_card.setProperty("role", "card")
-        meta_outer = QVBoxLayout(meta_card)
-        meta_outer.setContentsMargins(8, 6, 8, 8)
-        meta_outer.setSpacing(4)
+        self._edge_card = edge_page
+        self._inspector_stack.addWidget(edge_page)
 
-        self.clip_meta_header = SectionHeader("Clip Metadata", collapsed=False, parent=meta_card)
-        meta_outer.addWidget(self.clip_meta_header)
-
-        self._meta_body = QWidget(meta_card)
+        # Page 1: Clip Info (flat humanized metadata form)
+        self._meta_body = QWidget(self._inspector_stack)
         self._form = QFormLayout(self._meta_body)
-        self._form.setContentsMargins(0, 2, 0, 0)
-        self._form.setSpacing(4)
+        self._form.setContentsMargins(8, 4, 8, 8)
+        self._form.setSpacing(5)
         self._form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
         self._form.setFormAlignment(Qt.AlignmentFlag.AlignTop)
         self._fields: dict[str, QLabel] = {}
         for key, label_text in (
             ("file", "File"),
             ("codec", "Codec"),
-            ("resolution", "Display"),
+            ("resolution", "Resolution"),
             ("fps", "Frame rate"),
-            ("frames", "Frames"),
-            ("pix_fmt", "Pixel fmt"),
+            ("frames", "Duration"),
+            ("pix_fmt", "Color"),
             ("timecode", "Timecode"),
             ("audio", "Audio"),
         ):
@@ -168,22 +194,9 @@ class InspectorPanel(QFrame):
             val_label.setStyleSheet("font-size: 11px;")
             self._fields[key] = val_label
             self._form.addRow(f"{label_text}:", val_label)
-        meta_outer.addWidget(self._meta_body)
+        self._inspector_stack.addWidget(self._meta_body)
 
-        self.clip_meta_header.toggled.connect(self._on_clip_meta_toggled)
-        content_layout.addWidget(meta_card)
-
-        # Warnings section (hidden completely when zero warnings)
-        self._warnings_container = QWidget(content)
-        self._warnings_layout = QVBoxLayout(self._warnings_container)
-        self._warnings_layout.setContentsMargins(0, 0, 0, 0)
-        self._warnings_layout.setSpacing(4)
-        self._warnings_container.setVisible(False)
-        content_layout.addWidget(self._warnings_container)
-
-        content_layout.addStretch(1)
-
-        self._scroll.setWidget(content)
+        self._scroll.setWidget(self._inspector_stack)
         self._outer.addWidget(self._scroll, stretch=1)
 
         self.warning_texts: list[str] = []
@@ -191,28 +204,31 @@ class InspectorPanel(QFrame):
         self.clear()
 
     def attach_studio_sections(self, pipeline_card: QWidget, layers_panel: QWidget) -> None:
-        """Mount the pinned Pipeline Card and compact Layers Panel above the Inspector."""
+        """Mount the pinned Pipeline section and compact Layers section above the Inspector."""
         self._dock_top_slot.addWidget(pipeline_card)
         self._dock_top_slot.addWidget(layers_panel)
 
-    def _on_clip_meta_toggled(self, expanded: bool) -> None:
+    def _on_inspector_tab_changed(self, key: str) -> None:
+        is_info = key == "info"
+        self._inspector_stack.setCurrentIndex(1 if is_info else 0)
+        self.reset_edge_btn.setVisible(not is_info)
         self._user_toggled_meta = True
-        self._meta_body.setVisible(expanded)
-        self.clip_meta_toggled.emit(not expanded)
+        self.clip_meta_toggled.emit(not is_info)
 
     def set_clip_meta_collapsed(self, collapsed: bool, *, user_initiated: bool = False) -> None:
         if user_initiated:
             self._user_toggled_meta = True
-        self.clip_meta_header.blockSignals(True)
-        self.clip_meta_header.set_collapsed(collapsed)
-        self.clip_meta_header.blockSignals(False)
-        self._meta_body.setVisible(not collapsed)
+        target = "edge" if collapsed else "info"
+        self.inspector_tabs.set_current(target, emit=False)
+        self._inspector_stack.setCurrentIndex(0 if collapsed else 1)
+        self.reset_edge_btn.setVisible(collapsed)
 
     def apply_responsive_collapse(self, window_height: int) -> None:
-        """Auto-collapse Clip Metadata when window height < 820 px unless user toggled it."""
+        """Keep Edge Finishing active by default on compact heights unless user switched tabs."""
         if self._user_toggled_meta:
             return
-        self.set_clip_meta_collapsed(window_height < 820, user_initiated=False)
+        if window_height < 820:
+            self.set_clip_meta_collapsed(True, user_initiated=False)
 
     def set_clip_loaded(self, loaded: bool) -> None:
         """Dim/disable Edge Finishing controls in Empty State when no clip is open."""
@@ -261,16 +277,15 @@ class InspectorPanel(QFrame):
         r_fps = str(info.get("r_frame_rate", "0/0"))
         avg_fps = str(info.get("avg_frame_rate", r_fps))
         vfr = bool(info.get("vfr", False))
-        fps_str = f"{avg_fps} (VFR, r={r_fps})" if vfr else r_fps
-        self._fields["fps"].setText(fps_str)
+        self._fields["fps"].setText(_format_fps_display(r_fps, avg_fps, vfr))
 
         frames = int(info.get("frame_count", 0))
         dur = float(info.get("duration_s", 0.0))
-        self._fields["frames"].setText(f"{frames} ({dur:.2f} s)")
+        self._fields["frames"].setText(f"{frames} frames · {dur:.2f} s")
 
         pix = str(info.get("pix_fmt", "unknown"))
         depth = int(info.get("bit_depth", 8))
-        self._fields["pix_fmt"].setText(f"{pix} ({depth}-bit)")
+        self._fields["pix_fmt"].setText(f"{depth}-bit ({pix})")
 
         tc = info.get("timecode")
         self._fields["timecode"].setText(str(tc) if tc else "None")

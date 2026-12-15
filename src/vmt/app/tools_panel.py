@@ -20,16 +20,17 @@ from vmt.app.ui.primitives import (
     Divider,
     IconToolButton,
     JumpSlider,
+    SectionDivider,
     SegmentedControl,
     install_wheel_guard,
     make_mono_font,
 )
 from vmt.app.ui.tokens import (
-    BG_ELEVATED,
     BG_SURFACE,
     BORDER_SUBTLE,
-    SEMANTIC_WARNING,
+    TEXT_PRIMARY,
     TEXT_SECONDARY,
+    TEXT_WARNING,
 )
 from vmt.app.viewer import ToolMode
 
@@ -258,31 +259,30 @@ class TopCanvasBar(QFrame):
 
 
 class PipelineCard(QFrame):
-    """Pinned top card in the Right Studio Dock (~115 px, never scrolls away)."""
+    """Flat pinned top section in the Right Studio Dock (~130 px, never scrolls away)."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setProperty("role", "card")
+        self.setFrameShape(QFrame.Shape.NoFrame)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(6)
+        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setSpacing(5)
 
-        heading = QLabel("PIPELINE", self)
-        heading.setProperty("role", "section-title")
-        layout.addWidget(heading)
+        layout.addWidget(SectionDivider("Pipeline", top_hairline=False, parent=self))
 
-        # Row 1: Segmented Track Pill (◀ | Track (T) | ▶)
+        # Row 1: Cohesive Track Row (◀ | Track (T) | ▶) with crisp icon contrast
         track_row = QHBoxLayout()
         track_row.setContentsMargins(0, 0, 0, 0)
-        track_row.setSpacing(4)
+        track_row.setSpacing(2)
 
         self.track_backward_btn = QToolButton(self)
         self.track_backward_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.track_backward_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.track_backward_btn.setProperty("variant", "ghost")
         self.track_backward_btn.setText("◀")
-        self.track_backward_btn.setIcon(make_icon("track-back", 14))
+        self.track_backward_btn.setIcon(make_icon("track-back", 14, TEXT_PRIMARY))
         self.track_backward_btn.setIconSize(QSize(14, 14))
-        self.track_backward_btn.setFixedSize(28, 28)
+        self.track_backward_btn.setFixedSize(26, 26)
         self.track_backward_btn.setToolTip(
             "Track Backward from current frame (Shift+T) — stops at locked keys / scene cuts"
         )
@@ -291,7 +291,7 @@ class PipelineCard(QFrame):
         self.track_btn = QPushButton("Track (T)", self)
         self.track_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.track_btn.setProperty("variant", "primary")
-        self.track_btn.setFixedHeight(28)
+        self.track_btn.setFixedHeight(26)
         self.track_btn.setToolTip(
             "Smart bidirectional track from current frame across active I/O range "
             "(or full clip), stopping at locked keys / scene cuts"
@@ -301,10 +301,11 @@ class PipelineCard(QFrame):
         self.track_forward_btn = QToolButton(self)
         self.track_forward_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.track_forward_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.track_forward_btn.setProperty("variant", "ghost")
         self.track_forward_btn.setText("▶")
-        self.track_forward_btn.setIcon(make_icon("track-forward", 14))
+        self.track_forward_btn.setIcon(make_icon("track-forward", 14, TEXT_PRIMARY))
         self.track_forward_btn.setIconSize(QSize(14, 14))
-        self.track_forward_btn.setFixedSize(28, 28)
+        self.track_forward_btn.setFixedSize(26, 26)
         self.track_forward_btn.setToolTip(
             "Track Forward from current frame (Alt+T) — stops at locked keys / scene cuts"
         )
@@ -317,29 +318,32 @@ class PipelineCard(QFrame):
         self.cancel_track_btn.setVisible(False)
         layout.addWidget(self.cancel_track_btn)
 
-        # Row 2: Full-width Quality selector (never clips Standard (0.42 MP) + chevron)
+        # Row 2: Full-width humanized Quality selector (preserving 0.42/0.94/2.07 data)
         self.matte_quality_combo = QComboBox(self)
-        self.matte_quality_combo.addItem("Standard (0.42 MP)", 0.42)
-        self.matte_quality_combo.addItem("High (0.94 MP)", 0.94)
-        self.matte_quality_combo.addItem("Ultra (2.07 MP)", 2.07)
+        self.matte_quality_combo.addItem("Fast (720p)", 0.42)
+        self.matte_quality_combo.addItem("Balanced (1080p)", 0.94)
+        self.matte_quality_combo.addItem("Full Detail (Native)", 2.07)
         install_wheel_guard(self.matte_quality_combo)
         layout.addWidget(self.matte_quality_combo)
 
-        # Row 3: Full-width Refine Matte CTA
+        # Row 3: Full-width Refine Matte CTA with crisp icon contrast
         self.refine_matte_btn = QPushButton("Refine Matte", self)
         self.refine_matte_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.refine_matte_btn.setIcon(make_icon("sparkles", 13, TEXT_PRIMARY))
+        self.refine_matte_btn.setIconSize(QSize(13, 13))
         self.refine_matte_btn.setFixedHeight(26)
         self.refine_matte_btn.setToolTip("Refine Final Quality matte for active layer (Ctrl+R)")
         layout.addWidget(self.refine_matte_btn)
 
-        # Row 3: Compact secondary matting actions
+        # Row 4: Compact ghost secondary matting actions
         sec_row = QHBoxLayout()
         sec_row.setContentsMargins(0, 0, 0, 0)
         sec_row.setSpacing(4)
 
         self.refine_all_layers_btn = QPushButton("Refine All", self)
         self.refine_all_layers_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.refine_all_layers_btn.setFixedHeight(24)
+        self.refine_all_layers_btn.setProperty("variant", "ghost")
+        self.refine_all_layers_btn.setFixedHeight(22)
         self.refine_all_layers_btn.setToolTip(
             "Refine Final Quality mattes for all visible, unlocked layers (sequentially)"
         )
@@ -347,7 +351,8 @@ class PipelineCard(QFrame):
 
         self.preview_matte_btn = QPushButton("Preview Matte (24f)", self)
         self.preview_matte_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.preview_matte_btn.setFixedHeight(24)
+        self.preview_matte_btn.setProperty("variant", "ghost")
+        self.preview_matte_btn.setFixedHeight(22)
         self.preview_matte_btn.setToolTip(
             "Preview Final Quality matting on 24 frames starting from current frame (FR-F05)"
         )
@@ -571,6 +576,9 @@ class ToolsPanel(QFrame):
             self.refine_matte_btn.setProperty("variant", "primary" if flag else "")
             self.refine_matte_btn.style().unpolish(self.refine_matte_btn)
             self.refine_matte_btn.style().polish(self.refine_matte_btn)
+            self.refine_matte_btn.setIcon(
+                make_icon("sparkles", 13, "#FFFFFF" if flag else TEXT_PRIMARY)
+            )
 
     def set_stale_matte_count(self, count: int) -> None:
         """Surface stale-matte count on the Refine Matte CTA."""
@@ -591,9 +599,10 @@ class ToolsPanel(QFrame):
             )
             self.refine_matte_btn.style().unpolish(self.refine_matte_btn)
             self.refine_matte_btn.style().polish(self.refine_matte_btn)
-            self.refine_matte_btn.setIcon(
-                make_icon("sparkles", 13, SEMANTIC_WARNING if is_stale else BG_ELEVATED)
+            icon_color = (
+                TEXT_WARNING if is_stale else ("#FFFFFF" if self._has_masks else TEXT_PRIMARY)
             )
+            self.refine_matte_btn.setIcon(make_icon("sparkles", 13, icon_color))
 
     def set_ai_enabled(self, enabled: bool, reason: str | None = None) -> None:
         self._ai_enabled = enabled
