@@ -244,15 +244,15 @@ def test_marker_export_dialog_counts_and_empty_guard() -> None:
     dialog = MarkerExportDialog(_sample_markers())
     assert dialog.selected_format() == "edl"
     assert dialog.marker_count() == 3
-    assert dialog.count_label.text() == "3 marker(s) selected"
-    assert "(1)" in dialog.scene_cuts_check.text()
-    assert "(1)" in dialog.flicker_check.text()
-    assert "(1)" in dialog.locked_check.text()
+    assert dialog.count_label.text() == "3 markers selected"
+    assert dialog.scene_cuts_pill.text() == "1"
+    assert dialog.flicker_pill.text() == "1"
+    assert dialog.locked_pill.text() == "1"
 
     dialog.flicker_check.setChecked(False)
     assert dialog.marker_count() == 2
     assert dialog.selected_kinds() == ("scene_cut", "locked")
-    assert "2 marker(s) selected" in dialog.count_label.text()
+    assert dialog.count_label.text() == "2 markers selected"
 
     dialog.format_combo.setCurrentIndex(dialog.format_combo.findData("xml"))
     assert dialog.selected_format() == "xml"

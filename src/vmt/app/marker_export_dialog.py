@@ -14,16 +14,33 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialogButtonBox,
     QFormLayout,
+    QHBoxLayout,
     QLabel,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
-from vmt.app.ui.dialogs_base import StyledDialog
-from vmt.app.ui.primitives import install_wheel_guard
+from vmt.app.ui.dialogs_base import DialogFooter, DialogHeader, StyledDialog
+from vmt.app.ui.primitives import SectionDivider, StatusPill, install_wheel_guard, make_mono_font
+from vmt.app.ui.tokens import TEXT_SECONDARY
 from vmt.pipeline.markers import MarkerKind, TimelineMarker, filter_markers
 
 MarkerExportFormat = Literal["edl", "xml"]
+
+
+class _FooterButtonBoxShim:
+    """Compatibility shim exposing ``.button(StandardButton.Ok)`` for existing tests."""
+
+    def __init__(self, footer: DialogFooter) -> None:
+        self._footer = footer
+
+    def button(self, which: QDialogButtonBox.StandardButton) -> QPushButton | None:
+        if which == QDialogButtonBox.StandardButton.Ok:
+            return self._footer.confirm_btn
+        if which == QDialogButtonBox.StandardButton.Cancel:
+            return self._footer.cancel_btn
+        return None
 
 
 class MarkerExportDialog(StyledDialog):
@@ -37,11 +54,28 @@ class MarkerExportDialog(StyledDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Export Markers")
-        self.setMinimumWidth(360)
+        self.setMinimumWidth(420)
         self._markers: list[TimelineMarker] = list(markers)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(10)
+
+        layout.addWidget(
+            DialogHeader(
+                "Export Timeline Markers",
+                subtitle=(
+                    "Export scene cuts, flicker flags, and locked keyframes for DaVinci Resolve."
+                ),
+                icon_name="flag",
+                parent=self,
+            )
+        )
+
+        layout.addWidget(SectionDivider("Format", top_hairline=False, parent=self))
         form = QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setSpacing(6)
 
         self.format_combo = QComboBox(self)
         self.format_combo.addItem("CMX 3600 EDL (.edl)", "edl")
@@ -50,35 +84,61 @@ class MarkerExportDialog(StyledDialog):
         form.addRow("Format:", self.format_combo)
         layout.addLayout(form)
 
+        layout.addWidget(SectionDivider("Marker Types", top_hairline=True, parent=self))
+
         n_cuts = sum(1 for m in self._markers if m.kind == "scene_cut")
         n_flicker = sum(1 for m in self._markers if m.kind == "flicker")
         n_locked = sum(1 for m in self._markers if m.kind == "locked")
 
-        self.scene_cuts_check = QCheckBox(f"Scene Cuts ({n_cuts})", self)
-        self.scene_cuts_check.setChecked(True)
-        layout.addWidget(self.scene_cuts_check)
+        mono = make_mono_font(8)
 
-        self.flicker_check = QCheckBox(f"Flagged Flicker ({n_flicker})", self)
-        self.flicker_check.setChecked(True)
-        layout.addWidget(self.flicker_check)
+        def _marker_row(
+            label: str, count: int, active_variant: str
+        ) -> tuple[QCheckBox, StatusPill]:
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(8)
+            chk = QCheckBox(label, self)
+            chk.setChecked(True)
+            pill = StatusPill(
+                str(count),
+                variant=active_variant if count > 0 else "neutral",
+                parent=self,
+            )
+            pill.setFont(mono)
+            row.addWidget(chk)
+            row.addStretch(1)
+            row.addWidget(pill)
+            layout.addLayout(row)
+            return chk, pill
 
-        self.locked_check = QCheckBox(f"Locked Keyframes ({n_locked})", self)
-        self.locked_check.setChecked(True)
-        layout.addWidget(self.locked_check)
+        self.scene_cuts_check, self.scene_cuts_pill = _marker_row("Scene Cuts", n_cuts, "accent")
+        self.flicker_check, self.flicker_pill = _marker_row("Flagged Flicker", n_flicker, "warning")
+        self.locked_check, self.locked_pill = _marker_row("Locked Keyframes", n_locked, "accent")
+
+        self.empty_notice = QLabel(
+            "Add locked keyframes or flag frames on the timeline to export markers.",
+            self,
+        )
+        self.empty_notice.setProperty("callout", "warning")
+        self.empty_notice.setWordWrap(True)
+        self.empty_notice.setVisible(len(self._markers) == 0)
+        layout.addWidget(self.empty_notice)
 
         self.count_label = QLabel("", self)
+        self.count_label.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
         layout.addWidget(self.count_label)
 
-        self._buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+        self.footer = DialogFooter(
+            confirm_text="Export Markers…",
+            cancel_text="Cancel",
+            primary=True,
             parent=self,
         )
-        ok_btn = self._buttons.button(QDialogButtonBox.StandardButton.Ok)
-        if ok_btn is not None:
-            ok_btn.setProperty("variant", "primary")
-        self._buttons.accepted.connect(self._on_accept)
-        self._buttons.rejected.connect(self.reject)
-        layout.addWidget(self._buttons)
+        self.footer.confirmed.connect(self._on_accept)
+        self.footer.cancelled.connect(self.reject)
+        self._buttons = _FooterButtonBoxShim(self.footer)
+        layout.addWidget(self.footer)
 
         for check in (self.scene_cuts_check, self.flicker_check, self.locked_check):
             check.toggled.connect(self._refresh_count)
@@ -115,10 +175,13 @@ class MarkerExportDialog(StyledDialog):
 
     def _refresh_count(self, *_args: object) -> None:
         count = self.marker_count()
-        self.count_label.setText(f"{count} marker(s) selected")
-        ok_button = self._buttons.button(QDialogButtonBox.StandardButton.Ok)
-        if ok_button is not None:
-            ok_button.setEnabled(count > 0)
+        if len(self._markers) == 0:
+            self.count_label.setText("No markers available")
+        elif count == 1:
+            self.count_label.setText("1 marker selected")
+        else:
+            self.count_label.setText(f"{count} markers selected")
+        self.footer.confirm_btn.setEnabled(count > 0)
 
     def _on_accept(self) -> None:
         if self.marker_count() <= 0:

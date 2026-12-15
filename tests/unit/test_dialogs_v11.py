@@ -161,3 +161,83 @@ def test_zero_stock_qmessagebox_calls_in_app() -> None:
         if "QMessageBox" in text:
             hits.append(str(py_file.relative_to(repo)))
     assert hits == [], f"Stock QMessageBox found in: {hits}"
+
+
+def test_layer5_export_dialog_segmented_mode_and_tokens(tmp_path: Path) -> None:
+    _ensure_app()
+    info = {
+        "path": str(tmp_path / "clip.mp4"),
+        "display_w": 1920,
+        "display_h": 1080,
+        "frame_count": 48,
+        "r_frame_rate": "24/1",
+    }
+    dlg = ExportDialog(info, default_dir=tmp_path / "exports", reserve_bytes=0)
+    try:
+        assert dlg.mode_segmented.current_key() == "matte"
+        comp_btn = dlg.mode_segmented.button("composite")
+        assert comp_btn is not None
+        comp_btn.click()
+        assert dlg.selected_mode() == "composite"
+        assert "#4a1e1e" not in dlg.space_banner.styleSheet()
+        assert "#b0b5be" not in dlg.preset_desc_label.styleSheet()
+    finally:
+        dlg.close()
+
+
+def test_layer5_queue_dialog_stacked_empty_state_and_human_labels(tmp_path: Path) -> None:
+    _ensure_app()
+    from PySide6.QtWidgets import QLabel
+
+    from vmt.app.controllers.batch_controller import BatchController
+    from vmt.app.queue_dialog import QueueDialog
+    from vmt.pipeline.batch_queue import BatchJob, BatchQueueStore
+
+    store = BatchQueueStore(tmp_path / "queue.json")
+    ctrl = BatchController(win=None, store=store)
+    dlg = QueueDialog(None, ctrl)
+    try:
+        # 0 jobs -> stacked empty state active (index 0)
+        assert dlg.content_stack.currentIndex() == 0
+        assert not dlg.cancel_queue_btn.isEnabled()
+
+        # Add 1 job -> swaps to styled table (index 1) with human preset label
+        store.add_job(
+            BatchJob(
+                project_path=str(tmp_path / "shot.stridit"),
+                label="shot_01",
+                preset_id="prores422hq_gray",
+                output_dir=str(tmp_path / "out"),
+            )
+        )
+        dlg.refresh()
+        assert dlg.content_stack.currentIndex() == 1
+        preset_widget = dlg.table.cellWidget(0, 2)
+        assert isinstance(preset_widget, QLabel)
+        assert "ProRes 422 HQ" in preset_widget.text()
+        assert "prores422hq_gray" not in preset_widget.text()
+    finally:
+        dlg.close()
+
+
+def test_layer5_marker_export_dialog_pluralization_and_empty_guidance() -> None:
+    _ensure_app()
+    from vmt.app.marker_export_dialog import MarkerExportDialog
+    from vmt.pipeline.markers import build_markers
+
+    empty_dlg = MarkerExportDialog([])
+    try:
+        assert empty_dlg.count_label.text() == "No markers available"
+        assert not empty_dlg.empty_notice.isHidden()
+        assert empty_dlg.footer.confirm_btn.text() == "Export Markers…"
+        assert not empty_dlg.footer.confirm_btn.isEnabled()
+    finally:
+        empty_dlg.close()
+
+    one_dlg = MarkerExportDialog(build_markers(locked_frames=[10]))
+    try:
+        assert one_dlg.count_label.text() == "1 marker selected"
+        assert one_dlg.empty_notice.isHidden()
+        assert one_dlg.footer.confirm_btn.isEnabled()
+    finally:
+        one_dlg.close()
