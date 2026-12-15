@@ -9,8 +9,8 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QDialog,
     QHBoxLayout,
+    QHeaderView,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from vmt.app.ui.dialogs_base import StyledDialog
 from vmt.core.identity import APP_NAME
 from vmt.pipeline.batch_queue import BatchJob
 
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
     from vmt.app.controllers.batch_controller import BatchController
 
 
-class QueueDialog(QDialog):
+class QueueDialog(StyledDialog):
     """Non-modal dialog listing batch jobs and driving queue controls."""
 
     def __init__(self, parent: QWidget | None, batch_controller: BatchController) -> None:
@@ -37,6 +38,30 @@ class QueueDialog(QDialog):
         self._store = batch_controller.store
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        # Top Toolbar: queue-level actions
+        top_bar = QHBoxLayout()
+        top_bar.setSpacing(6)
+        self.start_btn = QPushButton("Start Queue", self)
+        self.start_btn.setProperty("variant", "primary")
+        self.start_btn.clicked.connect(self._ctrl.start_queue)
+        self.cancel_current_btn = QPushButton("Cancel Current", self)
+        self.cancel_current_btn.clicked.connect(self._ctrl.cancel_current)
+        self.cancel_queue_btn = QPushButton("Cancel Queue", self)
+        self.cancel_queue_btn.setProperty("variant", "danger")
+        self.cancel_queue_btn.clicked.connect(self._ctrl.cancel_all)
+        top_bar.addWidget(self.start_btn)
+        top_bar.addWidget(self.cancel_current_btn)
+        top_bar.addWidget(self.cancel_queue_btn)
+        top_bar.addStretch(1)
+        self.clear_finished_btn = QPushButton("Clear Finished", self)
+        self.clear_finished_btn.setProperty("variant", "subtle")
+        self.clear_finished_btn.clicked.connect(self._on_clear_finished)
+        top_bar.addWidget(self.clear_finished_btn)
+        layout.addLayout(top_bar)
+
         self.table = QTableWidget(0, 6, self)
         self.table.setHorizontalHeaderLabels(
             ["Label / Project", "Mode", "Preset", "Status", "Progress (%)", "Notes / Error"]
@@ -45,15 +70,18 @@ class QueueDialog(QDialog):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
-        layout.addWidget(self.table)
+        hdr = self.table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.table, stretch=1)
 
+        # Row / Selection Footer
         btn_row = QHBoxLayout()
-        self.start_btn = QPushButton("Start Queue", self)
-        self.start_btn.clicked.connect(self._ctrl.start_queue)
-        self.cancel_current_btn = QPushButton("Cancel Current", self)
-        self.cancel_current_btn.clicked.connect(self._ctrl.cancel_current)
-        self.cancel_queue_btn = QPushButton("Cancel Queue", self)
-        self.cancel_queue_btn.clicked.connect(self._ctrl.cancel_all)
+        btn_row.setSpacing(6)
         self.move_up_btn = QPushButton("Move Up", self)
         self.move_up_btn.clicked.connect(self._on_move_up)
         self.move_down_btn = QPushButton("Move Down", self)
@@ -62,25 +90,20 @@ class QueueDialog(QDialog):
         self.retry_btn.clicked.connect(self._on_retry)
         self.remove_btn = QPushButton("Remove", self)
         self.remove_btn.clicked.connect(self._on_remove)
-        self.clear_finished_btn = QPushButton("Clear Finished", self)
-        self.clear_finished_btn.clicked.connect(self._on_clear_finished)
         self.open_output_btn = QPushButton("Open Output Folder", self)
         self.open_output_btn.clicked.connect(self._on_open_output)
         self.close_btn = QPushButton("Close", self)
         self.close_btn.clicked.connect(self.close)
         for btn in (
-            self.start_btn,
-            self.cancel_current_btn,
-            self.cancel_queue_btn,
             self.move_up_btn,
             self.move_down_btn,
             self.retry_btn,
             self.remove_btn,
-            self.clear_finished_btn,
             self.open_output_btn,
-            self.close_btn,
         ):
             btn_row.addWidget(btn)
+        btn_row.addStretch(1)
+        btn_row.addWidget(self.close_btn)
         layout.addLayout(btn_row)
 
         selection_model = self.table.selectionModel()

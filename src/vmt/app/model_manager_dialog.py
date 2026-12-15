@@ -5,11 +5,11 @@ from __future__ import annotations
 import contextlib
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 
 from PySide6.QtCore import QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QCloseEvent, QDesktopServices
 from PySide6.QtWidgets import (
-    QDialog,
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from vmt.app.ui.dialogs_base import StyledDialog
 from vmt.core.config import AppConfig
 from vmt.core.errors import CancelledError
 from vmt.core.identity import APP_NAME
@@ -39,7 +40,7 @@ _STATE_LABELS = {
 }
 
 
-class ModelManagerDialog(QDialog):
+class ModelManagerDialog(StyledDialog):
     """Offline-first model weight inspector with explicit opt-in Download / Resume."""
 
     _progress_sig = Signal(str, int, int)
@@ -276,6 +277,14 @@ class ModelManagerDialog(QDialog):
         chosen = QFileDialog.getExistingDirectory(self, "Locate Models Folder", start_dir)
         if not chosen:
             return
+        self._config = replace(self._config, models_dir=chosen)
         if self._on_models_dir_changed is not None:
             self._on_models_dir_changed(chosen)
         self.refresh_status(verify_hash=True)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+        if self._download_thread is not None and self._download_thread.is_alive():
+            self._download_thread.join(timeout=1.5)
+        super().closeEvent(event)

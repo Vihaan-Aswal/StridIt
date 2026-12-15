@@ -10,7 +10,6 @@ from pathlib import Path
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDialog,
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
@@ -24,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from vmt.app.ui.dialogs_base import StyledDialog
 from vmt.core.config import AppConfig
 from vmt.core.hardware import HardwareReport
 from vmt.core.identity import APP_NAME
@@ -41,7 +41,7 @@ def _format_free_space(path: Path) -> str:
         return "free space unavailable"
 
 
-class SettingsDialog(QDialog):
+class SettingsDialog(StyledDialog):
     """Application settings dialog covering Storage, Processing, and Hardware."""
 
     def __init__(

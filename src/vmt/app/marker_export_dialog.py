@@ -12,7 +12,6 @@ from typing import Literal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDialog,
     QDialogButtonBox,
     QFormLayout,
     QLabel,
@@ -20,12 +19,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from vmt.app.ui.dialogs_base import StyledDialog
+from vmt.app.ui.primitives import install_wheel_guard
 from vmt.pipeline.markers import MarkerKind, TimelineMarker, filter_markers
 
 MarkerExportFormat = Literal["edl", "xml"]
 
 
-class MarkerExportDialog(QDialog):
+class MarkerExportDialog(StyledDialog):
     """Choose EDL/XML format and marker kinds with a live selection count."""
 
     def __init__(
@@ -45,6 +46,7 @@ class MarkerExportDialog(QDialog):
         self.format_combo = QComboBox(self)
         self.format_combo.addItem("CMX 3600 EDL (.edl)", "edl")
         self.format_combo.addItem("Resolve/FCP XML (.xml)", "xml")
+        install_wheel_guard(self.format_combo)
         form.addRow("Format:", self.format_combo)
         layout.addLayout(form)
 

@@ -13,10 +13,11 @@ from types import TracebackType
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication
 
 from vmt.app.first_run_dialog import FirstRunDialog, should_show_first_run
 from vmt.app.main_window import MainWindow, apply_dark_palette, load_app_icon
+from vmt.app.ui.dialogs_base import show_crash
 from vmt.core.config import load_config, save_config
 from vmt.core.identity import APP_NAME, APP_USER_MODEL_ID
 from vmt.core.logging_setup import configure_logging, shutdown_logging
@@ -67,19 +68,16 @@ def install_gui_excepthook(window: MainWindow) -> None:
         tb_text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
         logger.critical("Unhandled GUI exception:\n%s", tb_text)
         try:
-            box = QMessageBox(window)
-            box.setIcon(QMessageBox.Icon.Critical)
-            box.setWindowTitle(f"{APP_NAME} Unexpected Error")
-            box.setText(f"{APP_NAME} encountered an unexpected error:\n{exc_value}")
-            box.setDetailedText(tb_text)
-            copy_btn = box.addButton("Copy Diagnostics", QMessageBox.ButtonRole.ActionRole)
-            logs_btn = box.addButton("Open Logs Folder", QMessageBox.ButtonRole.ActionRole)
-            box.addButton(QMessageBox.StandardButton.Close)
-            box.exec()
-            if box.clickedButton() is copy_btn:
-                window.copy_diagnostics_to_clipboard()
-            elif box.clickedButton() is logs_btn:
-                QDesktopServices.openUrl(QUrl.fromLocalFile(str(get_logs_dir())))
+            show_crash(
+                window,
+                f"{APP_NAME} Unexpected Error",
+                f"{APP_NAME} encountered an unexpected error:\n{exc_value}",
+                tb_text,
+                on_copy=window.copy_diagnostics_to_clipboard,
+                on_open_logs=lambda: QDesktopServices.openUrl(
+                    QUrl.fromLocalFile(str(get_logs_dir()))
+                ),
+            )
         except Exception:
             prev_hook(exc_type, exc_value, exc_tb)
 
@@ -107,9 +105,23 @@ def main(argv: list[str] | None = None) -> int:
         window.show()
 
         if should_show_first_run(cfg):
+
+            def _save_first_run_before_download() -> None:
+                updated_pre = dlg.result_config()
+                data_dir_pre = dlg.result_data_dir()
+                if data_dir_pre is not None:
+                    write_registry_storage_prefs(
+                        data_dir=data_dir_pre,
+                        models_dir=updated_pre.models_dir,
+                        default_export_dir=updated_pre.default_export_dir,
+                    )
+                save_config(updated_pre)
+                window.config = updated_pre
+                window.show_model_manager_dialog()
+
             dlg = FirstRunDialog(
                 config=cfg,
-                on_download_models=window.show_model_manager_dialog,
+                on_download_models=_save_first_run_before_download,
                 parent=window,
             )
             if dlg.exec() == FirstRunDialog.DialogCode.Accepted:

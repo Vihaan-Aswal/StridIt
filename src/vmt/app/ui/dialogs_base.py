@@ -75,7 +75,7 @@ class _MessageDialog(StyledDialog):
         cancel_text: str | None = None,
         danger: bool = False,
         details: str | None = None,
-        extra_buttons: list[tuple[str, Callable[[], None]]] | None = None,
+        extra_buttons: list[tuple[str, Callable[[], object]]] | None = None,
     ) -> None:
         super().__init__(parent, title=title)
         self.setMinimumWidth(380)
@@ -199,11 +199,11 @@ def show_crash(
     summary: str,
     traceback_text: str,
     *,
-    on_copy: Callable[[], None] | None = None,
-    on_open_logs: Callable[[], None] | None = None,
+    on_copy: Callable[[], object] | None = None,
+    on_open_logs: Callable[[], object] | None = None,
 ) -> None:
     """Show a styled crash/diagnostics dialog."""
-    extras: list[tuple[str, Callable[[], None]]] = []
+    extras: list[tuple[str, Callable[[], object]]] = []
     if on_copy is not None:
         extras.append(("Copy Diagnostics", on_copy))
     if on_open_logs is not None:

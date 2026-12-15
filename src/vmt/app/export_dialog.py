@@ -14,18 +14,18 @@ from typing import Any
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDialog,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
+from vmt.app.ui.dialogs_base import StyledDialog, show_confirm, show_warning
+from vmt.app.ui.primitives import install_wheel_guard, make_mono_font
 from vmt.core.errors import DiskFullError
 from vmt.pipeline.compositing import AlphaMode, LayerScope
 from vmt.pipeline.presets import (
@@ -80,7 +80,17 @@ def _format_size(nbytes: int) -> str:
     return f"{max(1, nbytes // 1024)} KB"
 
 
-class ExportDialog(QDialog):
+_GRAYSCALE_MATTE_PRESETS = frozenset(
+    {
+        "prores422hq_gray",
+        "png_sequence",
+        "exr_sequence",
+        "ffv1_gray",
+    }
+)
+
+
+class ExportDialog(StyledDialog):
     """Modal dialog for configuring matte or video-with-matte exports."""
 
     def __init__(
@@ -254,6 +264,24 @@ class ExportDialog(QDialog):
         btn_row.addWidget(self.export_btn)
         layout.addLayout(btn_row)
 
+        self.setMinimumWidth(560)
+        self.export_btn.setProperty("variant", "primary")
+        self.estimate_label.setFont(make_mono_font(9))
+        install_wheel_guard(
+            self.mode_combo,
+            self.preset_combo,
+            self.quality_combo,
+            self.alpha_mode_combo,
+            self.queue_mode_combo,
+            self.layer_scope_combo,
+            self.range_combo,
+        )
+        if not queue_enabled:
+            self.queue_mode_combo.setVisible(False)
+            lbl = form.labelForField(self.queue_mode_combo)
+            if lbl is not None:
+                lbl.setVisible(False)
+
         self.mode_combo.currentIndexChanged.connect(self._on_format_changed)
         self.preset_combo.currentIndexChanged.connect(self._on_format_changed)
         self.range_combo.currentIndexChanged.connect(self._refresh_estimates)
@@ -310,8 +338,8 @@ class ExportDialog(QDialog):
                 self.alpha_mode_combo.setCurrentIndex(premult_idx)
             self.alpha_mode_combo.setEnabled(True)
             self.defringe_check.setEnabled(True)
-        elif mode == "matte" and preset == "exr_sequence":
-            # Grayscale float matte: no RGB alpha mode, nothing to decontaminate.
+        elif mode == "matte" and preset in _GRAYSCALE_MATTE_PRESETS:
+            # Grayscale matte presets have no RGB alpha mode or foreground to decontaminate.
             self.alpha_mode_combo.setEnabled(False)
             self.defringe_check.setEnabled(False)
         else:
@@ -443,7 +471,7 @@ class ExportDialog(QDialog):
         try:
             if dest.resolve() == self._source_path.resolve():
                 self.last_error = "Destination cannot overwrite the source video (FR-M04)."
-                QMessageBox.warning(self, "Invalid Destination", self.last_error)
+                show_warning(self, "Invalid Destination", self.last_error)
                 return False
         except OSError:
             pass
@@ -454,8 +482,13 @@ class ExportDialog(QDialog):
         est = estimate_export(
             preset, self._display_w, self._display_h, count, fps=self._fps, mode=mode
         )
+        layer_mult = (
+            max(1, len(self.target_obj_ids())) if self.selected_layer_scope() == "separate" else 1
+        )
         try:
-            check_free_space(dest.parent, est.bytes_est, reserve_bytes=self._reserve_bytes)
+            check_free_space(
+                dest.parent, est.bytes_est * layer_mult, reserve_bytes=self._reserve_bytes
+            )
         except DiskFullError as exc:
             self.last_error = exc.detail
             self._refresh_estimates()
@@ -466,12 +499,14 @@ class ExportDialog(QDialog):
             if self._confirm_overwrite is not None:
                 confirmed = self._confirm_overwrite(dest)
             else:
-                ans = QMessageBox.question(
+                confirmed = show_confirm(
                     self,
                     "Confirm Overwrite",
                     f"A file or folder named '{dest.name}' already exists. Replace it?",
+                    confirm_text="Replace",
+                    cancel_text="Cancel",
+                    danger=True,
                 )
-                confirmed = ans == QMessageBox.StandardButton.Yes
             if not confirmed:
                 self.last_error = f"Overwrite declined for '{dest.name}'."
                 return False

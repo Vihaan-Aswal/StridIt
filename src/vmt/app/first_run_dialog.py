@@ -14,7 +14,6 @@ from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtWidgets import (
-    QDialog,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -26,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from vmt.app.ui.dialogs_base import StyledDialog
 from vmt.core.config import AppConfig
 from vmt.core.identity import APP_NAME
 from vmt.core.paths import resolve_storage_preferences
@@ -52,7 +52,7 @@ def _format_free_space(raw_path: str, fallback: Path) -> str:
         return "free space unavailable"
 
 
-class FirstRunDialog(QDialog):
+class FirstRunDialog(StyledDialog):
     """First-run wizard for confirming storage folders and downloading AI models."""
 
     def __init__(
