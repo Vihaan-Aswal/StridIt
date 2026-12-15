@@ -127,7 +127,7 @@ class ProjectController:
         save_project(path, proj)
         self._win._project_path = path
         self._win._project_dirty = False
-        self._win.jobs_label.setText(f"JOBS: Saved {path.name}")
+        self._win.jobs_label.setText(f"Saved {path.name}")
         return path
 
     def _apply_project_data(self, proj: VmtProject) -> None:
@@ -233,7 +233,7 @@ class ProjectController:
 
     def load_project_file_async(self, path: Path) -> None:
         """Parse ``.vmt.json`` off the Qt main thread before opening media (M4-06)."""
-        self._win.jobs_label.setText(f"JOBS: Opening {path.name}...")
+        self._win.jobs_label.setText(f"Opening {path.name}…")
 
         def _bg() -> None:
             try:
@@ -255,7 +255,7 @@ class ProjectController:
         self._win._finish_load_project(proj, Path(path_str))
 
     def _on_project_load_failed_ui(self, title: str, message: str) -> None:
-        self._win.jobs_label.setText("JOBS: idle")
+        self._win.jobs_label.setText("Ready")
         self._win._show_error(title, message)
 
     def write_autosave(self) -> Path | None:

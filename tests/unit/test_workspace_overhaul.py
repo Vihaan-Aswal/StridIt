@@ -396,3 +396,74 @@ def test_layer3_inspector_tabs_humanized_fps_and_1280x720_fit(vmt_data_dir: Path
         assert win.pipeline_card.height() <= 180
     finally:
         win.close()
+
+
+def test_layer4_timeline_36px_ruler_ticks_and_hover_ghost() -> None:
+    _ensure_app()
+    from vmt.app.timeline import TimelineTrackWidget, _compute_ruler_ticks
+
+    track = TimelineTrackWidget()
+    try:
+        assert track.height() == 36
+        track.resize(800, 36)
+        track.set_total_frames(240)
+
+        ticks_1x = _compute_ruler_ticks(240, 800.0, 1.0, 0.0, min_px_spacing=64.0)
+        assert len(ticks_1x) >= 4
+        for a, b in zip(ticks_1x, ticks_1x[1:], strict=False):
+            assert b[1] - a[1] >= 64.0 - 1e-6
+
+        ticks_4x = _compute_ruler_ticks(240, 800.0, 4.0, 0.25, min_px_spacing=64.0)
+        assert len(ticks_4x) >= 4
+        for a, b in zip(ticks_4x, ticks_4x[1:], strict=False):
+            assert b[1] - a[1] >= 64.0 - 1e-6
+
+        def _hover() -> int | None:
+            return track._hover_frame
+
+        assert _hover() is None
+        move = QMouseEvent(
+            QEvent.Type.MouseMove,
+            QPointF(400.0, 18.0),
+            QPointF(400.0, 18.0),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        track.mouseMoveEvent(move)
+        assert _hover() is not None
+        track.leaveEvent(QEvent(QEvent.Type.Leave))
+        assert _hover() is None
+    finally:
+        track.close()
+
+
+def test_layer4_humanized_status_bar_and_battery_pill(vmt_data_dir: Path) -> None:
+    _ensure_app()
+    win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
+    try:
+        assert win.jobs_label.text() == "Ready"
+        assert "JOBS:" not in win.jobs_label.text()
+
+        win.job_state.begin_prewarming()
+        assert win.jobs_label.text() == "Preparing AI tracker…"
+        win.job_state.finish()
+        assert win.jobs_label.text() == "Ready"
+
+        win.job_state.begin_tracking(24)
+        assert win.jobs_label.text() == "Tracking (0%)"
+        win.job_state.finish()
+        assert win.jobs_label.text() == "Ready"
+
+        win.job_state.begin_matting(24)
+        assert win.jobs_label.text() == "Refining matte (0%)"
+        win.job_state.finish()
+        assert win.jobs_label.text() == "Ready"
+
+        win.update_power_status("battery")
+        assert not win.power_label.isHidden()
+        assert "battery" in win.power_label.text().lower()
+        win.update_power_status("ac")
+        assert win.power_label.isHidden()
+    finally:
+        win.close()

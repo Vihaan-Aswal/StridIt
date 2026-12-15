@@ -137,7 +137,7 @@ class MatteController:
                 ctx.check_cancelled()
             self._win._matting_loaded = False
             self._win._matting_loaded_budget_mp = None
-            self._win._status_msg_sig.emit("JOBS: Loading matting model...")
+            self._win._status_msg_sig.emit("Loading edge refiner…")
             if not self._win.supervisor.is_running("gpu"):
                 self._win.supervisor.start_worker(
                     "gpu",
@@ -274,11 +274,11 @@ class MatteController:
                         e_lo, e_hi = edited_in_range[0], edited_in_range[-1]
                         e_str = f"{e_lo}" if e_lo == e_hi else f"{e_lo}–{e_hi}"
                         self._win._status_msg_sig.emit(
-                            f"JOBS: Re-matting chunk {lo_a}–{hi_a} (for edited frames {e_str})..."
+                            f"Refining matte chunk {lo_a}–{hi_a} (for edited frames {e_str})…"
                         )
                     else:
                         self._win._status_msg_sig.emit(
-                            f"JOBS: Re-matting {len(affected)}/{len(non_empty)} "
+                            f"Refining matte {len(affected)}/{len(non_empty)} "
                             f"affected chunk(s) (frames {lo_a}–{hi_a})..."
                         )
 
@@ -746,7 +746,7 @@ class MatteController:
         self._win._thermal_monitor.reset()
 
         self._win.job_state.begin_matting(
-            (end_f - start_f + 1) * len(target_obj_ids), "JOBS: Matting (0%)"
+            (end_f - start_f + 1) * len(target_obj_ids), "Refining matte (0%)"
         )
 
         def _run_matte(ctx: JobContext) -> None:
@@ -837,7 +837,7 @@ class MatteController:
         if self._win.export_progress_bar.value() != done:
             self._win.export_progress_bar.setValue(done)
         pct = int((done / safe_total) * 100)
-        self._win.jobs_label.setText(f"JOBS: Matting {pct}% · {eta_text}")
+        self._win.jobs_label.setText(f"Refining matte {pct}% · {eta_text}")
 
     def _on_matte_done_ui(self, run_id: int, _count: int, cancelled: bool) -> None:
         if run_id != self._win._active_matte_run_id:
@@ -846,7 +846,9 @@ class MatteController:
         self._win._cancelling_matte = False
         self._win._matte_user_scrubbed = False
         self._win._active_job_id = None
-        self._win.job_state.finish("JOBS: Matting cancelled" if cancelled else "JOBS: Matting done")
+        self._win.job_state.finish(
+            "Matte refinement cancelled" if cancelled else "Matte refinement complete"
+        )
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
         if self._win.current_source_info is not None:
             self._win.media_bridge.request_frame(self._win.playback.current_frame)
@@ -858,7 +860,7 @@ class MatteController:
         self._win._active_matte_run_id = None
         self._win._cancelling_matte = False
         self._win._active_job_id = None
-        self._win.job_state.finish("JOBS: Matting cancelled" if was_cancelling else "JOBS: idle")
+        self._win.job_state.finish("Matte refinement cancelled" if was_cancelling else "Ready")
         if was_cancelling:
             return
         self._win._show_error(title, message)

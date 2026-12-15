@@ -79,7 +79,7 @@ from vmt.app.timeline import TimelineWidget
 from vmt.app.tools_panel import PipelineCard, ToolsPanel, TopCanvasBar
 from vmt.app.ui.dialogs_base import show_confirm, show_warning
 from vmt.app.ui.icons import build_app_icon
-from vmt.app.ui.primitives import StatusPill
+from vmt.app.ui.primitives import StatusPill, make_mono_font
 from vmt.app.ui.theme import apply_windows_dark_titlebar
 from vmt.app.ui.toasts import ToastManager
 from vmt.app.viewer import ViewerWidget
@@ -478,7 +478,8 @@ class MainWindow(QMainWindow):
 
     def _build_status_bar(self) -> None:
         sb = QStatusBar(self)
-        self.jobs_label = QLabel("JOBS: idle")
+        self.jobs_label = QLabel("Ready")
+        self.jobs_label.setProperty("role", "muted")
         self.export_progress_bar = QProgressBar(self)
         self.export_progress_bar.setFixedWidth(180)
         self.export_progress_bar.setVisible(False)
@@ -488,13 +489,11 @@ class MainWindow(QMainWindow):
         self.reveal_export_btn = QPushButton("Reveal in Explorer", self)
         self.reveal_export_btn.setVisible(False)
         self.reveal_export_btn.clicked.connect(self._on_reveal_export)
-        self.power_label = QLabel("", self)
-        self.power_label.setStyleSheet(
-            "background-color: #3a2e18; color: #f6d38b; "
-            "border: 1px solid #8a6a2b; border-radius: 3px; padding: 1px 6px;"
-        )
+        self.power_label = StatusPill("", variant="warning", show_dot=True, parent=self)
         self.power_label.setVisible(False)
         self.disk_label = QLabel(f"Disk: {self.hardware.data_root_free_gb:.1f} GB free")
+        self.disk_label.setFont(make_mono_font(8))
+        self.disk_label.setProperty("role", "muted")
         sb.addWidget(self.jobs_label, stretch=1)
         sb.addWidget(self.export_progress_bar)
         sb.addWidget(self.cancel_job_btn)
@@ -508,10 +507,10 @@ class MainWindow(QMainWindow):
         """Show or hide the battery-power warning in the status bar (M5-10, R-12)."""
         source = power_source if power_source is not None else self.hardware.power_source
         if source == "battery":
-            self.power_label.setText("⚠ On battery — connect AC for full GPU speed")
+            self.power_label.set_pill_text("On battery — connect AC for full GPU speed")
             self.power_label.setVisible(True)
         else:
-            self.power_label.setText("")
+            self.power_label.set_pill_text("")
             self.power_label.setVisible(False)
 
     def _wire_signals(self) -> None:
@@ -834,7 +833,7 @@ class MainWindow(QMainWindow):
         self.export_markers_action.setEnabled(True)
         self.save_project_action.setEnabled(True)
         self.save_project_as_action.setEnabled(True)
-        self.jobs_label.setText("JOBS: idle")
+        self.jobs_label.setText("Ready")
 
         self._frame_prompts.clear()
         self._frame_seed_masks.clear()
@@ -885,12 +884,12 @@ class MainWindow(QMainWindow):
 
     def _on_clip_open_failed(self, title: str, message: str) -> None:
         self._close_active_session()
-        self.jobs_label.setText("JOBS: idle")
+        self.jobs_label.setText("Ready")
         self._show_error(title, message)
 
     def _on_worker_crashed(self, message: str) -> None:
         self.playback.pause()
-        self.jobs_label.setText("JOBS: idle")
+        self.jobs_label.setText("Ready")
         self._show_error("Worker Stopped", message)
 
     def _show_error(self, title: str, message: str) -> None:
@@ -909,7 +908,7 @@ class MainWindow(QMainWindow):
     def _on_prompt_failed_ui(self, message: str) -> None:
         self.last_error_message = message
         logger.warning("Prompt Failed: %s", message)
-        self.jobs_label.setText(f"JOBS: Prompt error — {message}")
+        self.jobs_label.setText(f"Prompt error — {message}")
 
     def _on_timeline_scrub(self, index: int) -> None:
         if self._active_matte_run_id is not None:

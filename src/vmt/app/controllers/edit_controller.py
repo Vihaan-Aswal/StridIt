@@ -669,7 +669,7 @@ class EditController:
         )
         gaps = find_mask_gaps(lo, hi, non_empty, total_frames=total_frames)
         if not gaps:
-            self._win.jobs_label.setText("JOBS: No fillable mask gaps in range")
+            self._win.jobs_label.setText("No fillable mask gaps in range")
             return 0
 
         steps: list[tuple[SegmentPlan, int, tuple[int, int]]] = []

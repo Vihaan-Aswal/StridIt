@@ -100,7 +100,7 @@ class TrackController:
                 raise CancelledError("Tracker load cancelled")
             self._win._tracker_loaded = False
             self._win._loaded_tracker_seg = None
-            self._win._status_msg_sig.emit("JOBS: Loading EdgeTAM model...")
+            self._win._status_msg_sig.emit("Loading AI tracker…")
             if not self._win.supervisor.is_running("gpu"):
                 self._win.supervisor.start_worker(
                     "gpu",
@@ -156,7 +156,7 @@ class TrackController:
 
         cancel_ev = threading.Event()
         self._win._prewarm_cancel_event = cancel_ev
-        self._win.job_state.begin_prewarming("JOBS: Pre-warming EdgeTAM...")
+        self._win.job_state.begin_prewarming("Preparing AI tracker…")
 
         def _prewarm_worker() -> None:
             ok = False
@@ -188,11 +188,11 @@ class TrackController:
             t.join(timeout=wait_timeout)
         self._win._prewarm_thread = None
         if self._win.job_state.state == UiJobState.PREWARMING:
-            self._win.job_state.finish("JOBS: idle")
+            self._win.job_state.finish("Ready")
 
     def _on_prewarm_done_ui(self, _ok: bool) -> None:
         if self._win.job_state.state == UiJobState.PREWARMING:
-            self._win.job_state.finish("JOBS: idle")
+            self._win.job_state.finish("Ready")
 
     def _open_tracker_segment_shm(
         self,
@@ -276,13 +276,13 @@ class TrackController:
                             self._win._ensure_tracker_loaded(session)
                             seg = self._win._loaded_tracker_seg
                             if seg != (target_frame, 1):
-                                self._win._status_msg_sig.emit("JOBS: Preparing frame...")
+                                self._win._status_msg_sig.emit("Preparing frame…")
                                 self._open_tracker_segment_shm(session, store, target_frame, 1)
                                 self._win._loaded_tracker_seg = (target_frame, 1)
 
                             pts, box = self._win._frame_prompts.get(target_frame, ([], None))
                             if pts or box is not None:
-                                self._win._status_msg_sig.emit("JOBS: Computing mask...")
+                                self._win._status_msg_sig.emit("Computing mask…")
                                 reset_logits = target_frame in self._win._prompt_reset_frames
                                 self._win._prompt_reset_frames.discard(target_frame)
                                 payload: dict[str, Any] = TrackPromptCmd(
@@ -325,7 +325,7 @@ class TrackController:
                                     .copy()
                                 )
                                 self._win._prompt_mask_sig.emit(target_frame, mask_u8)
-                                self._win._status_msg_sig.emit("JOBS: idle")
+                                self._win._status_msg_sig.emit("Ready")
                                 store.put_mask(
                                     target_frame,
                                     mask_u8,
@@ -549,7 +549,7 @@ class TrackController:
         self._win._live_track_preview_mask = None
         self._win.viewer_panel.set_show_unmasked_hint(False)
 
-        self._win.job_state.begin_tracking(total_display_frames, "JOBS: Tracking (0%)")
+        self._win.job_state.begin_tracking(total_display_frames, "Tracking (0%)")
 
         def _force_cancel() -> None:
             if self._win.supervisor.is_running("gpu"):
@@ -765,7 +765,7 @@ class TrackController:
         self._win.export_progress_bar.setMaximum(max(1, total))
         self._win.export_progress_bar.setValue(done)
         pct = int((done / max(1, total)) * 100)
-        self._win.jobs_label.setText(f"JOBS: Tracking {pct}% · {eta_text}")
+        self._win.jobs_label.setText(f"Tracking {pct}% · {eta_text}")
 
     def _on_track_done_ui(self, run_id: int, _count: int, cancelled: bool) -> None:
         if run_id != self._win._active_track_run_id:
@@ -775,7 +775,7 @@ class TrackController:
         self._win._cancelling_track = False
         self._win._live_track_preview_mask = None
         self._win._active_job_id = None
-        self._win.job_state.finish("JOBS: Track cancelled" if cancelled else "JOBS: Tracking done")
+        self._win.job_state.finish("Tracking cancelled" if cancelled else "Tracking complete")
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
         self._win._flagged_frames = detect_area_jump_frames(self._win._tracked_areas)
         self._win.timeline_bar.strip.set_flagged_frames(self._win._flagged_frames)
@@ -791,7 +791,7 @@ class TrackController:
         self._win._cancelling_track = False
         self._win._live_track_preview_mask = None
         self._win._active_job_id = None
-        self._win.job_state.finish("JOBS: Track cancelled" if was_cancelling else "JOBS: idle")
+        self._win.job_state.finish("Tracking cancelled" if was_cancelling else "Ready")
         if was_cancelling:
             return
         self._win._show_error(title, message)

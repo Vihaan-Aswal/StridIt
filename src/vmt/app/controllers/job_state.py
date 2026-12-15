@@ -55,13 +55,13 @@ class UiJobStateMachine:
             UiJobState.CANCELLING,
         )
 
-    def begin_prewarming(self, status_text: str = "JOBS: Pre-warming AI worker...") -> None:
+    def begin_prewarming(self, status_text: str = "Preparing AI tracker…") -> None:
         if self._state != UiJobState.IDLE:
             return
         self._state = UiJobState.PREWARMING
         self._target.set_jobs_text(status_text)
 
-    def begin_tracking(self, total: int, status_text: str = "JOBS: Tracking (0%)") -> None:
+    def begin_tracking(self, total: int, status_text: str = "Tracking (0%)") -> None:
         self._state = UiJobState.TRACKING
         self._previous_active = UiJobState.TRACKING
         self._target.set_tracking_active(True)
@@ -69,7 +69,7 @@ class UiJobStateMachine:
         self._target.set_cancel_button(visible=True, text="Cancel", enabled=True)
         self._target.set_jobs_text(status_text)
 
-    def begin_matting(self, total: int, status_text: str = "JOBS: Matting (0%)") -> None:
+    def begin_matting(self, total: int, status_text: str = "Refining matte (0%)") -> None:
         self._state = UiJobState.MATTING
         self._previous_active = UiJobState.MATTING
         self._target.set_matting_active(True)
@@ -95,9 +95,9 @@ class UiJobStateMachine:
             self._target.set_tracking_cancelling()
         elif active == UiJobState.MATTING:
             self._target.set_matting_cancelling()
-        self._target.set_jobs_text("JOBS: Cancelling...")
+        self._target.set_jobs_text("Cancelling…")
 
-    def finish(self, status_text: str = "JOBS: idle") -> None:
+    def finish(self, status_text: str = "Ready") -> None:
         """Unconditionally reset all busy/cancel controls and return to IDLE."""
         self._state = UiJobState.IDLE
         self._previous_active = UiJobState.IDLE

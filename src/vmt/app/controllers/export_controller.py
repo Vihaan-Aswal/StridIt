@@ -381,7 +381,7 @@ class ExportController:
         self._win.last_export_path = None
         self._win.reveal_export_btn.setVisible(False)
         self._win.job_state.begin_exporting(
-            request.frame_count, f"JOBS: Exporting {request.dest.name} (0%)"
+            request.frame_count, f"Exporting {request.dest.name} (0%)"
         )
 
         def _force_cancel() -> None:
@@ -513,7 +513,7 @@ class ExportController:
                     and self._win._mask_store is not None
                 ):
                     # Overlapped GPU matting + CPU FFmpeg export (v0.2-B, D-07 single GPU worker)
-                    self._win._status_msg_sig.emit("JOBS: Matting & exporting (Final Quality)...")
+                    self._win._status_msg_sig.emit("Refining matte & exporting…")
                     frame_q: queue.Queue[tuple[int, NDArray[np.uint8]] | None] = queue.Queue(
                         maxsize=8
                     )
@@ -628,7 +628,7 @@ class ExportController:
                         raise consumer_err[0]
                 else:
                     if needs_matte and self._win._mask_store is not None:
-                        self._win._status_msg_sig.emit("JOBS: Refining matte (Final Quality)...")
+                        self._win._status_msg_sig.emit("Refining matte…")
                         for oid in matte_obj_ids:
                             _cnt, cancelled_matte = self._win._run_matting_range_blocking(
                                 ctx,
@@ -718,21 +718,21 @@ class ExportController:
         self._win.export_progress_bar.setMaximum(max(1, total))
         self._win.export_progress_bar.setValue(done)
         pct = int((done / max(1, total)) * 100)
-        self._win.jobs_label.setText(f"JOBS: Exporting {pct}% · {eta_text}")
+        self._win.jobs_label.setText(f"Exporting {pct}% · {eta_text}")
 
     def _reset_export_bar(self) -> None:
         self._win._active_job_id = None
-        self._win.job_state.finish("JOBS: idle")
+        self._win.job_state.finish("Ready")
 
     def _on_export_done_ui(self, final_path_str: str) -> None:
         self._win.last_export_path = Path(final_path_str)
         self._win._reset_export_bar()
         self._win.reveal_export_btn.setVisible(True)
-        self._win.jobs_label.setText(f"JOBS: Exported {self._win.last_export_path.name}")
+        self._win.jobs_label.setText(f"Exported {self._win.last_export_path.name}")
 
     def _on_export_cancelled_ui(self) -> None:
         self._win._reset_export_bar()
-        self._win.jobs_label.setText("JOBS: Export cancelled")
+        self._win.jobs_label.setText("Export cancelled")
 
     def _on_export_failed_ui(self, title: str, message: str) -> None:
         self._win._reset_export_bar()

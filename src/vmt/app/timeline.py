@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent, QPen, QPolygonF, QWheelEvent
 from PySide6.QtWidgets import (
     QFrame,
@@ -21,6 +21,7 @@ from vmt.app.ui.tokens import (
     ACCENT_PRIMARY,
     BG_CANVAS,
     BG_ELEVATED,
+    BG_SURFACE,
     BORDER_DEFAULT,
     BORDER_SUBTLE,
     SEMANTIC_DANGER,
@@ -48,15 +49,69 @@ def _format_timecode(frame_idx: int, fps: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:05.2f}"
 
 
+_RULER_STEPS: tuple[int, ...] = (
+    1,
+    2,
+    5,
+    10,
+    15,
+    24,
+    30,
+    50,
+    60,
+    100,
+    120,
+    240,
+    300,
+    500,
+    1000,
+    2000,
+    5000,
+)
+
+
+def _compute_ruler_ticks(
+    total_frames: int,
+    width: float,
+    zoom: float,
+    view_start_norm: float,
+    *,
+    min_px_spacing: float = 64.0,
+) -> list[tuple[int, float]]:
+    """Return non-overlapping ``(frame_idx, x_px)`` ruler ticks for the visible span."""
+    if total_frames <= 0 or width <= 0.0:
+        return []
+    safe_zoom = max(1.0, float(zoom))
+    visible_span = 1.0 / safe_zoom
+    px_per_frame = (width * safe_zoom) / float(total_frames)
+    step = _RULER_STEPS[-1]
+    for cand in _RULER_STEPS:
+        if cand * px_per_frame >= min_px_spacing:
+            step = cand
+            break
+    start_f = max(0, int(view_start_norm * total_frames))
+    end_f = min(total_frames - 1, int((view_start_norm + visible_span) * total_frames) + 1)
+    first = (start_f // step) * step
+    ticks: list[tuple[int, float]] = []
+    f = first
+    while f <= end_f:
+        norm = f / float(total_frames)
+        x = ((norm - view_start_norm) / visible_span) * width
+        if 0.0 <= x <= width:
+            ticks.append((f, x))
+        f += step
+    return ticks
+
+
 class TimelineTrackWidget(QWidget):
-    """Unified custom-painted timeline track: ruler, In/Out, states, dirty mattes, playhead."""
+    """Unified custom-painted 36 px studio timeline track with ruler, hover ghost, and playhead."""
 
     frame_clicked = Signal(int)
     valueChanged = Signal(int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedHeight(28)
+        self.setFixedHeight(36)
         self.setMouseTracking(True)
         self._total_frames: int = 0
         self._min_val: int = 0
@@ -72,6 +127,8 @@ class TimelineTrackWidget(QWidget):
         self._zoom: float = 1.0
         self._view_start_norm: float = 0.0
         self._dragging: bool = False
+        self._hover_frame: int | None = None
+        self._ruler_font = make_mono_font(7)
 
     def set_total_frames(self, total: int) -> None:
         self._total_frames = max(0, total)
@@ -201,6 +258,9 @@ class TimelineTrackWidget(QWidget):
                     self.update()
                 event.accept()
                 return
+            if idx != self._hover_frame:
+                self._hover_frame = idx
+                self.update()
             tc = _format_timecode(idx, self._fps)
             QToolTip.showText(
                 event.globalPosition().toPoint(),
@@ -208,6 +268,12 @@ class TimelineTrackWidget(QWidget):
                 self,
             )
         super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event: QEvent) -> None:
+        if self._hover_frame is not None:
+            self._hover_frame = None
+            self.update()
+        super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self._dragging:
@@ -228,18 +294,27 @@ class TimelineTrackWidget(QWidget):
             if self._total_frames <= 0:
                 return
 
-            ruler_h = 9.0
+            ruler_h = 14.0
             band_y = ruler_h + 2.0
-            band_h = max(6.0, h - band_y - 3.0)
+            band_h = max(10.0, h - band_y - 3.0)
 
-            # Ruler ticks
-            painter.setPen(QPen(QColor(BORDER_DEFAULT), 1.0))
-            tick_count = max(4, min(20, int(w // 64)))
-            for i in range(tick_count + 1):
-                tx = (i / float(tick_count)) * w
+            # Dynamic numbered ruler ticks (zero overlap at any zoom level)
+            painter.setFont(self._ruler_font)
+            ticks = _compute_ruler_ticks(
+                self._total_frames, w, self._zoom, self._view_start_norm, min_px_spacing=64.0
+            )
+            for f_idx, tx in ticks:
+                painter.setPen(QPen(QColor(BORDER_DEFAULT), 1.0))
                 painter.drawLine(QPoint(int(tx), 1), QPoint(int(tx), int(ruler_h)))
+                if tx <= w - 28.0:
+                    painter.setPen(QColor(TEXT_MUTED))
+                    painter.drawText(
+                        QRectF(tx + 3.0, 1.0, 56.0, ruler_h),
+                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                        str(f_idx),
+                    )
 
-            # In/Out range tint
+            # In/Out range tint + crisp bracket handles
             if self._in_frame is not None or self._out_frame is not None:
                 lo = 0 if self._in_frame is None else max(0, self._in_frame)
                 hi = (
@@ -253,7 +328,11 @@ class TimelineTrackWidget(QWidget):
                 x1 = self._frame_to_x(float(hi + 1), w)
                 painter.fillRect(
                     QRectF(x0, band_y, max(2.0, x1 - x0), band_h),
-                    QColor(59, 130, 246, 55),
+                    QColor(59, 130, 246, 45),
+                )
+                painter.fillRect(QRectF(x0, band_y, 2.0, band_h), QColor(ACCENT_PRIMARY))
+                painter.fillRect(
+                    QRectF(max(x0, x1 - 2.0), band_y, 2.0, band_h), QColor(ACCENT_PRIMARY)
                 )
 
             # Per-frame mask/matte state bands
@@ -311,6 +390,13 @@ class TimelineTrackWidget(QWidget):
                             QColor(SEMANTIC_WARNING),
                         )
 
+            # Subtle hover ghost playhead line
+            if self._hover_frame is not None and not self._dragging:
+                hx = self._frame_to_x(float(self._hover_frame) + 0.5, w)
+                if 0.0 <= hx <= w:
+                    painter.setPen(QPen(QColor(235, 235, 235, 95), 1.0))
+                    painter.drawLine(QPoint(int(hx), 0), QPoint(int(hx), int(h)))
+
             # Playhead vertical line + triangle cap
             px = self._frame_to_x(float(self._current_frame) + 0.5, w)
             if -2.0 <= px <= w + 2.0:
@@ -353,7 +439,12 @@ class TimelineWidget(QFrame):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setObjectName("timelineDock")
         self.setProperty("role", "panel")
+        self.setStyleSheet(
+            f"QFrame#timelineDock {{ background-color: {BG_SURFACE}; border: none; "
+            f"border-top: 1px solid {BORDER_SUBTLE}; border-radius: 0px; }}"
+        )
         self._frame_count: int = 0
         self._fps: float = 24.0
         self._in_frame: int | None = None
@@ -402,19 +493,21 @@ class TimelineWidget(QFrame):
 
         self.in_btn = QPushButton("In", self)
         self.in_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.in_btn.setProperty("variant", "ghost")
         self.in_btn.setFixedHeight(24)
         self.in_btn.setToolTip("Set In point (I)")
         self.in_btn.clicked.connect(self.in_clicked.emit)
 
         self.out_btn = QPushButton("Out", self)
         self.out_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.out_btn.setProperty("variant", "ghost")
         self.out_btn.setFixedHeight(24)
         self.out_btn.setToolTip("Set Out point (O)")
         self.out_btn.clicked.connect(self.out_clicked.emit)
 
         self.clear_range_btn = QPushButton("Clear", self)
         self.clear_range_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.clear_range_btn.setProperty("variant", "subtle")
+        self.clear_range_btn.setProperty("variant", "ghost")
         self.clear_range_btn.setFixedHeight(24)
         self.clear_range_btn.setToolTip("Clear In/Out range")
         self.clear_range_btn.clicked.connect(self.clear_range_clicked.emit)
@@ -471,12 +564,9 @@ class TimelineWidget(QFrame):
         row2.addWidget(self.next_key_btn)
         row2.addStretch(1)
 
-        self.active_layer_badge = QLabel("● Subject 1", self)
+        self.active_layer_badge = QLabel("", self)
         self.active_layer_badge.setToolTip("Active layer")
-        self.active_layer_badge.setStyleSheet(
-            f"color: #ffb4b4; background-color: {BG_ELEVATED}; border: 1px solid #6b4a52; "
-            "border-radius: 4px; padding: 2px 7px; font-size: 11px;"
-        )
+        self.set_active_layer(self._active_layer_name, self._active_layer_color)
         row2.addWidget(self.active_layer_badge)
 
         self.range_label = QLabel("Range: Full", self)
@@ -491,6 +581,7 @@ class TimelineWidget(QFrame):
         self.mute_btn = QToolButton(self)
         self.mute_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.mute_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.mute_btn.setProperty("variant", "ghost")
         self.mute_btn.setText("Mute")
         self.mute_btn.setToolTip("Mute audio (Ctrl+M)")
         self.mute_btn.setAccessibleName("Mute audio")
