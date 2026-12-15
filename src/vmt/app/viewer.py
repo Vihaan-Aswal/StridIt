@@ -13,7 +13,7 @@ from typing import Literal
 import cv2
 import numpy as np
 from numpy.typing import NDArray
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -23,10 +23,21 @@ from PySide6.QtGui import (
     QPaintEvent,
     QPen,
     QPixmap,
+    QResizeEvent,
     QWheelEvent,
 )
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from vmt.app.ui.empty_state import EmptyStateOverlay
+from vmt.app.ui.motion import animate_variant
+from vmt.app.ui.tokens import (
+    ACCENT_PRIMARY,
+    ANIM_FAST_MS,
+    BG_CANVAS,
+    BG_ELEVATED,
+    BORDER_STRONG,
+    TEXT_PRIMARY,
+)
 from vmt.pipeline.compositing import (
     EdgeSettings,
     apply_edge_finishing_u8,
@@ -44,8 +55,9 @@ DISPLAY_MODES: tuple[str, ...] = (
     "fill",
     "outline",
     "matte",
-    "green",
     "checkerboard",
+    "green",
+    "magenta",
     "source",
 )
 ToolMode = Literal["point", "box", "brush", "eraser", "pan"]
@@ -148,18 +160,19 @@ def _compose_overlay_region(
         sub_out[edge] = np.array([255, 220, 60], dtype=np.uint8)
         return
 
-    if mode == "green":
-        sub_out[:, :] = np.array([0, 177, 64], dtype=np.uint8)
+    if mode in ("green", "magenta"):
+        bg_rgb = (0, 177, 64) if mode == "green" else (235, 35, 195)
+        sub_out[:, :] = np.array(bg_rgb, dtype=np.uint8)
         full_fg = sub_mask == 255
         if np.any(full_fg):
             sub_out[full_fg] = sub_rgb[full_fg]
         semi = (sub_mask > 0) & (sub_mask < 255)
         if np.any(semi):
-            green_u16 = np.array([0, 177, 64], dtype=np.uint16)
+            bg_u16 = np.array(bg_rgb, dtype=np.uint16)
             a_u16 = sub_mask[semi].astype(np.uint16)[:, None]
             inv_u16 = np.uint16(255) - a_u16
             sub_out[semi] = (
-                (sub_rgb[semi].astype(np.uint16) * a_u16 + green_u16 * inv_u16 + np.uint16(127))
+                (sub_rgb[semi].astype(np.uint16) * a_u16 + bg_u16 * inv_u16 + np.uint16(127))
                 // np.uint16(255)
             ).astype(np.uint8)
         return
@@ -193,7 +206,7 @@ def _compose_overlay_image(
         _compose_overlay_region(rgb, mask, mode, rgba, roi=None)
         return QImage(rgba.data, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
 
-    if mode in ("matte", "fill", "outline", "green"):
+    if mode in ("matte", "fill", "outline", "green", "magenta"):
         out = np.empty((h, w, 3), dtype=np.uint8)
         _compose_overlay_region(rgb, mask, mode, out, roi=None, tint_rgb=tint_rgb)
         return QImage(out.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
@@ -205,6 +218,7 @@ class ViewerWidget(QWidget):
     """Aspect-preserving ``QImage`` video viewer with mask overlay and prompt capture."""
 
     zoom_changed = Signal(float)
+    zoom_state_changed = Signal(float, bool)  # (effective_zoom, is_fit)
     display_mode_changed = Signal(str)
     point_prompted = Signal(float, float, int)  # (x, y, label: 1=pos, 0=neg)
     prompt_stroke_finished = Signal(object, int)  # (list[(x, y)], label)
@@ -231,9 +245,21 @@ class ViewerWidget(QWidget):
         self._pan_offset = QPointF(0.0, 0.0)
         self._panning: bool = False
         self._last_mouse_pos = QPointF(0.0, 0.0)
-        self._space_held: bool = False
         self._display_mode_idx: int = 0
+        self._peek_original: bool = False
         self._tool_mode: ToolMode = "point"
+
+        self._brush_hud_text: str = ""
+        self._brush_hud_timer = QTimer(self)
+        self._brush_hud_timer.setSingleShot(True)
+        self._brush_hud_timer.timeout.connect(self._hide_brush_hud)
+
+        self._drop_overlay_active: bool = False
+        self._drop_alpha: float = 0.0
+        self._last_emitted_zoom_state: tuple[int, bool] | None = None
+
+        self.empty_state = EmptyStateOverlay(self)
+        self.empty_state.setGeometry(self.rect())
 
         self._points: list[tuple[float, float, int]] = []
         self._box: tuple[float, float, float, float] | None = None
@@ -307,13 +333,59 @@ class ViewerWidget(QWidget):
 
     def set_brush_size(self, size: int) -> None:
         self._brush_size = max(4, min(120, int(size)))
+        if self._tool_mode in ("brush", "eraser") and self.has_frame:
+            self.show_brush_hud(self._brush_size, round(self._brush_hardness * 100))
         self.update()
 
     def set_brush_hardness(self, hardness_pct: int) -> None:
         self._brush_hardness = max(0.0, min(1.0, float(hardness_pct) / 100.0))
+        if self._tool_mode in ("brush", "eraser") and self.has_frame:
+            self.show_brush_hud(self._brush_size, round(self._brush_hardness * 100))
 
-    def set_space_pan(self, active: bool) -> None:
-        self._space_held = active
+    def show_brush_hud(self, size_px: int, hardness_pct: int) -> None:
+        """Show transient 700 ms click-through brush-size pill in paintEvent."""
+        self._brush_hud_text = f"{size_px} px · {hardness_pct}%"
+        self._brush_hud_timer.start(700)
+        self.update()
+
+    def _hide_brush_hud(self) -> None:
+        self._brush_hud_text = ""
+        self.update()
+
+    def set_peek_original(self, active: bool) -> None:
+        """Hold-\\ instant Original peek without mutating display_mode or composites."""
+        flag = bool(active)
+        if self._peek_original == flag:
+            return
+        self._peek_original = flag
+        self.update()
+
+    @property
+    def is_peeking_original(self) -> bool:
+        return self._peek_original
+
+    def set_drop_overlay_active(self, active: bool) -> None:
+        """Animate click-through drag-and-drop scrim via paintEvent _drop_alpha."""
+        flag = bool(active)
+        if self._drop_overlay_active == flag:
+            return
+        self._drop_overlay_active = flag
+        target = 1.0 if flag else 0.0
+        animate_variant(
+            self,
+            self._drop_alpha,
+            target,
+            ANIM_FAST_MS,
+            self._set_drop_alpha,
+        )
+
+    def _set_drop_alpha(self, val: object) -> None:
+        self._drop_alpha = max(0.0, min(1.0, float(val)))  # type: ignore[arg-type]
+        self.update()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self.empty_state.setGeometry(self.rect())
 
     def set_edge_settings(self, settings: EdgeSettings) -> None:
         """Apply non-destructive Feather/Choke/Gamma/De-fringe preview settings (v0.3-A)."""
@@ -509,7 +581,11 @@ class ViewerWidget(QWidget):
                 int(oid): mask for oid, mask in inactive_masks.items() if mask is not None
             }
         self._mask_u8 = mask_u8
+        want_empty = not self.has_frame
+        if self.empty_state.isVisible() != want_empty:
+            self.empty_state.setVisible(want_empty)
         self._rebuild_composite()
+        self._emit_zoom_state_if_changed()
         self.update()
 
     def set_mask(self, mask_u8: NDArray[np.uint8] | None) -> None:
@@ -538,6 +614,7 @@ class ViewerWidget(QWidget):
         self._comp_buf = None
         self._comp_mode = ""
         self._mask_u8 = None
+        self.empty_state.setVisible(True)
         self._composited = None
         self._points = []
         self._box = None
@@ -550,10 +627,19 @@ class ViewerWidget(QWidget):
         self._pan_offset = QPointF(0.0, 0.0)
         self.update()
 
+    def _emit_zoom_state_if_changed(self) -> None:
+        eff = self.effective_zoom
+        key = (round(eff * 100), self._fit_mode)
+        if key != self._last_emitted_zoom_state:
+            self._last_emitted_zoom_state = key
+            self.zoom_state_changed.emit(eff, self._fit_mode)
+
     def fit_to_view(self) -> None:
         self._fit_mode = True
         self._pan_offset = QPointF(0.0, 0.0)
-        self.zoom_changed.emit(self.effective_zoom)
+        eff = self.effective_zoom
+        self.zoom_changed.emit(eff)
+        self._emit_zoom_state_if_changed()
         self.update()
 
     def zoom_100(self) -> None:
@@ -561,6 +647,7 @@ class ViewerWidget(QWidget):
         self._zoom = 1.0
         self._pan_offset = QPointF(0.0, 0.0)
         self.zoom_changed.emit(self._zoom)
+        self._emit_zoom_state_if_changed()
         self.update()
 
     def set_zoom(self, factor: float) -> None:
@@ -568,10 +655,19 @@ class ViewerWidget(QWidget):
         self._fit_mode = False
         self._zoom = clamped
         self.zoom_changed.emit(self._zoom)
+        self._emit_zoom_state_if_changed()
         self.update()
 
     def zoom_by(self, multiplier: float) -> None:
         self.set_zoom(self.effective_zoom * multiplier)
+
+    def set_display_mode(self, mode: str) -> str:
+        if mode in DISPLAY_MODES:
+            self._display_mode_idx = DISPLAY_MODES.index(mode)
+            self._rebuild_composite()
+            self.display_mode_changed.emit(self.display_mode)
+            self.update()
+        return self.display_mode
 
     def cycle_display_mode(self) -> str:
         self._display_mode_idx = (self._display_mode_idx + 1) % len(DISPLAY_MODES)
@@ -648,21 +744,20 @@ class ViewerWidget(QWidget):
         try:
             full_rect = QRectF(0.0, 0.0, float(self.width()), float(self.height()))
             if self._image is None or self._image.isNull():
-                self._draw_checkerboard(painter, full_rect, tile=20)
-                painter.setPen(QColor(185, 185, 195))
-                painter.drawText(
-                    full_rect,
-                    Qt.AlignmentFlag.AlignCenter,
-                    "Open a video (Ctrl+O) or drop a file here.",
-                )
+                painter.fillRect(full_rect, QColor(BG_CANVAS))
+                if self._drop_alpha > 0.01:
+                    self._paint_drop_scrim(painter, full_rect)
                 return
 
-            if self.display_mode == "green":
+            active_mode = "source" if self._peek_original else self.display_mode
+            if active_mode == "green":
                 painter.fillRect(full_rect, QColor(0, 177, 64))
-            elif self.display_mode == "checkerboard":
+            elif active_mode == "magenta":
+                painter.fillRect(full_rect, QColor(235, 35, 195))
+            elif active_mode == "checkerboard":
                 self._draw_checkerboard(painter, full_rect, tile=16)
             else:
-                painter.fillRect(full_rect, QColor(18, 18, 22))
+                painter.fillRect(full_rect, QColor(BG_CANVAS))
 
             dst = self.target_rect()
             if not self._fit_mode and abs(self._zoom - 1.0) < 1e-6:
@@ -670,7 +765,9 @@ class ViewerWidget(QWidget):
             else:
                 painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
-            img_to_draw = self._composited if self._composited is not None else self._image
+            img_to_draw = (
+                self._image if self._peek_original or self._composited is None else self._composited
+            )
             painter.drawImage(dst, img_to_draw)
 
             # Draw active box prompt or live drag box
@@ -707,12 +804,18 @@ class ViewerWidget(QWidget):
                     )
                     painter.drawLine(p0, p1)
 
-            # Draw point prompts only for the currently displayed frame
+            # Draw zoom-independent screen-space point prompts for current frame
             if prompts_match:
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
                 for px, py, lbl in self._points:
                     wp = self._image_to_widget_point(px, py, dst)
-                    color = QColor(65, 220, 110) if lbl == 1 else QColor(235, 70, 70)
-                    painter.setPen(QPen(QColor(15, 15, 15), 2))
+                    color = QColor(34, 197, 94) if lbl == 1 else QColor(239, 68, 68)
+                    # Subtle dark halo
+                    painter.setPen(QPen(QColor(0, 0, 0, 180), 3.0))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.drawEllipse(wp, 5.5, 5.5)
+                    # 5 px dot + 1.5 px white ring
+                    painter.setPen(QPen(QColor(255, 255, 255), 1.5))
                     painter.setBrush(color)
                     painter.drawEllipse(wp, 5.0, 5.0)
 
@@ -734,25 +837,81 @@ class ViewerWidget(QWidget):
                 painter.setPen(QPen(c_col, 1.5))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawEllipse(wp, max(2.0, r_widget), max(2.0, r_widget))
+
+            # Transient click-through brush-size pill (700 ms)
+            if self._brush_hud_text:
+                pill_w, pill_h = 116.0, 24.0
+                pill_rect = QRectF(
+                    (full_rect.width() - pill_w) * 0.5,
+                    12.0,
+                    pill_w,
+                    pill_h,
+                )
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                painter.setBrush(QColor(BG_ELEVATED))
+                painter.setPen(QPen(QColor(BORDER_STRONG), 1.0))
+                painter.drawRoundedRect(pill_rect, 6.0, 6.0)
+                painter.setPen(QColor(TEXT_PRIMARY))
+                painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, self._brush_hud_text)
+
+            # Transient click-through drag-and-drop scrim
+            if self._drop_alpha > 0.01:
+                self._paint_drop_scrim(painter, full_rect)
         finally:
             painter.end()
             self.paint_count += 1
             self.last_paint_ms = (time.perf_counter() - t0) * 1000.0
+
+    def _paint_drop_scrim(self, painter: QPainter, full_rect: QRectF) -> None:
+        painter.save()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setOpacity(self._drop_alpha)
+            painter.fillRect(full_rect, QColor(18, 18, 18, 200))
+            inset = full_rect.adjusted(20.0, 20.0, -20.0, -20.0)
+            painter.setPen(QPen(QColor(ACCENT_PRIMARY), 2.0, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(inset, 10.0, 10.0)
+            painter.setPen(QColor(TEXT_PRIMARY))
+            painter.drawText(inset, Qt.AlignmentFlag.AlignCenter, "Drop to open video or project")
+        finally:
+            painter.restore()
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         delta = event.angleDelta().y()
         if delta == 0:
             return
         factor = 1.15 if delta > 0 else (1.0 / 1.15)
-        self.zoom_by(factor)
+        if self.has_frame:
+            old_zoom = self.effective_zoom
+            new_zoom = max(MIN_ZOOM, min(MAX_ZOOM, old_zoom * factor))
+            cursor = event.position()
+            center = QPointF(self.width() * 0.5, self.height() * 0.5)
+            rel = cursor - center - self._pan_offset
+            scale_ratio = new_zoom / max(1e-6, old_zoom)
+            self._fit_mode = False
+            self._zoom = new_zoom
+            self._pan_offset = cursor - center - rel * scale_ratio
+            self.zoom_changed.emit(self._zoom)
+            self.zoom_state_changed.emit(self._zoom, False)
+            self.update()
+        else:
+            self.zoom_by(factor)
         event.accept()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        alt_drag = event.button() == Qt.MouseButton.LeftButton and bool(
+            event.modifiers() & Qt.KeyboardModifier.AltModifier
+        )
         if (
             event.button() == Qt.MouseButton.MiddleButton
-            or (event.button() == Qt.MouseButton.LeftButton and self._space_held)
+            or alt_drag
             or (event.button() == Qt.MouseButton.LeftButton and self._tool_mode == "pan")
         ):
+            if self._fit_mode:
+                self._zoom = self.effective_zoom
+                self._fit_mode = False
+                self.zoom_state_changed.emit(self._zoom, False)
             self._panning = True
             self._last_mouse_pos = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)

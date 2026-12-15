@@ -1,4 +1,4 @@
-"""Media inspector panel displaying SourceInfo and docs/07 §9 warnings (M1-11, FR-M01, FR-M03)."""
+"""Right Studio Dock: Pinned Pipeline Card, Layers, and scrollable Inspector (M1-11, FR-Y09)."""
 
 from __future__ import annotations
 
@@ -10,47 +10,124 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QFormLayout,
     QFrame,
-    QGroupBox,
+    QHBoxLayout,
     QLabel,
     QPushButton,
     QScrollArea,
-    QSlider,
     QVBoxLayout,
     QWidget,
 )
 
+from vmt.app.ui.primitives import JumpSlider, SectionHeader, make_mono_font
+from vmt.app.ui.tokens import TEXT_SECONDARY
 from vmt.core.errors import MessageKey, format_user_message
 from vmt.pipeline.compositing import EdgeSettings
 
 
 class InspectorPanel(QFrame):
-    """Right-hand scrollable inspector for source metadata, warnings, and edge finishing."""
+    """Right Studio Dock hosting optional pinned Pipeline + Layers + scrollable Inspector."""
 
     edge_settings_changed = Signal(object)  # EdgeSettings
+    clip_meta_toggled = Signal(bool)  # collapsed state
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFrameShape(QFrame.Shape.StyledPanel)
-        self.setMinimumWidth(220)
+        self.setProperty("role", "panel")
+        self.setMinimumWidth(260)
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(6, 6, 6, 6)
-        outer.setSpacing(6)
+        self._outer = QVBoxLayout(self)
+        self._outer.setContentsMargins(6, 6, 6, 6)
+        self._outer.setSpacing(6)
 
-        title = QLabel("INSPECTOR", self)
-        title.setStyleSheet("font-weight: bold;")
-        outer.addWidget(title)
+        # Optional dock slots populated by MainWindow (Pipeline pinned top, Layers middle)
+        self._dock_top_slot = QVBoxLayout()
+        self._dock_top_slot.setContentsMargins(0, 0, 0, 0)
+        self._dock_top_slot.setSpacing(6)
+        self._outer.addLayout(self._dock_top_slot)
 
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll = QScrollArea(self)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
-        content = QWidget(scroll)
+        content = QWidget(self._scroll)
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(2, 2, 2, 2)
         content_layout.setSpacing(8)
 
-        self._form = QFormLayout()
+        # Edge Finishing card (always visible at top of scrollable Inspector)
+        edge_card = QFrame(content)
+        edge_card.setProperty("role", "card")
+        edge_layout = QVBoxLayout(edge_card)
+        edge_layout.setContentsMargins(8, 8, 8, 8)
+        edge_layout.setSpacing(6)
+
+        edge_hdr = QLabel("EDGE FINISHING", edge_card)
+        edge_hdr.setProperty("role", "section-title")
+        edge_layout.addWidget(edge_hdr)
+
+        mono = make_mono_font(8)
+
+        def _slider_row(
+            label_text: str,
+            min_v: int,
+            max_v: int,
+            default_v: int,
+            initial_txt: str,
+        ) -> tuple[QLabel, JumpSlider]:
+            hdr = QHBoxLayout()
+            hdr.setContentsMargins(0, 0, 0, 0)
+            name_lbl = QLabel(label_text, edge_card)
+            name_lbl.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
+            val_lbl = QLabel(initial_txt, edge_card)
+            val_lbl.setFont(mono)
+            val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            hdr.addWidget(name_lbl)
+            hdr.addStretch(1)
+            hdr.addWidget(val_lbl)
+            edge_layout.addLayout(hdr)
+
+            slider = JumpSlider(Qt.Orientation.Horizontal, edge_card, default_value=default_v)
+            slider.setRange(min_v, max_v)
+            slider.setValue(default_v)
+            slider.setToolTip(f"{label_text} (double-click to reset)")
+            slider.valueChanged.connect(self._on_edge_control_changed)
+            edge_layout.addWidget(slider)
+            return val_lbl, slider
+
+        self.feather_label, self.feather_slider = _slider_row("Feather", 0, 40, 0, "0.0 px")
+        self.choke_label, self.choke_slider = _slider_row("Choke", -20, 20, 0, "0.0 px")
+        self.gamma_label, self.gamma_slider = _slider_row("Gamma", 25, 400, 100, "1.00")
+
+        self.defringe_check = QCheckBox("De-fringe Preview", edge_card)
+        self.defringe_check.setToolTip(
+            "Estimate clean foreground colors in Checker / Green / Magenta BG modes (CPU-only)."
+        )
+        self.defringe_check.stateChanged.connect(self._on_edge_control_changed)
+        edge_layout.addWidget(self.defringe_check)
+
+        self.reset_edge_btn = QPushButton("Reset Edge Finishing", edge_card)
+        self.reset_edge_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.reset_edge_btn.setProperty("variant", "subtle")
+        self.reset_edge_btn.clicked.connect(self.reset_edge_settings)
+        edge_layout.addWidget(self.reset_edge_btn)
+
+        content_layout.addWidget(edge_card)
+
+        # Collapsible Clip Metadata card
+        meta_card = QFrame(content)
+        meta_card.setProperty("role", "card")
+        meta_outer = QVBoxLayout(meta_card)
+        meta_outer.setContentsMargins(8, 6, 8, 8)
+        meta_outer.setSpacing(4)
+
+        self.clip_meta_header = SectionHeader("Clip Metadata", collapsed=False, parent=meta_card)
+        meta_outer.addWidget(self.clip_meta_header)
+
+        self._meta_body = QWidget(meta_card)
+        self._form = QFormLayout(self._meta_body)
+        self._form.setContentsMargins(0, 2, 0, 0)
+        self._form.setSpacing(4)
         self._form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
         self._form.setFormAlignment(Qt.AlignmentFlag.AlignTop)
         self._fields: dict[str, QLabel] = {}
@@ -64,72 +141,56 @@ class InspectorPanel(QFrame):
             ("timecode", "Timecode"),
             ("audio", "Audio"),
         ):
-            val_label = QLabel("—")
+            val_label = QLabel("—", self._meta_body)
             val_label.setWordWrap(True)
+            val_label.setStyleSheet("font-size: 11px;")
             self._fields[key] = val_label
             self._form.addRow(f"{label_text}:", val_label)
+        meta_outer.addWidget(self._meta_body)
 
-        content_layout.addLayout(self._form)
+        self.clip_meta_header.toggled.connect(self._on_clip_meta_toggled)
+        content_layout.addWidget(meta_card)
 
-        warnings_heading = QLabel("Warnings", content)
-        warnings_heading.setStyleSheet("font-weight: bold;")
-        content_layout.addWidget(warnings_heading)
-
+        # Warnings section (hidden completely when zero warnings)
         self._warnings_container = QWidget(content)
         self._warnings_layout = QVBoxLayout(self._warnings_container)
         self._warnings_layout.setContentsMargins(0, 0, 0, 0)
         self._warnings_layout.setSpacing(4)
+        self._warnings_container.setVisible(False)
         content_layout.addWidget(self._warnings_container)
 
-        # v0.3-A: Real-time non-destructive edge finishing & de-fringe preview
-        edge_box = QGroupBox("Edge Finishing", content)
-        edge_form = QFormLayout(edge_box)
-        edge_form.setContentsMargins(6, 6, 6, 6)
-        edge_form.setSpacing(6)
-
-        self.feather_label = QLabel("0.0 px", edge_box)
-        self.feather_slider = QSlider(Qt.Orientation.Horizontal, edge_box)
-        self.feather_slider.setRange(0, 40)  # 0.0 .. 20.0 px in 0.5 px steps
-        self.feather_slider.setValue(0)
-        self.feather_slider.valueChanged.connect(self._on_edge_control_changed)
-        edge_form.addRow("Feather:", self.feather_label)
-        edge_form.addRow(self.feather_slider)
-
-        self.choke_label = QLabel("0.0 px", edge_box)
-        self.choke_slider = QSlider(Qt.Orientation.Horizontal, edge_box)
-        self.choke_slider.setRange(-20, 20)  # -10.0 .. +10.0 px in 0.5 px steps
-        self.choke_slider.setValue(0)
-        self.choke_slider.valueChanged.connect(self._on_edge_control_changed)
-        edge_form.addRow("Choke:", self.choke_label)
-        edge_form.addRow(self.choke_slider)
-
-        self.gamma_label = QLabel("1.00", edge_box)
-        self.gamma_slider = QSlider(Qt.Orientation.Horizontal, edge_box)
-        self.gamma_slider.setRange(25, 400)  # 0.25 .. 4.00
-        self.gamma_slider.setValue(100)
-        self.gamma_slider.valueChanged.connect(self._on_edge_control_changed)
-        edge_form.addRow("Gamma:", self.gamma_label)
-        edge_form.addRow(self.gamma_slider)
-
-        self.defringe_check = QCheckBox("De-fringe Preview", edge_box)
-        self.defringe_check.setToolTip(
-            "Estimate clean foreground colors in Checkerboard / Green BG modes (CPU-only)."
-        )
-        self.defringe_check.stateChanged.connect(self._on_edge_control_changed)
-        edge_form.addRow(self.defringe_check)
-
-        self.reset_edge_btn = QPushButton("Reset Edge Finishing", edge_box)
-        self.reset_edge_btn.clicked.connect(self.reset_edge_settings)
-        edge_form.addRow(self.reset_edge_btn)
-
-        content_layout.addWidget(edge_box)
         content_layout.addStretch(1)
 
-        scroll.setWidget(content)
-        outer.addWidget(scroll, stretch=1)
+        self._scroll.setWidget(content)
+        self._outer.addWidget(self._scroll, stretch=1)
 
         self.warning_texts: list[str] = []
+        self._user_toggled_meta = False
         self.clear()
+
+    def attach_studio_sections(self, pipeline_card: QWidget, layers_panel: QWidget) -> None:
+        """Mount the pinned Pipeline Card and compact Layers Panel above the Inspector."""
+        self._dock_top_slot.addWidget(pipeline_card)
+        self._dock_top_slot.addWidget(layers_panel)
+
+    def _on_clip_meta_toggled(self, expanded: bool) -> None:
+        self._user_toggled_meta = True
+        self._meta_body.setVisible(expanded)
+        self.clip_meta_toggled.emit(not expanded)
+
+    def set_clip_meta_collapsed(self, collapsed: bool, *, user_initiated: bool = False) -> None:
+        if user_initiated:
+            self._user_toggled_meta = True
+        self.clip_meta_header.blockSignals(True)
+        self.clip_meta_header.set_collapsed(collapsed)
+        self.clip_meta_header.blockSignals(False)
+        self._meta_body.setVisible(not collapsed)
+
+    def apply_responsive_collapse(self, window_height: int) -> None:
+        """Auto-collapse Clip Metadata when window height < 820 px unless user toggled it."""
+        if self._user_toggled_meta:
+            return
+        self.set_clip_meta_collapsed(window_height < 820, user_initiated=False)
 
     def clear(self) -> None:
         for lbl in self._fields.values():
@@ -232,23 +293,17 @@ class InspectorPanel(QFrame):
                     widget.deleteLater()
 
         if not messages:
-            ok_lbl = QLabel("No media warnings.", self._warnings_container)
-            ok_lbl.setStyleSheet("color: #b8bec6;")
-            ok_lbl.setMinimumHeight(20)
-            self._warnings_layout.addWidget(ok_lbl)
+            self._warnings_container.setVisible(False)
             return
 
+        self._warnings_container.setVisible(True)
         for msg in messages:
             badge = QLabel(f"⚠ {msg}", self._warnings_container)
             badge.setWordWrap(True)
-            badge.setStyleSheet(
-                "background-color: #3a2e18; color: #f6d38b; "
-                "border: 1px solid #8a6a2b; border-radius: 4px; padding: 4px 6px;"
-            )
+            badge.setProperty("callout", "warning")
             self._warnings_layout.addWidget(badge)
 
     def edge_settings(self) -> EdgeSettings:
-        """Return the current non-destructive edge-finishing settings."""
         return EdgeSettings(
             feather_px=self.feather_slider.value() * 0.5,
             choke_px=self.choke_slider.value() * 0.5,
@@ -256,8 +311,7 @@ class InspectorPanel(QFrame):
             defringe_enabled=self.defringe_check.isChecked(),
         )
 
-    def set_edge_settings(self, settings: EdgeSettings, *, emit: bool = True) -> None:
-        """Apply ``settings`` to the Edge Finishing controls."""
+    def set_edge_settings(self, settings: EdgeSettings, *, emit: bool = False) -> None:
         for w in (self.feather_slider, self.choke_slider, self.gamma_slider, self.defringe_check):
             w.blockSignals(True)
         try:
@@ -273,19 +327,18 @@ class InspectorPanel(QFrame):
                 self.defringe_check,
             ):
                 w.blockSignals(False)
-        self._update_edge_labels()
+        self._sync_edge_labels()
         if emit:
             self.edge_settings_changed.emit(self.edge_settings())
 
     def reset_edge_settings(self) -> None:
         self.set_edge_settings(EdgeSettings(), emit=True)
 
-    def _update_edge_labels(self) -> None:
-        es = self.edge_settings()
-        self.feather_label.setText(f"{es.feather_px:.1f} px")
-        self.choke_label.setText(f"{es.choke_px:+.1f} px")
-        self.gamma_label.setText(f"{es.matte_gamma:.2f}")
+    def _sync_edge_labels(self) -> None:
+        self.feather_label.setText(f"{self.feather_slider.value() * 0.5:.1f} px")
+        self.choke_label.setText(f"{self.choke_slider.value() * 0.5:+.1f} px")
+        self.gamma_label.setText(f"{self.gamma_slider.value() / 100.0:.2f}")
 
     def _on_edge_control_changed(self) -> None:
-        self._update_edge_labels()
+        self._sync_edge_labels()
         self.edge_settings_changed.emit(self.edge_settings())

@@ -14,10 +14,9 @@ from PySide6.QtGui import (
     QKeySequence,
     QShortcut,
 )
-from PySide6.QtWidgets import (
-    QLabel,
-)
 
+from vmt.app.ui.primitives import StatusPill
+from vmt.app.ui.shortcuts import guard_single_key
 from vmt.core.identity import APP_NAME
 from vmt.core.ipc_schemas import parse_obj_id
 from vmt.core.protocol import Message
@@ -40,8 +39,13 @@ def build_menus(win: MainWindow) -> None:
     file_menu.addAction(win.open_action)
 
     win.open_project_action = QAction("Open &Project...", win)
+    win.open_project_action.setShortcut(QKeySequence("Ctrl+Shift+O"))
     win.open_project_action.triggered.connect(win._on_open_project_dialog)
     file_menu.addAction(win.open_project_action)
+
+    win.recent_menu = file_menu.addMenu("Open &Recent")
+    win._rebuild_recent_menu()
+    file_menu.addSeparator()
 
     win.save_project_action = QAction("&Save Project", win)
     win.save_project_action.setShortcut(QKeySequence("Ctrl+S"))
@@ -68,11 +72,13 @@ def build_menus(win: MainWindow) -> None:
     file_menu.addAction(win.export_action)
 
     win.export_markers_action = QAction("Export &Markers...", win)
+    win.export_markers_action.setShortcut(QKeySequence("Ctrl+Shift+M"))
     win.export_markers_action.setEnabled(False)
     win.export_markers_action.triggered.connect(win._on_export_markers_dialog)
     file_menu.addAction(win.export_markers_action)
 
     win.render_queue_action = QAction("Render &Queue...", win)
+    win.render_queue_action.setShortcut(QKeySequence("Ctrl+Shift+Q"))
     win.render_queue_action.triggered.connect(win._show_render_queue)
     file_menu.addAction(win.render_queue_action)
 
@@ -98,43 +104,84 @@ def build_menus(win: MainWindow) -> None:
     win.redo_action.triggered.connect(win.redo_edit)
     edit_menu.addAction(win.redo_action)
 
-    win.mask_menu = mb.addMenu("&Mask")
+    edit_menu.addSeparator()
+    win.copy_prev_mask_action = QAction("Copy Mask from &Previous Frame", win)
+    win.copy_prev_mask_action.setShortcut(QKeySequence("Ctrl+Shift+C"))
+    win.copy_prev_mask_action.triggered.connect(lambda: win.copy_mask_from_neighbor(-1))
+    edit_menu.addAction(win.copy_prev_mask_action)
+
     win.clear_mask_action = QAction("&Clear Frame Mask", win)
     win.clear_mask_action.triggered.connect(lambda: win.clear_frame_mask())
-    win.mask_menu.addAction(win.clear_mask_action)
+    edit_menu.addAction(win.clear_mask_action)
 
-    win.copy_prev_mask_action = QAction("Copy Mask from &Previous Frame", win)
-    win.copy_prev_mask_action.triggered.connect(lambda: win.copy_mask_from_neighbor(-1))
-    win.mask_menu.addAction(win.copy_prev_mask_action)
-
-    win.mask_menu.addSeparator()
     win.clear_range_masks_action = QAction("Clear Masks in &Range", win)
     win.clear_range_masks_action.triggered.connect(
         lambda: win.clear_masks_in_range(confirm_full=True)
     )
-    win.mask_menu.addAction(win.clear_range_masks_action)
+    edit_menu.addAction(win.clear_range_masks_action)
 
     win.fill_gaps_action = QAction("&Fill Mask Gaps in Range", win)
     win.fill_gaps_action.triggered.connect(win.fill_mask_gaps_in_range)
-    win.mask_menu.addAction(win.fill_gaps_action)
+    edit_menu.addAction(win.fill_gaps_action)
 
-    win.lock_retrack_action = QAction("&Lock && Re-Track Span\tShift+R", win)
+    win.mask_menu = mb.addMenu("&Mask")
+    win.lock_retrack_action = QAction("&Lock && Re-Track Span", win)
+    win.lock_retrack_action.setShortcut(QKeySequence("Shift+R"))
     win.lock_retrack_action.triggered.connect(win.lock_and_retrack_span)
     win.mask_menu.addAction(win.lock_retrack_action)
 
-    win.mask_menu.addSeparator()
-    win.next_flagged_action = QAction("&Next Flagged Frame\tCtrl+Right", win)
-    win.next_flagged_action.triggered.connect(win.jump_next_flagged_frame)
-    win.mask_menu.addAction(win.next_flagged_action)
+    win.refine_matte_action = QAction("&Refine Matte", win)
+    win.refine_matte_action.setShortcut(QKeySequence("Ctrl+R"))
+    win.refine_matte_action.triggered.connect(lambda: win.start_matting())
+    win.mask_menu.addAction(win.refine_matte_action)
 
-    win.prev_flagged_action = QAction("&Previous Flagged Frame\tCtrl+Left", win)
-    win.prev_flagged_action.triggered.connect(win.jump_prev_flagged_frame)
-    win.mask_menu.addAction(win.prev_flagged_action)
-
-    win.mask_menu.addSeparator()
     win.preview_matte_action = QAction("Preview Matte (&24f)", win)
     win.preview_matte_action.triggered.connect(lambda: win.preview_matte_24f())
     win.mask_menu.addAction(win.preview_matte_action)
+
+    win.mask_menu.addSeparator()
+    win.next_flagged_action = QAction("&Next Flagged Frame", win)
+    win.next_flagged_action.triggered.connect(win.jump_next_flagged_frame)
+    win.mask_menu.addAction(win.next_flagged_action)
+
+    win.prev_flagged_action = QAction("&Previous Flagged Frame", win)
+    win.prev_flagged_action.triggered.connect(win.jump_prev_flagged_frame)
+    win.mask_menu.addAction(win.prev_flagged_action)
+
+    win.next_key_action = QAction("Next Locked &Key", win)
+    win.next_key_action.setShortcut(QKeySequence("Shift+Up"))
+    win.next_key_action.triggered.connect(win.jump_next_locked_key)
+    win.mask_menu.addAction(win.next_key_action)
+
+    win.prev_key_action = QAction("Previous Locked Ke&y", win)
+    win.prev_key_action.setShortcut(QKeySequence("Shift+Down"))
+    win.prev_key_action.triggered.connect(win.jump_prev_locked_key)
+    win.mask_menu.addAction(win.prev_key_action)
+
+    layer_menu = mb.addMenu("&Layer")
+    win.add_layer_action = QAction("&Add Subject Layer", win)
+    win.add_layer_action.setShortcut(QKeySequence("Ctrl+Shift+N"))
+    win.add_layer_action.triggered.connect(lambda: win.layers_panel.add_layer())
+    layer_menu.addAction(win.add_layer_action)
+
+    win.rename_layer_action = QAction("&Rename Active Layer", win)
+    win.rename_layer_action.setShortcut(QKeySequence("F2"))
+    win.rename_layer_action.triggered.connect(lambda: win.layers_panel._on_rename_clicked())
+    layer_menu.addAction(win.rename_layer_action)
+
+    win.toggle_layer_vis_action = QAction("Toggle &Visibility", win)
+    win.toggle_layer_vis_action.triggered.connect(win.toggle_active_layer_visibility)
+    layer_menu.addAction(win.toggle_layer_vis_action)
+
+    win.toggle_layer_lock_action = QAction("Toggle &Lock", win)
+    win.toggle_layer_lock_action.setShortcut(QKeySequence("Shift+L"))
+    win.toggle_layer_lock_action.triggered.connect(win.toggle_active_layer_lock)
+    layer_menu.addAction(win.toggle_layer_lock_action)
+
+    layer_menu.addSeparator()
+    win.delete_layer_action = QAction("&Delete Active Layer", win)
+    win.delete_layer_action.triggered.connect(lambda: win.layers_panel.delete_layer())
+    layer_menu.addAction(win.delete_layer_action)
 
     view_menu = mb.addMenu("&View")
     win.zoom_fit_action = QAction("Zoom &Fit", win)
@@ -157,9 +204,28 @@ def build_menus(win: MainWindow) -> None:
     view_menu.addAction(win.zoom_out_action)
 
     view_menu.addSeparator()
+    mode_menu = view_menu.addMenu("Display &Mode")
+    for mode_key, mode_label in (
+        ("fill", "Overlay"),
+        ("outline", "Outline"),
+        ("matte", "Alpha Matte"),
+        ("checkerboard", "Checkerboard"),
+        ("green", "Green Screen"),
+        ("magenta", "Magenta Screen"),
+        ("source", "Original"),
+    ):
+        act = QAction(mode_label, win)
+        act.triggered.connect(lambda _c=False, m=mode_key: win.viewer_panel.set_display_mode(m))
+        mode_menu.addAction(act)
+
     win.display_mode_action = QAction("Cycle Display &Mode", win)
     win.display_mode_action.triggered.connect(lambda: win.viewer_panel.cycle_display_mode())
     view_menu.addAction(win.display_mode_action)
+
+    view_menu.addSeparator()
+    win.reset_layout_action = QAction("&Reset Workspace Layout", win)
+    win.reset_layout_action.triggered.connect(win.reset_workspace_layout)
+    view_menu.addAction(win.reset_layout_action)
 
     help_menu = mb.addMenu("&Help")
     win.shortcuts_action = QAction("&Keyboard Shortcuts...", win)
@@ -179,16 +245,20 @@ def build_menus(win: MainWindow) -> None:
     win.about_action.triggered.connect(win.show_about_dialog)
     help_menu.addAction(win.about_action)
 
-    # GPU readiness corner widget (docs/07 §1)
+    # Clickable GPU readiness status pill (docs/07 §1)
     gpu = win.hardware.selected_gpu
     if win.hardware.ai_ready and gpu is not None:
-        gpu_text = f"GPU: ● ready ({gpu.name})"
+        gpu_text = f"GPU: ● {gpu.name}"
+        gpu_variant = "success"
     elif gpu is not None:
         gpu_text = f"GPU: ○ driver/VRAM warning ({gpu.name})"
+        gpu_variant = "warning"
     else:
         gpu_text = "GPU: ○ unavailable"
-    win.gpu_label = QLabel(gpu_text)
-    win.gpu_label.setContentsMargins(8, 0, 14, 0)
+        gpu_variant = "danger"
+    win.gpu_label = StatusPill(gpu_text, variant=gpu_variant, clickable=True)
+    win.gpu_label.setToolTip("Click to open Hardware & Performance settings")
+    win.gpu_label.clicked.connect(win.show_settings_dialog)
     mb.setCornerWidget(win.gpu_label, Qt.Corner.TopRightCorner)
 
 
@@ -205,9 +275,24 @@ def wire_signals(win: MainWindow) -> None:
     win.timeline_bar.in_clicked.connect(win.set_in_point)
     win.timeline_bar.out_clicked.connect(win.set_out_point)
     win.timeline_bar.clear_range_clicked.connect(win.clear_in_out_range)
+    win.timeline_bar.prev_flagged_clicked.connect(win.jump_prev_flagged_frame)
+    win.timeline_bar.next_flagged_clicked.connect(win.jump_next_flagged_frame)
+    win.timeline_bar.prev_key_clicked.connect(win.jump_prev_locked_key)
+    win.timeline_bar.next_key_clicked.connect(win.jump_next_locked_key)
     win.timeline_bar.mask_context_menu_requested.connect(win._on_timeline_context_menu)
     win.timeline_bar.mute_toggled.connect(win._on_audio_mute_toggled)
     win.timeline_bar.volume_changed.connect(win._on_audio_volume_changed)
+
+    win.top_canvas_bar.display_mode_selected.connect(win.viewer_panel.set_display_mode)
+    win.top_canvas_bar.zoom_fit_clicked.connect(win.viewer_panel.fit_to_view)
+    win.top_canvas_bar.zoom_100_clicked.connect(win.viewer_panel.zoom_100)
+    win.top_canvas_bar.zoom_in_clicked.connect(lambda: win.viewer_panel.zoom_by(1.25))
+    win.top_canvas_bar.zoom_out_clicked.connect(lambda: win.viewer_panel.zoom_by(0.8))
+    win.viewer_panel.display_mode_changed.connect(win.top_canvas_bar.set_display_mode)
+    win.viewer_panel.zoom_state_changed.connect(win.top_canvas_bar.set_zoom_display)
+    win.viewer_panel.empty_state.open_video_clicked.connect(win._on_open_dialog)
+    win.viewer_panel.empty_state.open_project_clicked.connect(win._on_open_project_dialog)
+    win.viewer_panel.empty_state.recent_file_clicked.connect(win._on_open_recent_file)
 
     win.playback.frame_requested.connect(win._on_playback_frame_requested)
     win.playback.playing_changed.connect(win.timeline_bar.set_playing)
@@ -230,7 +315,7 @@ def wire_signals(win: MainWindow) -> None:
     win.tools_panel.refine_all_layers_clicked.connect(win.refine_all_layers)
     win.layers_panel.layers_changed.connect(win._on_layers_changed)
     win.layers_panel.layer_deleted.connect(win._on_layer_deleted)
-    win.viewer_panel.edit_blocked.connect(lambda msg: win.statusBar().showMessage(msg, 4000))
+    win.viewer_panel.edit_blocked.connect(win._on_edit_blocked)
     win.tools_panel.preview_matte_clicked.connect(lambda: win.preview_matte_24f())
     win.tools_panel.cancel_matte_clicked.connect(win.cancel_active_job)
     win.tools_panel.matting_quality_changed.connect(win._on_matting_quality_changed)
@@ -259,54 +344,64 @@ def wire_signals(win: MainWindow) -> None:
 
 
 def wire_shortcuts(win: MainWindow) -> None:
-    bindings: list[tuple[str, Any]] = [
-        ("Space", win.playback.toggle_play),
-        ("K", win.playback.toggle_play),
-        ("Left", lambda: win.playback.step(-1)),
-        ("Right", lambda: win.playback.step(1)),
-        ("J", lambda: win.playback.step(-1)),
-        ("L", lambda: win.playback.step(1)),
-        (",", lambda: win.playback.step(-1)),
-        (".", lambda: win.playback.step(1)),
-        ("Shift+Left", lambda: win.playback.step(-10)),
-        ("Shift+Right", lambda: win.playback.step(10)),
-        ("Home", win.playback.go_home),
-        ("End", win.playback.go_end),
-        ("I", win.set_in_point),
-        ("O", win.set_out_point),
-        ("Z", win.viewer_panel.fit_to_view),
-        ("1", win.viewer_panel.zoom_100),
-        ("M", win.viewer_panel.cycle_display_mode),
-        ("B", lambda: win._on_tool_selected("brush")),
-        ("E", lambda: win._on_tool_selected("eraser")),
-        ("R", lambda: win._on_tool_selected("box")),
-        ("Shift+R", win.lock_and_retrack_span),
-        ("[", lambda: win.tools_panel.set_brush_size(win.tools_panel.brush_size() - 4)),
-        ("]", lambda: win.tools_panel.set_brush_size(win.tools_panel.brush_size() + 4)),
+    # Single-key shortcuts and bare Delete route through guard_single_key so typing
+    # in a rename box or spinbox never wipes a mask or triggers playback.
+    # Actions that already have QAction.setShortcut(...) are never double-registered.
+    bindings: list[tuple[str, Any, bool]] = [
+        ("Space", win.playback.toggle_play, True),
+        ("K", win.playback.toggle_play, True),
+        ("Left", lambda: win.playback.step(-1), True),
+        ("Right", lambda: win.playback.step(1), True),
+        ("J", lambda: win.playback.step(-1), True),
+        ("L", lambda: win.playback.step(1), True),
+        (",", lambda: win.playback.step(-1), True),
+        (".", lambda: win.playback.step(1), True),
+        ("Shift+Left", lambda: win.playback.step(-10), False),
+        ("Shift+Right", lambda: win.playback.step(10), False),
+        ("Home", win.playback.go_home, True),
+        ("End", win.playback.go_end, True),
+        ("I", win.set_in_point, True),
+        ("O", win.set_out_point, True),
+        ("F", win.viewer_panel.fit_to_view, True),
+        ("Z", win.viewer_panel.fit_to_view, True),
+        ("1", win.viewer_panel.zoom_100, True),
+        ("M", win.viewer_panel.cycle_display_mode, True),
+        ("P", lambda: win._on_tool_selected("point"), True),
+        ("R", lambda: win._on_tool_selected("box"), True),
+        ("B", lambda: win._on_tool_selected("brush"), True),
+        ("E", lambda: win._on_tool_selected("eraser"), True),
+        ("H", lambda: win._on_tool_selected("pan"), True),
+        ("V", win.toggle_active_layer_visibility, True),
+        ("Delete", lambda: win.clear_frame_mask(), True),
+        ("[", lambda: win.tools_panel.set_brush_size(win.tools_panel.brush_size() - 4), True),
+        ("]", lambda: win.tools_panel.set_brush_size(win.tools_panel.brush_size() + 4), True),
         (
             "Shift+[",
             lambda: win.tools_panel.set_brush_hardness(win.tools_panel.brush_hardness() - 10),
+            False,
         ),
         (
             "Shift+]",
             lambda: win.tools_panel.set_brush_hardness(win.tools_panel.brush_hardness() + 10),
+            False,
         ),
-        ("T", lambda: win.start_tracking("smart")),
-        ("Shift+T", lambda: win.start_tracking("backward")),
-        ("Ctrl+Right", win.jump_next_flagged_frame),
-        ("Ctrl+Left", win.jump_prev_flagged_frame),
-        ("Alt+Right", win.jump_next_flagged_frame),
-        ("Alt+Left", win.jump_prev_flagged_frame),
-        ("Ctrl+M", win.toggle_audio_mute),
-        ("?", win.show_shortcuts_dialog),
-        ("F1", win.show_shortcuts_dialog),
-        ("Escape", win.cancel_active_job),
+        ("T", lambda: win.start_tracking("smart"), True),
+        ("Shift+T", lambda: win.start_tracking("backward"), False),
+        ("Alt+T", lambda: win.start_tracking("forward"), False),
+        ("Ctrl+Right", win.jump_next_flagged_frame, False),
+        ("Ctrl+Left", win.jump_prev_flagged_frame, False),
+        ("Alt+Right", win.jump_next_flagged_frame, False),
+        ("Alt+Left", win.jump_prev_flagged_frame, False),
+        ("Ctrl+M", win.toggle_audio_mute, False),
+        ("?", win.show_shortcuts_dialog, True),
+        ("F1", win.show_shortcuts_dialog, False),
+        ("Escape", win.cancel_active_job, False),
     ]
     win._shortcuts = []
-    for seq, slot in bindings:
+    for seq, slot, is_single in bindings:
         sc = QShortcut(QKeySequence(seq), win)
         sc.setContext(Qt.ShortcutContext.WindowShortcut)
-        sc.activated.connect(slot)
+        sc.activated.connect(guard_single_key(slot) if is_single else slot)
         win._shortcuts.append(sc)
 
 

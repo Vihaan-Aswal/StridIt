@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 import subprocess
 import sys
 import threading
@@ -26,10 +27,14 @@ from PySide6.QtGui import (
     QAction,
     QCloseEvent,
     QDragEnterEvent,
+    QDragLeaveEvent,
     QDropEvent,
     QIcon,
     QImage,
+    QKeyEvent,
+    QResizeEvent,
     QShortcut,
+    QShowEvent,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -37,7 +42,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMenu,
-    QMessageBox,
     QProgressBar,
     QPushButton,
     QSplitter,
@@ -72,7 +76,11 @@ from vmt.app.queue_dialog import QueueDialog
 from vmt.app.settings_dialog import SettingsDialog
 from vmt.app.shortcuts_dialog import ShortcutsDialog
 from vmt.app.timeline import TimelineWidget
-from vmt.app.tools_panel import ToolsPanel
+from vmt.app.tools_panel import PipelineCard, ToolsPanel, TopCanvasBar
+from vmt.app.ui.dialogs_base import show_confirm, show_warning
+from vmt.app.ui.primitives import StatusPill
+from vmt.app.ui.theme import apply_windows_dark_titlebar
+from vmt.app.ui.toasts import ToastManager
 from vmt.app.viewer import ViewerWidget
 from vmt.core.config import AppConfig, load_config, save_config
 from vmt.core.diagnostics import collect_diagnostics_text
@@ -159,7 +167,7 @@ def load_app_icon() -> QIcon | None:
 
 
 def apply_dark_palette(app: QApplication) -> None:
-    """Apply StridIt's neutral achromatic studio dark theme."""
+    """Apply the neutral achromatic studio dark theme."""
     from vmt.app.ui.theme import apply_theme
 
     apply_theme(app)
@@ -222,30 +230,42 @@ class MainWindow(QMainWindow):
     undo_action: QAction
     redo_action: QAction
     mask_menu: QMenu
+    recent_menu: QMenu
     clear_mask_action: QAction
     copy_prev_mask_action: QAction
-    copy_next_mask_action: QAction
     clear_range_masks_action: QAction
     fill_gaps_action: QAction
     lock_retrack_action: QAction
+    refine_matte_action: QAction
     next_flagged_action: QAction
     prev_flagged_action: QAction
+    next_key_action: QAction
+    prev_key_action: QAction
     preview_matte_action: QAction
+    add_layer_action: QAction
+    rename_layer_action: QAction
+    toggle_layer_vis_action: QAction
+    toggle_layer_lock_action: QAction
+    delete_layer_action: QAction
     zoom_fit_action: QAction
     zoom_100_action: QAction
     zoom_in_action: QAction
     zoom_out_action: QAction
     display_mode_action: QAction
+    reset_layout_action: QAction
     shortcuts_action: QAction
     model_manager_action: QAction
     copy_diagnostics_action: QAction
     about_action: QAction
-    gpu_label: QLabel
+    gpu_label: StatusPill
+    top_canvas_bar: TopCanvasBar
+    pipeline_card: PipelineCard
     layers_panel: LayersPanel
     tools_panel: ToolsPanel
     viewer_panel: ViewerWidget
     inspector_panel: InspectorPanel
     timeline_bar: TimelineWidget
+    _splitter: QSplitter
     _shortcuts: list[QShortcut]
 
     def __init__(
@@ -356,6 +376,8 @@ class MainWindow(QMainWindow):
         self._scene_cuts: list[int] = []
         self._project_path: Path | None = None
         self._project_dirty: bool = False
+        self._prompt_unsaved_on_close_in_tests: bool = False
+        self._dwm_applied: bool = False
         self._pending_project: VmtProject | None = None
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setInterval(self.config.autosave_interval_s * 1000)
@@ -380,16 +402,20 @@ class MainWindow(QMainWindow):
         self.batch_ctrl = BatchController(self)
         self._queue_dialog = QueueDialog(self, self.batch_ctrl)
         self.job_state = UiJobStateMachine(MainWindowJobUiAdapter(self))
+        self.toast_manager = ToastManager(self)
         self._build_menus()
         self._build_body()
         self._build_status_bar()
         self._wire_signals()
         self._wire_shortcuts()
+        self.viewer_panel.empty_state.set_recent_files(self.config.recent_files)
+        self._restore_workspace_layout()
         self.timeline_bar.set_audio_muted(self.config.audio_muted)
         self.timeline_bar.set_audio_volume(round(self.config.audio_volume * 100))
         self.tools_panel.set_ai_enabled(self.hardware.ai_ready, self.ai_disabled_reason)
         self._set_subject_layers(self._subject_layers, self._active_obj_id, mark_dirty=False)
         self.update_power_status(self.hardware.power_source)
+        self._update_window_title()
         if self._show_error_dialogs:
             QTimer.singleShot(250, self._check_models_on_startup)
 
@@ -402,31 +428,41 @@ class MainWindow(QMainWindow):
     def _build_body(self) -> None:
         central = QWidget(self)
         root_layout = QVBoxLayout(central)
-        root_layout.setContentsMargins(6, 6, 6, 6)
-        root_layout.setSpacing(6)
+        root_layout.setContentsMargins(6, 4, 6, 4)
+        root_layout.setSpacing(4)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal, central)
-        self.tools_panel = ToolsPanel(central)
-        self.layers_panel = LayersPanel(central)
-        left_column = QWidget(central)
-        left_layout = QVBoxLayout(left_column)
-        left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.setSpacing(6)
-        left_layout.addWidget(self.tools_panel, stretch=3)
-        left_layout.addWidget(self.layers_panel, stretch=2)
+        # 34 px Contextual Top Canvas Bar above the horizontal QSplitter
+        # (preserves T-U07 sibling geometry for tools_panel < viewer_panel < inspector_panel).
+        self.top_canvas_bar = TopCanvasBar(central)
+        root_layout.addWidget(self.top_canvas_bar)
+
+        self._splitter = QSplitter(Qt.Orientation.Horizontal, central)
+        self.pipeline_card = PipelineCard(central)
+        self.tools_panel = ToolsPanel(
+            central,
+            canvas_bar=self.top_canvas_bar,
+            pipeline_card=self.pipeline_card,
+        )
         self.viewer_panel = ViewerWidget(central)
         self.inspector_panel = InspectorPanel(central)
+        self.layers_panel = LayersPanel(self.inspector_panel)
+        self.inspector_panel.attach_studio_sections(self.pipeline_card, self.layers_panel)
+        self.inspector_panel.clip_meta_toggled.connect(self._on_clip_meta_toggled)
 
-        splitter.addWidget(left_column)
-        splitter.addWidget(self.viewer_panel)
-        splitter.addWidget(self.inspector_panel)
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 4)
-        splitter.setStretchFactor(2, 1)
+        self._splitter.addWidget(self.tools_panel)
+        self._splitter.addWidget(self.viewer_panel)
+        self._splitter.addWidget(self.inspector_panel)
+        self._splitter.setCollapsible(0, False)
+        self._splitter.setCollapsible(1, False)
+        self._splitter.setCollapsible(2, False)
+        self._splitter.setStretchFactor(0, 0)
+        self._splitter.setStretchFactor(1, 1)
+        self._splitter.setStretchFactor(2, 0)
+        self._splitter.setSizes([48, 932, 288])
 
         self.timeline_bar = TimelineWidget(central)
 
-        root_layout.addWidget(splitter, stretch=1)
+        root_layout.addWidget(self._splitter, stretch=1)
         root_layout.addWidget(self.timeline_bar)
         self.setCentralWidget(central)
 
@@ -517,6 +553,12 @@ class MainWindow(QMainWindow):
         self._active_obj_id = resolved_active
         if hasattr(self, "layers_panel"):
             self.layers_panel.set_layers(resolved_layers, resolved_active)
+        if hasattr(self, "top_canvas_bar"):
+            active_layer = self._active_layer()
+            self.top_canvas_bar.set_locked_layer_notice(
+                active_layer.name if (active_layer is not None and active_layer.locked) else None
+            )
+        self._sync_stale_matte_indicators()
         if hasattr(self, "timeline_bar"):
             active_layer = self._active_layer()
             if active_layer is not None:
@@ -793,7 +835,13 @@ class MainWindow(QMainWindow):
         self._reset_subject_layers()
         self.tools_panel.set_clip_loaded(frame_count > 0)
         self.tools_panel.set_matting_budget_mp(self.config.matting_budget_mp)
+        self.timeline_bar.set_has_audio(bool(info.get("audio")))
         self._on_tool_selected("point")
+        path_str = str(info.get("path", ""))
+        if path_str:
+            self._record_recent_file(path_str)
+        self._sync_stale_matte_indicators()
+        self._update_window_title()
 
         if self._pending_project is not None:
             proj = self._pending_project
@@ -825,7 +873,7 @@ class MainWindow(QMainWindow):
         if self._show_error_dialogs and not self._error_dialog_open:
             self._error_dialog_open = True
             try:
-                QMessageBox.warning(self, title, message)
+                show_warning(self, title, message)
             finally:
                 self._error_dialog_open = False
 
@@ -1290,7 +1338,15 @@ class MainWindow(QMainWindow):
         return self.export_ctrl._reset_export_bar()
 
     def _on_export_done_ui(self, final_path_str: str) -> None:
-        return self.export_ctrl._on_export_done_ui(final_path_str)
+        self.export_ctrl._on_export_done_ui(final_path_str)
+        self.reveal_export_btn.setVisible(False)
+        self.toast_manager.show_toast(
+            f"Export complete — {Path(final_path_str).name}",
+            severity="success",
+            action_text="Reveal in Explorer",
+            on_action=self._on_reveal_export,
+            duration_ms=6000,
+        )
 
     def _on_export_cancelled_ui(self) -> None:
         return self.export_ctrl._on_export_cancelled_ui()
@@ -1308,6 +1364,7 @@ class MainWindow(QMainWindow):
         if mime is not None and mime.hasUrls():
             for url in mime.urls():
                 if url.isLocalFile():
+                    self.viewer_panel.set_drop_overlay_active(True)
                     event.acceptProposedAction()
                     return
         super().dragEnterEvent(event)
@@ -1358,7 +1415,37 @@ class MainWindow(QMainWindow):
     ) -> bool:
         return self.project_ctrl.recover_autosave(relink_resolver=relink_resolver)
 
+    def showEvent(self, event: QShowEvent) -> None:
+        if not self._dwm_applied:
+            self._dwm_applied = True
+            apply_windows_dark_titlebar(self)
+        super().showEvent(event)
+        self.inspector_panel.apply_responsive_collapse(self.height())
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self.inspector_panel.apply_responsive_collapse(self.height())
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Backslash and not event.isAutoRepeat():
+            self.viewer_panel.set_peek_original(True)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Backslash and not event.isAutoRepeat():
+            self.viewer_panel.set_peek_original(False)
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
+
+    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
+        self.viewer_panel.set_drop_overlay_active(False)
+        super().dragLeaveEvent(event)
+
     def dropEvent(self, event: QDropEvent) -> None:
+        self.viewer_panel.set_drop_overlay_active(False)
         mime = event.mimeData()
         if mime is not None and mime.hasUrls():
             for url in mime.urls():
@@ -1372,6 +1459,154 @@ class MainWindow(QMainWindow):
                     return
         super().dropEvent(event)
 
+    def _update_window_title(self) -> None:
+        name = ""
+        if self._project_path is not None:
+            name = self._project_path.name
+        elif self.current_source_info is not None:
+            p = str(self.current_source_info.get("path", ""))
+            if p:
+                name = Path(p).name
+        if name:
+            dirty_mark = " *" if self._project_dirty else ""
+            self.setWindowTitle(f"{name}{dirty_mark} — {APP_NAME}")
+        else:
+            self.setWindowTitle(APP_TITLE)
+
+    def _record_recent_file(self, path_str: str) -> None:
+        cleaned = str(Path(path_str))
+        existing = [p for p in self.config.recent_files if p != cleaned]
+        updated = tuple([cleaned, *existing][:8])
+        if updated != self.config.recent_files:
+            self.config = replace(self.config, recent_files=updated)
+            with contextlib.suppress(Exception):
+                save_config(self.config)
+            self._rebuild_recent_menu()
+            if hasattr(self, "viewer_panel"):
+                self.viewer_panel.empty_state.set_recent_files(updated)
+
+    def _rebuild_recent_menu(self) -> None:
+        if not hasattr(self, "recent_menu"):
+            return
+        self.recent_menu.clear()
+        existing = [p for p in self.config.recent_files if Path(p).is_file()][:8]
+        if not existing:
+            empty_act = QAction("No Recent Files", self)
+            empty_act.setEnabled(False)
+            self.recent_menu.addAction(empty_act)
+            return
+        for path_str in existing:
+            act = QAction(Path(path_str).name, self)
+            act.setToolTip(path_str)
+            act.triggered.connect(lambda _c=False, p=path_str: self._on_open_recent_file(p))
+            self.recent_menu.addAction(act)
+
+    def _on_open_recent_file(self, path_str: str) -> None:
+        p = Path(path_str)
+        if not p.is_file():
+            self.toast_manager.show_toast(f"File not found: {p.name}", severity="warning")
+            return
+        if is_project_file(p):
+            self.load_project_file_async(p)
+        else:
+            self.open_video(p)
+
+    def _on_edit_blocked(self, message: str) -> None:
+        self.statusBar().showMessage(message, 4000)
+        self.toast_manager.show_toast(message, severity="warning", duration_ms=2400)
+
+    def _sync_stale_matte_indicators(self) -> None:
+        counts: dict[int, int] = {}
+        active_dirty_frames: set[int] = set()
+        for oid, frame_idx in self._dirty_matte_frames:
+            counts[oid] = counts.get(oid, 0) + 1
+            if oid == self._active_obj_id:
+                active_dirty_frames.add(frame_idx)
+        if hasattr(self, "layers_panel"):
+            self.layers_panel.set_stale_layers(counts)
+        if hasattr(self, "tools_panel"):
+            self.tools_panel.set_stale_matte_count(counts.get(self._active_obj_id, 0))
+        if hasattr(self, "timeline_bar"):
+            self.timeline_bar.strip.set_dirty_matte_frames(active_dirty_frames)
+
+    def toggle_active_layer_visibility(self) -> None:
+        layer = self._active_layer()
+        if layer is not None:
+            self.layers_panel.set_layer_visible(layer.obj_id, not layer.visible)
+
+    def toggle_active_layer_lock(self) -> None:
+        layer = self._active_layer()
+        if layer is not None:
+            self.layers_panel.set_layer_locked(layer.obj_id, not layer.locked)
+
+    def jump_next_locked_key(self) -> None:
+        if self._mask_store is None:
+            return
+        locked = sorted(
+            f
+            for f, state in self._mask_store.list_states(obj_id=self._active_obj_id).items()
+            if state == "locked"
+        )
+        if not locked:
+            self.toast_manager.show_toast("No locked keyframes on active layer.", severity="info")
+            return
+        cur = self.playback.current_frame
+        nxt = next((f for f in locked if f > cur), locked[0])
+        self.timeline_bar.set_current_frame(nxt)
+        self._on_timeline_scrub(nxt)
+
+    def jump_prev_locked_key(self) -> None:
+        if self._mask_store is None:
+            return
+        locked = sorted(
+            f
+            for f, state in self._mask_store.list_states(obj_id=self._active_obj_id).items()
+            if state == "locked"
+        )
+        if not locked:
+            self.toast_manager.show_toast("No locked keyframes on active layer.", severity="info")
+            return
+        cur = self.playback.current_frame
+        prv = next((f for f in reversed(locked) if f < cur), locked[-1])
+        self.timeline_bar.set_current_frame(prv)
+        self._on_timeline_scrub(prv)
+
+    def _on_clip_meta_toggled(self, collapsed: bool) -> None:
+        self.config = replace(self.config, clip_meta_collapsed=collapsed)
+
+    def _restore_workspace_layout(self) -> None:
+        if len(self.config.workspace_splitter_sizes) == 3 and all(
+            s > 0 for s in self.config.workspace_splitter_sizes
+        ):
+            self._splitter.setSizes(list(self.config.workspace_splitter_sizes))
+        if self.config.clip_meta_collapsed is not None:
+            self.inspector_panel.set_clip_meta_collapsed(
+                self.config.clip_meta_collapsed, user_initiated=True
+            )
+
+    def reset_workspace_layout(self) -> None:
+        """Restore default splitter proportions and responsive inspector collapse."""
+        self._splitter.setSizes([48, 932, 288])
+        self.inspector_panel._user_toggled_meta = False
+        self.inspector_panel.apply_responsive_collapse(self.height())
+        self.config = replace(
+            self.config,
+            workspace_splitter_sizes=(),
+            clip_meta_collapsed=None,
+        )
+        with contextlib.suppress(Exception):
+            save_config(self.config)
+        self.toast_manager.show_toast("Workspace layout reset.", severity="info", duration_ms=2000)
+
+    def _should_prompt_unsaved_on_close(self) -> bool:
+        if not self._project_dirty:
+            return False
+        if self._prompt_unsaved_on_close_in_tests:
+            return True
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            return False
+        return not bool(os.environ.get("PYTEST_CURRENT_TEST"))
+
     def update_config(self, new_config: AppConfig) -> None:
         """Replace in-memory config and persist immediately."""
         self.config = new_config
@@ -1382,6 +1617,10 @@ class MainWindow(QMainWindow):
         if self._cleaned_up:
             return
         self._cleaned_up = True
+        if hasattr(self, "_splitter"):
+            sizes = tuple(int(s) for s in self._splitter.sizes())
+            if len(sizes) == 3 and all(s > 0 for s in sizes):
+                self.config = replace(self.config, workspace_splitter_sizes=sizes)
         self.track_ctrl.cancel_prewarm(wait_timeout=1.5)
         self._autosave_timer.stop()
         clear_autosave(self.workspace.data_root)
@@ -1405,5 +1644,17 @@ class MainWindow(QMainWindow):
                 self.workspace.sweep_orphans()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self._should_prompt_unsaved_on_close():
+            discard = show_confirm(
+                self,
+                "Unsaved Changes",
+                "You have unsaved project changes. Close without saving?",
+                confirm_text="Discard & Close",
+                cancel_text="Cancel",
+                danger=True,
+            )
+            if not discard:
+                event.ignore()
+                return
         self.shutdown_services()
         super().closeEvent(event)

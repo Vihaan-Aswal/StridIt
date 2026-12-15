@@ -64,6 +64,9 @@ class AppConfig:
     autosave_interval_s: int = 60
     audio_volume: float = 1.0
     audio_muted: bool = False
+    recent_files: tuple[str, ...] = ()
+    workspace_splitter_sizes: tuple[int, ...] = ()
+    clip_meta_collapsed: bool | None = None
 
     def resolved_models_dir(self) -> Path:
         """Return the resolved models directory path."""
@@ -160,6 +163,24 @@ def validate_config_dict(raw: dict[str, Any]) -> AppConfig:
     ):
         raise ConfigValidationError("default_export_dir must be a non-empty path string or null")
 
+    raw_recent = raw.get("recent_files", defaults.recent_files)
+    if isinstance(raw_recent, (list, tuple)) and all(isinstance(x, str) for x in raw_recent):
+        recent_files = tuple(x for x in raw_recent if x.strip())[:8]
+    else:
+        raise ConfigValidationError("recent_files must be a list of path strings")
+
+    raw_sizes = raw.get("workspace_splitter_sizes", defaults.workspace_splitter_sizes)
+    if isinstance(raw_sizes, (list, tuple)) and all(
+        isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in raw_sizes
+    ):
+        workspace_splitter_sizes = tuple(raw_sizes)
+    else:
+        raise ConfigValidationError("workspace_splitter_sizes must be a list of non-negative ints")
+
+    clip_meta_collapsed = raw.get("clip_meta_collapsed", defaults.clip_meta_collapsed)
+    if clip_meta_collapsed is not None and not isinstance(clip_meta_collapsed, bool):
+        raise ConfigValidationError("clip_meta_collapsed must be a boolean or null")
+
     return AppConfig(
         keep_session_for_resume=_require_bool(
             raw, "keep_session_for_resume", defaults.keep_session_for_resume
@@ -192,6 +213,9 @@ def validate_config_dict(raw: dict[str, Any]) -> AppConfig:
             raw, "audio_volume", defaults.audio_volume, min_val=0.0, max_val=1.0
         ),
         audio_muted=_require_bool(raw, "audio_muted", defaults.audio_muted),
+        recent_files=recent_files,
+        workspace_splitter_sizes=workspace_splitter_sizes,
+        clip_meta_collapsed=clip_meta_collapsed,
     )
 
 
@@ -212,5 +236,8 @@ def load_config(path: Path | None = None) -> AppConfig:
 def save_config(config: AppConfig, path: Path | None = None) -> Path:
     """Persist ``config`` atomically to ``config.json``."""
     cfg_path = path if path is not None else get_config_path()
-    atomic_write_json(cfg_path, asdict(config))
+    payload = asdict(config)
+    payload["recent_files"] = list(config.recent_files)
+    payload["workspace_splitter_sizes"] = list(config.workspace_splitter_sizes)
+    atomic_write_json(cfg_path, payload)
     return cfg_path

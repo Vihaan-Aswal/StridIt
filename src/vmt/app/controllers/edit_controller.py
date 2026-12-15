@@ -8,10 +8,8 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 from numpy.typing import NDArray
-from PySide6.QtWidgets import (
-    QMessageBox,
-)
 
+from vmt.app.ui.dialogs_base import show_confirm
 from vmt.app.viewer import ToolMode
 from vmt.core.ipc_schemas import parse_obj_id
 from vmt.pipeline.mask_edit import (
@@ -566,14 +564,15 @@ class EditController:
             and confirm_full
             and self._win._show_error_dialogs
         ):
-            ans = QMessageBox.question(
+            confirmed = show_confirm(
                 self._win,
                 "Clear All Masks?",
                 "No In/Out range is set. Clear all masks across the entire clip?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
+                confirm_text="Clear All",
+                cancel_text="Cancel",
+                danger=True,
             )
-            if ans != QMessageBox.StandardButton.Yes:
+            if not confirmed:
                 return 0
         lo, hi = self._win._active_range_bounds()
         if hi < lo:

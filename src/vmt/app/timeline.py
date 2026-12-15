@@ -1,124 +1,42 @@
-"""Timeline scrubber, In/Out range markers, and mask-state strip (M1-09, FR-M06)."""
+"""2-row studio timeline dock with unified custom-painted track widget (M1-09, FR-M06, FR-Y09)."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent, QPen, QPolygonF, QWheelEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QSlider,
+    QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
+from vmt.app.ui.icons import make_icon
+from vmt.app.ui.primitives import Divider, IconToolButton, JumpSlider, make_mono_font
+from vmt.app.ui.tokens import (
+    ACCENT_PRIMARY,
+    BG_CANVAS,
+    BG_ELEVATED,
+    BORDER_DEFAULT,
+    BORDER_SUBTLE,
+    SEMANTIC_DANGER,
+    SEMANTIC_LOCKED,
+    SEMANTIC_SUCCESS,
+    SEMANTIC_WARNING,
+    TEXT_MUTED,
+    TEXT_PRIMARY,
+    TEXT_SECONDARY,
+)
 
-class MaskStateStrip(QWidget):
-    """Color strip above slider: grey=none, blue=AI, orange=locked, red=lost, yellow=cut/flag."""
-
-    frame_clicked = Signal(int)
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setFixedHeight(10)
-        self._total_frames: int = 0
-        self._in_frame: int | None = None
-        self._out_frame: int | None = None
-        self._states: dict[int, str] = {}
-        self._scene_cuts: list[int] = []
-        self._flagged_frames: list[int] = []
-
-    def set_total_frames(self, total: int) -> None:
-        self._total_frames = max(0, total)
-        self.update()
-
-    def set_range(self, in_frame: int | None, out_frame: int | None) -> None:
-        self._in_frame = in_frame
-        self._out_frame = out_frame
-        self.update()
-
-    def set_frame_states(self, states: dict[int, str]) -> None:
-        self._states = dict(states)
-        self.update()
-
-    def set_scene_cuts(self, cuts: list[int]) -> None:
-        self._scene_cuts = list(cuts)
-        self.update()
-
-    def set_flagged_frames(self, frames: list[int]) -> None:
-        """Mark frames with >20% mask-area jumps as amber warning ticks (T-Q02, v0.2-C)."""
-        self._flagged_frames = sorted(set(frames))
-        self.update()
-
-    def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self._total_frames > 0:
-            w = max(1.0, float(self.width()))
-            idx = int((event.position().x() / w) * self._total_frames)
-            idx = max(0, min(self._total_frames - 1, idx))
-            self.frame_clicked.emit(idx)
-            event.accept()
-            return
-        super().mousePressEvent(event)
-
-    def paintEvent(self, event: QPaintEvent) -> None:
-        painter = QPainter(self)
-        try:
-            w = float(self.width())
-            h = float(self.height())
-            painter.fillRect(QRectF(0.0, 0.0, w, h), QColor(70, 72, 78))
-
-            if self._total_frames <= 0:
-                return
-
-            if self._in_frame is not None or self._out_frame is not None:
-                lo = 0 if self._in_frame is None else max(0, self._in_frame)
-                hi = (
-                    self._total_frames - 1
-                    if self._out_frame is None
-                    else min(self._total_frames - 1, self._out_frame)
-                )
-                if lo > hi:
-                    lo, hi = hi, lo
-                x0 = (lo / self._total_frames) * w
-                x1 = ((hi + 1) / self._total_frames) * w
-                painter.fillRect(
-                    QRectF(x0, 0.0, max(2.0, x1 - x0), h),
-                    QColor(100, 125, 165),
-                )
-
-            frame_w = max(1.0, w / self._total_frames)
-            for idx, state in self._states.items():
-                if idx < 0 or idx >= self._total_frames:
-                    continue
-                color = (
-                    QColor(52, 199, 120)
-                    if state == "refined"
-                    else QColor(235, 145, 52)
-                    if state == "locked"
-                    else QColor(64, 132, 224)
-                    if state == "ai"
-                    else QColor(215, 65, 65)
-                    if state == "lost"
-                    else QColor(70, 72, 78)
-                )
-                x = (idx / self._total_frames) * w
-                painter.fillRect(QRectF(x, 0.0, frame_w, h), color)
-
-            for cut_idx in self._scene_cuts:
-                if 0 <= cut_idx < self._total_frames:
-                    cx = (cut_idx / self._total_frames) * w
-                    painter.fillRect(QRectF(cx, 0.0, 2.0, h), QColor(245, 210, 60))
-
-            for flag_idx in self._flagged_frames:
-                if 0 <= flag_idx < self._total_frames:
-                    fx = (flag_idx / self._total_frames) * w
-                    painter.fillRect(
-                        QRectF(fx, 0.0, max(2.0, frame_w), h * 0.55), QColor(255, 196, 0)
-                    )
-        finally:
-            painter.end()
+_COLOR_REFINED = QColor(SEMANTIC_SUCCESS)
+_COLOR_LOCKED = QColor(SEMANTIC_LOCKED)
+_COLOR_AI = QColor(ACCENT_PRIMARY)
+_COLOR_LOST = QColor(SEMANTIC_DANGER)
+_COLOR_DEFAULT = QColor(BORDER_DEFAULT)
 
 
 def _format_timecode(frame_idx: int, fps: float) -> str:
@@ -130,8 +48,260 @@ def _format_timecode(frame_idx: int, fps: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:05.2f}"
 
 
+class TimelineTrackWidget(QWidget):
+    """Unified custom-painted timeline track: ruler, In/Out, states, dirty mattes, playhead."""
+
+    frame_clicked = Signal(int)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(28)
+        self.setMouseTracking(True)
+        self._total_frames: int = 0
+        self._fps: float = 24.0
+        self._current_frame: int = 0
+        self._in_frame: int | None = None
+        self._out_frame: int | None = None
+        self._states: dict[int, str] = {}
+        self._dirty_frames: set[int] = set()
+        self._scene_cuts: list[int] = []
+        self._flagged_frames: list[int] = []
+        self._zoom: float = 1.0
+        self._view_start_norm: float = 0.0
+        self._dragging: bool = False
+
+    def set_total_frames(self, total: int) -> None:
+        self._total_frames = max(0, total)
+        self._zoom = 1.0
+        self._view_start_norm = 0.0
+        self.update()
+
+    def set_fps(self, fps: float) -> None:
+        self._fps = fps if fps > 0.0 else 24.0
+
+    def set_current_frame(self, idx: int) -> None:
+        self._current_frame = max(0, idx)
+        self.update()
+
+    def set_range(self, in_frame: int | None, out_frame: int | None) -> None:
+        self._in_frame = in_frame
+        self._out_frame = out_frame
+        self.update()
+
+    def set_frame_states(self, states: dict[int, str]) -> None:
+        self._states = dict(states)
+        self.update()
+
+    def set_dirty_matte_frames(self, frames: set[int] | list[int]) -> None:
+        self._dirty_frames = set(frames)
+        self.update()
+
+    def set_scene_cuts(self, cuts: list[int]) -> None:
+        self._scene_cuts = list(cuts)
+        self.update()
+
+    def set_flagged_frames(self, frames: list[int]) -> None:
+        """Mark frames with >20% mask-area jumps as amber warning ticks (T-Q02, v0.2-C)."""
+        self._flagged_frames = sorted(set(frames))
+        self.update()
+
+    def _frame_to_x(self, frame_idx: float, width: float) -> float:
+        if self._total_frames <= 0:
+            return 0.0
+        norm = frame_idx / float(self._total_frames)
+        visible_span = 1.0 / self._zoom
+        return ((norm - self._view_start_norm) / visible_span) * width
+
+    def _x_to_frame(self, x: float) -> int:
+        if self._total_frames <= 0:
+            return 0
+        w = max(1.0, float(self.width()))
+        visible_span = 1.0 / self._zoom
+        norm = self._view_start_norm + (x / w) * visible_span
+        idx = int(norm * self._total_frames)
+        return max(0, min(self._total_frames - 1, idx))
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        if self._total_frames <= 0:
+            super().wheelEvent(event)
+            return
+        delta = event.angleDelta().y()
+        if delta == 0:
+            return
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            w = max(1.0, float(self.width()))
+            cursor_frac = max(0.0, min(1.0, event.position().x() / w))
+            old_span = 1.0 / self._zoom
+            anchor_norm = self._view_start_norm + cursor_frac * old_span
+            factor = 1.25 if delta > 0 else 0.8
+            self._zoom = max(1.0, min(16.0, self._zoom * factor))
+            new_span = 1.0 / self._zoom
+            self._view_start_norm = max(
+                0.0, min(1.0 - new_span, anchor_norm - cursor_frac * new_span)
+            )
+            self.update()
+            event.accept()
+            return
+        if self._zoom > 1.0:
+            step = (0.15 / self._zoom) * (-1.0 if delta > 0 else 1.0)
+            max_start = 1.0 - (1.0 / self._zoom)
+            self._view_start_norm = max(0.0, min(max_start, self._view_start_norm + step))
+            self.update()
+            event.accept()
+            return
+        super().wheelEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._total_frames > 0:
+            self._dragging = True
+            idx = self._x_to_frame(event.position().x())
+            self._current_frame = idx
+            self.frame_clicked.emit(idx)
+            self.update()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._total_frames > 0:
+            idx = self._x_to_frame(event.position().x())
+            if self._dragging:
+                if idx != self._current_frame:
+                    self._current_frame = idx
+                    self.frame_clicked.emit(idx)
+                    self.update()
+                event.accept()
+                return
+            tc = _format_timecode(idx, self._fps)
+            QToolTip.showText(
+                event.globalPosition().toPoint(),
+                f"Frame {idx:04d} · {tc}",
+                self,
+            )
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._dragging:
+            self._dragging = False
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        try:
+            w = float(self.width())
+            h = float(self.height())
+            painter.fillRect(QRectF(0.0, 0.0, w, h), QColor(BG_CANVAS))
+            painter.setPen(QPen(QColor(BORDER_SUBTLE), 1.0))
+            painter.drawRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0))
+
+            if self._total_frames <= 0:
+                return
+
+            ruler_h = 9.0
+            band_y = ruler_h + 2.0
+            band_h = max(6.0, h - band_y - 3.0)
+
+            # Ruler ticks
+            painter.setPen(QPen(QColor(BORDER_DEFAULT), 1.0))
+            tick_count = max(4, min(20, int(w // 64)))
+            for i in range(tick_count + 1):
+                tx = (i / float(tick_count)) * w
+                painter.drawLine(QPoint(int(tx), 1), QPoint(int(tx), int(ruler_h)))
+
+            # In/Out range tint
+            if self._in_frame is not None or self._out_frame is not None:
+                lo = 0 if self._in_frame is None else max(0, self._in_frame)
+                hi = (
+                    self._total_frames - 1
+                    if self._out_frame is None
+                    else min(self._total_frames - 1, self._out_frame)
+                )
+                if lo > hi:
+                    lo, hi = hi, lo
+                x0 = self._frame_to_x(float(lo), w)
+                x1 = self._frame_to_x(float(hi + 1), w)
+                painter.fillRect(
+                    QRectF(x0, band_y, max(2.0, x1 - x0), band_h),
+                    QColor(59, 130, 246, 55),
+                )
+
+            # Per-frame mask/matte state bands
+            frame_w = max(1.5, (w * self._zoom) / float(self._total_frames))
+            for idx, state in self._states.items():
+                if idx < 0 or idx >= self._total_frames:
+                    continue
+                x = self._frame_to_x(float(idx), w)
+                if x + frame_w < 0.0 or x > w:
+                    continue
+                color = (
+                    _COLOR_REFINED
+                    if state == "refined"
+                    else _COLOR_LOCKED
+                    if state == "locked"
+                    else _COLOR_AI
+                    if state == "ai"
+                    else _COLOR_LOST
+                    if state == "lost"
+                    else _COLOR_DEFAULT
+                )
+                painter.fillRect(QRectF(x, band_y, frame_w, band_h), color)
+
+            # Dirty-matte amber overlay stripe along bottom of band
+            if self._dirty_frames:
+                dirty_color = QColor(SEMANTIC_WARNING)
+                for idx in self._dirty_frames:
+                    if 0 <= idx < self._total_frames:
+                        x = self._frame_to_x(float(idx), w)
+                        if x + frame_w >= 0.0 and x <= w:
+                            painter.fillRect(
+                                QRectF(x, band_y + band_h - 3.0, max(2.0, frame_w), 3.0),
+                                dirty_color,
+                            )
+
+            # Scene cuts
+            for cut_idx in self._scene_cuts:
+                if 0 <= cut_idx < self._total_frames:
+                    cx = self._frame_to_x(float(cut_idx), w)
+                    if 0.0 <= cx <= w:
+                        painter.fillRect(QRectF(cx, 1.0, 1.5, h - 2.0), QColor(SEMANTIC_LOCKED))
+
+            # Flagged flicker ticks
+            for flag_idx in self._flagged_frames:
+                if 0 <= flag_idx < self._total_frames:
+                    fx = self._frame_to_x(float(flag_idx), w)
+                    if 0.0 <= fx <= w:
+                        painter.fillRect(
+                            QRectF(fx, band_y, max(2.0, frame_w), band_h * 0.45),
+                            QColor(SEMANTIC_WARNING),
+                        )
+
+            # Playhead vertical line + triangle cap
+            px = self._frame_to_x(float(self._current_frame) + 0.5, w)
+            if -2.0 <= px <= w + 2.0:
+                painter.setPen(QPen(QColor("#FFFFFF"), 1.5))
+                painter.drawLine(QPoint(int(px), 0), QPoint(int(px), int(h)))
+                cap = QPolygonF(
+                    [
+                        QPoint(int(px) - 4, 0),
+                        QPoint(int(px) + 4, 0),
+                        QPoint(int(px), 6),
+                    ]
+                )
+                painter.setBrush(QColor("#FFFFFF"))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.drawPolygon(cap)
+        finally:
+            painter.end()
+
+
+# Backward-compatible export name for tests & callers
+MaskStateStrip = TimelineTrackWidget
+
+
 class TimelineWidget(QFrame):
-    """Bottom timeline bar with transport, In/Out range controls, slider, and readout."""
+    """2-row bottom timeline dock: unified custom track (Row 1) + transport/audio (Row 2)."""
 
     frame_selected = Signal(int)
     play_toggled = Signal()
@@ -139,111 +309,185 @@ class TimelineWidget(QFrame):
     in_clicked = Signal()
     out_clicked = Signal()
     clear_range_clicked = Signal()
+    prev_flagged_clicked = Signal()
+    next_flagged_clicked = Signal()
+    prev_key_clicked = Signal()
+    next_key_clicked = Signal()
     mask_context_menu_requested = Signal(object)
     mute_toggled = Signal(bool)
     volume_changed = Signal(int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self.setProperty("role", "panel")
         self._frame_count: int = 0
         self._fps: float = 24.0
         self._in_frame: int | None = None
         self._out_frame: int | None = None
+        self._has_audio: bool = True
         self._active_layer_name: str = "Subject 1"
         self._active_layer_color: tuple[int, int, int] = (235, 55, 55)
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 6, 8, 6)
-        layout.setSpacing(6)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(8, 4, 8, 4)
+        outer.setSpacing(4)
 
-        self.prev_btn = QPushButton("◀")
-        self.prev_btn.setToolTip("Previous frame (Left)")
-        self.prev_btn.setFixedWidth(32)
+        # Row 1: Full-width unified TimelineTrackWidget + compact synced compatibility slider
+        self.strip = TimelineTrackWidget(self)
+        self.strip.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.strip.customContextMenuRequested.connect(self._on_strip_context_menu)
+        self.strip.frame_clicked.connect(self._on_strip_frame_clicked)
+        outer.addWidget(self.strip)
+
+        # Row 2: Transport | I/O | Flag/Key Nav | Synced Slider | Layer Pill | Audio | Timecode
+        row2 = QHBoxLayout()
+        row2.setContentsMargins(0, 0, 0, 0)
+        row2.setSpacing(6)
+
+        self.prev_btn = IconToolButton(
+            "step-back", icon_size=14, button_size=26, tooltip="Previous frame (Left)", parent=self
+        )
         self.prev_btn.clicked.connect(lambda: self.step_requested.emit(-1))
 
-        self.play_btn = QPushButton("▶")
-        self.play_btn.setToolTip("Play / Pause (Space)")
-        self.play_btn.setFixedWidth(36)
+        self.play_btn = IconToolButton(
+            "play", icon_size=14, button_size=28, tooltip="Play / Pause (Space)", parent=self
+        )
         self.play_btn.clicked.connect(self.play_toggled.emit)
 
-        self.next_btn = QPushButton("▶▶")
-        self.next_btn.setToolTip("Next frame (Right)")
-        self.next_btn.setFixedWidth(36)
+        self.next_btn = IconToolButton(
+            "step-forward", icon_size=14, button_size=26, tooltip="Next frame (Right)", parent=self
+        )
         self.next_btn.clicked.connect(lambda: self.step_requested.emit(1))
 
-        self.in_btn = QPushButton("In")
+        row2.addWidget(self.prev_btn)
+        row2.addWidget(self.play_btn)
+        row2.addWidget(self.next_btn)
+        row2.addWidget(Divider(Qt.Orientation.Vertical, self))
+
+        self.in_btn = QPushButton("In", self)
+        self.in_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.in_btn.setFixedHeight(24)
         self.in_btn.setToolTip("Set In point (I)")
         self.in_btn.clicked.connect(self.in_clicked.emit)
 
-        self.out_btn = QPushButton("Out")
+        self.out_btn = QPushButton("Out", self)
+        self.out_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.out_btn.setFixedHeight(24)
         self.out_btn.setToolTip("Set Out point (O)")
         self.out_btn.clicked.connect(self.out_clicked.emit)
 
-        self.clear_range_btn = QPushButton("Clear")
+        self.clear_range_btn = QPushButton("Clear", self)
+        self.clear_range_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.clear_range_btn.setProperty("variant", "subtle")
+        self.clear_range_btn.setFixedHeight(24)
         self.clear_range_btn.setToolTip("Clear In/Out range")
         self.clear_range_btn.clicked.connect(self.clear_range_clicked.emit)
 
-        self.mute_btn = QPushButton("Mute")
-        self.mute_btn.setToolTip("Mute audio (Ctrl+M)")
-        self.mute_btn.setAccessibleName("Mute audio")
-        self.mute_btn.setCheckable(True)
-        self.mute_btn.setFixedWidth(68)
-        self.mute_btn.clicked.connect(self._on_mute_clicked)
+        row2.addWidget(self.in_btn)
+        row2.addWidget(self.out_btn)
+        row2.addWidget(self.clear_range_btn)
+        row2.addWidget(Divider(Qt.Orientation.Vertical, self))
 
-        self.volume_slider = QSlider(Qt.Orientation.Horizontal, self)
-        self.volume_slider.setToolTip("Volume")
-        self.volume_slider.setAccessibleName("Volume")
-        self.volume_slider.setMinimum(0)
-        self.volume_slider.setMaximum(100)
-        self.volume_slider.setValue(100)
-        self.volume_slider.setFixedWidth(90)
-        self.volume_slider.valueChanged.connect(self.volume_changed.emit)
+        # Flagged flicker & Locked keyframe jump controls
+        self.prev_flagged_btn = IconToolButton(
+            "flag",
+            icon_size=12,
+            button_size=24,
+            tooltip="Previous Flagged Flicker (Ctrl+Left)",
+            parent=self,
+        )
+        self.prev_flagged_btn.clicked.connect(self.prev_flagged_clicked.emit)
 
-        center_col = QWidget(self)
-        center_layout = QVBoxLayout(center_col)
-        center_layout.setContentsMargins(0, 0, 0, 0)
-        center_layout.setSpacing(2)
+        self.next_flagged_btn = IconToolButton(
+            "flag",
+            icon_size=12,
+            button_size=24,
+            tooltip="Next Flagged Flicker (Ctrl+Right)",
+            parent=self,
+        )
+        self.next_flagged_btn.set_icon_name("flag", color_hex=SEMANTIC_WARNING)
+        self.next_flagged_btn.clicked.connect(self.next_flagged_clicked.emit)
 
-        self.strip = MaskStateStrip(center_col)
-        self.strip.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.strip.customContextMenuRequested.connect(self._on_strip_context_menu)
-        self.slider = QSlider(Qt.Orientation.Horizontal, center_col)
-        # Keep the scrub slider usable when transport controls widen the bar (T-U07).
-        self.slider.setMinimumWidth(100)
+        self.prev_key_btn = IconToolButton(
+            "key",
+            icon_size=12,
+            button_size=24,
+            tooltip="Previous Locked Key (Shift+Down)",
+            parent=self,
+        )
+        self.prev_key_btn.clicked.connect(self.prev_key_clicked.emit)
+
+        self.next_key_btn = IconToolButton(
+            "key",
+            icon_size=12,
+            button_size=24,
+            tooltip="Next Locked Key (Shift+Up)",
+            parent=self,
+        )
+        self.next_key_btn.set_icon_name("key", color_hex=SEMANTIC_LOCKED)
+        self.next_key_btn.clicked.connect(self.next_key_clicked.emit)
+
+        row2.addWidget(self.prev_flagged_btn)
+        row2.addWidget(self.next_flagged_btn)
+        row2.addWidget(self.prev_key_btn)
+        row2.addWidget(self.next_key_btn)
+
+        # Compact synced compatibility slider (always >= 50 px & visible for T-U07)
+        self.slider = JumpSlider(Qt.Orientation.Horizontal, self)
+        self.slider.setMinimumWidth(80)
         self.slider.setMinimum(0)
         self.slider.setMaximum(0)
         self.slider.valueChanged.connect(self._on_slider_changed)
-
-        center_layout.addWidget(self.strip)
-        center_layout.addWidget(self.slider)
+        row2.addWidget(self.slider, stretch=1)
 
         self.active_layer_badge = QLabel("● Subject 1", self)
         self.active_layer_badge.setToolTip("Active layer")
         self.active_layer_badge.setStyleSheet(
-            "color: #ffb4b4; background-color: #3a2a2e; border: 1px solid #6b4a52; "
-            "border-radius: 3px; padding: 1px 6px;"
+            f"color: #ffb4b4; background-color: {BG_ELEVATED}; border: 1px solid #6b4a52; "
+            "border-radius: 4px; padding: 2px 7px; font-size: 11px;"
         )
+        row2.addWidget(self.active_layer_badge)
 
-        self.range_label = QLabel("Range: Full")
-        self.range_label.setMinimumWidth(96)
+        self.range_label = QLabel("Range: Full", self)
+        self.range_label.setProperty("role", "muted")
+        self.range_label.setMinimumWidth(78)
+        row2.addWidget(self.range_label)
 
-        self.readout_label = QLabel("frame 0000 / 0000 | 00:00:00.00")
-        self.readout_label.setMinimumWidth(210)
+        row2.addWidget(Divider(Qt.Orientation.Vertical, self))
 
-        layout.addWidget(self.prev_btn)
-        layout.addWidget(self.play_btn)
-        layout.addWidget(self.next_btn)
-        layout.addWidget(self.in_btn)
-        layout.addWidget(self.out_btn)
-        layout.addWidget(self.clear_range_btn)
-        layout.addWidget(self.mute_btn)
-        layout.addWidget(self.volume_slider)
-        layout.addWidget(center_col, stretch=1)
-        layout.addWidget(self.active_layer_badge)
-        layout.addWidget(self.range_label)
-        layout.addWidget(self.readout_label)
+        # 3-state Audio control: Active / Muted / No Audio Track
+        # Uses QToolButton(ToolButtonIconOnly) so .text() stays "Mute"/"Unmute" for tests!
+        self.mute_btn = QToolButton(self)
+        self.mute_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.mute_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.mute_btn.setText("Mute")
+        self.mute_btn.setToolTip("Mute audio (Ctrl+M)")
+        self.mute_btn.setAccessibleName("Mute audio")
+        self.mute_btn.setCheckable(True)
+        self.mute_btn.setFixedSize(26, 26)
+        self.mute_btn.setIconSize(QSize(14, 14))
+        self.mute_btn.setIcon(make_icon("volume-2", 14))
+        self.mute_btn.clicked.connect(self._on_mute_clicked)
+        row2.addWidget(self.mute_btn)
 
+        self.volume_slider = JumpSlider(Qt.Orientation.Horizontal, self, default_value=100)
+        self.volume_slider.setToolTip("Volume (double-click to reset to 100%)")
+        self.volume_slider.setAccessibleName("Volume")
+        self.volume_slider.setMinimum(0)
+        self.volume_slider.setMaximum(100)
+        self.volume_slider.setValue(100)
+        self.volume_slider.setFixedWidth(72)
+        self.volume_slider.valueChanged.connect(self.volume_changed.emit)
+        row2.addWidget(self.volume_slider)
+
+        self.readout_label = QLabel("0000 / 0000 · 00:00:00.00", self)
+        self.readout_label.setFont(make_mono_font(8))
+        self.readout_label.setStyleSheet(f"color: {TEXT_SECONDARY};")
+        self.readout_label.setMinimumWidth(168)
+        self.readout_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        row2.addWidget(self.readout_label)
+
+        outer.addLayout(row2)
         self._set_controls_enabled(False)
 
     def _set_controls_enabled(self, enabled: bool) -> None:
@@ -254,6 +498,10 @@ class TimelineWidget(QFrame):
             self.in_btn,
             self.out_btn,
             self.clear_range_btn,
+            self.prev_flagged_btn,
+            self.next_flagged_btn,
+            self.prev_key_btn,
+            self.next_key_btn,
             self.slider,
         ):
             w.setEnabled(enabled)
@@ -271,8 +519,11 @@ class TimelineWidget(QFrame):
         self.slider.blockSignals(False)
 
         self.strip.set_total_frames(self._frame_count)
+        self.strip.set_fps(self._fps)
+        self.strip.set_current_frame(0)
         self.strip.set_range(None, None)
         self.strip.set_frame_states({})
+        self.strip.set_dirty_matte_frames(set())
         self.strip.set_scene_cuts([])
         self._set_controls_enabled(self._frame_count > 0)
         self.set_playing(False)
@@ -281,20 +532,43 @@ class TimelineWidget(QFrame):
 
     def reset(self) -> None:
         self.configure(0, 24.0)
+        self.set_has_audio(True)
 
     def set_current_frame(self, index: int) -> None:
         clamped = 0 if self._frame_count <= 0 else max(0, min(index, self._frame_count - 1))
         self.slider.blockSignals(True)
         self.slider.setValue(clamped)
         self.slider.blockSignals(False)
+        self.strip.set_current_frame(clamped)
         self._update_readout(clamped)
 
     def set_playing(self, playing: bool) -> None:
-        self.play_btn.setText("⏸" if playing else "▶")
+        self.play_btn.set_icon_name("pause" if playing else "play")
+
+    def set_has_audio(self, has_audio: bool) -> None:
+        """Distinguish 'Source clip has no audio track' from user-muted audio."""
+        self._has_audio = bool(has_audio)
+        self.volume_slider.setEnabled(self._has_audio)
+        self.mute_btn.setEnabled(self._has_audio)
+        self._sync_audio_icon()
+
+    def _sync_audio_icon(self) -> None:
+        if not self._has_audio:
+            self.mute_btn.setIcon(make_icon("volume-off", 14, TEXT_MUTED))
+            self.mute_btn.setToolTip("Source clip has no audio track")
+            return
+        muted = self.mute_btn.isChecked()
+        self.mute_btn.setIcon(
+            make_icon(
+                "volume-x" if muted else "volume-2", 14, SEMANTIC_WARNING if muted else TEXT_PRIMARY
+            )
+        )
+        self.mute_btn.setToolTip("Unmute audio (Ctrl+M)" if muted else "Mute audio (Ctrl+M)")
 
     def _on_mute_clicked(self) -> None:
         muted = self.mute_btn.isChecked()
         self.mute_btn.setText("Unmute" if muted else "Mute")
+        self._sync_audio_icon()
         self.mute_toggled.emit(muted)
 
     def set_audio_muted(self, muted: bool) -> None:
@@ -302,6 +576,7 @@ class TimelineWidget(QFrame):
         self.mute_btn.setChecked(muted)
         self.mute_btn.blockSignals(False)
         self.mute_btn.setText("Unmute" if muted else "Mute")
+        self._sync_audio_icon()
 
     def is_audio_muted(self) -> bool:
         return self.mute_btn.isChecked()
@@ -322,8 +597,9 @@ class TimelineWidget(QFrame):
         self._active_layer_color = (int(r), int(g), int(b))
         self.active_layer_badge.setText(f"● {name}")
         self.active_layer_badge.setStyleSheet(
-            f"color: #{r:02x}{g:02x}{b:02x}; background-color: #26262e; "
-            f"border: 1px solid #{r:02x}{g:02x}{b:02x}; border-radius: 3px; padding: 1px 6px;"
+            f"color: #{r:02x}{g:02x}{b:02x}; background-color: {BG_ELEVATED}; "
+            f"border: 1px solid #{r:02x}{g:02x}{b:02x}; border-radius: 4px; "
+            "padding: 2px 7px; font-size: 11px;"
         )
 
     def active_layer_name(self) -> str:
@@ -338,13 +614,21 @@ class TimelineWidget(QFrame):
     def _on_strip_context_menu(self, pos: QPoint) -> None:
         self.mask_context_menu_requested.emit(self.strip.mapToGlobal(pos))
 
+    def _on_strip_frame_clicked(self, idx: int) -> None:
+        self.slider.blockSignals(True)
+        self.slider.setValue(idx)
+        self.slider.blockSignals(False)
+        self._update_readout(idx)
+        self.frame_selected.emit(idx)
+
     def _on_slider_changed(self, value: int) -> None:
+        self.strip.set_current_frame(value)
         self._update_readout(value)
         self.frame_selected.emit(value)
 
     def _update_readout(self, frame_idx: int) -> None:
         tc = _format_timecode(frame_idx, self._fps)
-        self.readout_label.setText(f"frame {frame_idx:04d} / {self._frame_count:04d} | {tc}")
+        self.readout_label.setText(f"{frame_idx:04d} / {self._frame_count:04d} · {tc}")
 
     def _update_range_label(self) -> None:
         if self._in_frame is None and self._out_frame is None:

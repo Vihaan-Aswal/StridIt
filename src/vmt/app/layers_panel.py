@@ -1,8 +1,8 @@
-"""Subject layers panel: add/delete/rename/select/visibility/lock/color (v0.4 Stage 3C, P6)."""
+"""Subject layers panel: compact SVG icon toggles, stale-matte dot, and CRUD (FR-Y09)."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QColorDialog,
@@ -12,10 +12,25 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
+from vmt.app.ui.icons import make_icon
+from vmt.app.ui.tokens import (
+    ACCENT_PRIMARY,
+    ACCENT_SUBTLE,
+    BG_ELEVATED,
+    BG_HOVER,
+    BORDER_DEFAULT,
+    BORDER_SUBTLE,
+    RADIUS_SM,
+    SEMANTIC_WARNING,
+    TEXT_MUTED,
+    TEXT_PRIMARY,
+    TEXT_SECONDARY,
+)
 from vmt.pipeline.project import (
     SubjectLayer,
     default_layer_color,
@@ -23,26 +38,43 @@ from vmt.pipeline.project import (
     resolve_active_obj_id,
 )
 
-_ROW_BTN_STYLE = (
-    "QPushButton { padding: 3px 6px; border: 1px solid #4a4a55; border-radius: 4px; "
-    "background-color: #2d2d34; color: #e2e2e8; font-size: 11px; }\n"
-    "QPushButton:hover:enabled { background-color: #3a3a44; border-color: #6b6b7a; }\n"
-    "QPushButton:checked { background-color: #2563eb; color: #ffffff; "
-    "border: 1px solid #93c5fd; font-weight: bold; }\n"
-    "QPushButton:disabled { color: #70707c; background-color: #222228; border-color: #33333c; }"
-)
 _NAME_BTN_STYLE = (
-    "QPushButton { padding: 3px 6px; border: 1px solid #3a3a44; border-radius: 4px; "
-    "background-color: #26262e; color: #c8c8d4; font-size: 11px; text-align: left; }\n"
-    "QPushButton:hover:enabled { background-color: #343440; }\n"
-    "QPushButton:checked { background-color: #2b3a55; color: #ffffff; "
-    "border: 1px solid #93c5fd; font-weight: bold; }"
+    f"QPushButton {{ padding: 2px 6px; border: 1px solid transparent; "
+    f"border-radius: {RADIUS_SM}px; background-color: transparent; "
+    f"color: {TEXT_SECONDARY}; font-size: 11px; text-align: left; }}\n"
+    f"QPushButton:hover:enabled {{ background-color: {BG_HOVER}; color: {TEXT_PRIMARY}; }}\n"
+    f"QPushButton:checked {{ background-color: {ACCENT_SUBTLE}; color: #FFFFFF; "
+    f"border: 1px solid {ACCENT_PRIMARY}; font-weight: 600; }}"
+)
+
+_ICON_TOGGLE_STYLE = (
+    f"QPushButton {{ padding: 0px; border: 1px solid transparent; border-radius: {RADIUS_SM}px; "
+    "background-color: transparent; }\n"
+    f"QPushButton:hover:enabled {{ background-color: {BG_HOVER}; "
+    f"border-color: {BORDER_DEFAULT}; }}\n"
+    f"QPushButton:checked {{ background-color: {BG_ELEVATED}; border-color: {BORDER_SUBTLE}; }}"
 )
 
 
 def _color_hex(color_rgb: tuple[int, int, int]) -> str:
     r, g, b = color_rgb
     return f"#{r:02x}{g:02x}{b:02x}"
+
+
+class _DoubleClickFilter(QObject):
+    """Forward double-click on a layer name button to rename."""
+
+    def __init__(self, obj_id: int, panel: LayersPanel) -> None:
+        super().__init__(panel)
+        self._obj_id = obj_id
+        self._panel = panel
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.MouseButtonDblClick:
+            self._panel.set_active_layer(self._obj_id)
+            self._panel._on_rename_clicked()
+            return True
+        return super().eventFilter(watched, event)
 
 
 class LayersPanel(QFrame):
@@ -54,64 +86,80 @@ class LayersPanel(QFrame):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFrameShape(QFrame.Shape.StyledPanel)
-        self.setMinimumWidth(170)
+        self.setProperty("role", "card")
+        self.setMinimumHeight(118)
+        self.setMaximumHeight(168)
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(6, 6, 6, 6)
-        outer.setSpacing(6)
+        outer.setContentsMargins(8, 6, 8, 6)
+        outer.setSpacing(4)
+
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(4)
 
         heading = QLabel("LAYERS", self)
-        heading.setStyleSheet("font-weight: bold;")
-        outer.addWidget(heading)
+        heading.setProperty("role", "section-title")
+        header.addWidget(heading, stretch=1)
+
+        self.add_btn = QPushButton("+", self)
+        self.add_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.add_btn.setToolTip("Add subject layer (Ctrl+Shift+N)")
+        self.add_btn.setAccessibleName("Add subject layer")
+        self.add_btn.setFixedSize(24, 22)
+        self.add_btn.setIcon(make_icon("plus", 13))
+        self.add_btn.setIconSize(QSize(13, 13))
+        self.add_btn.setText("")
+        self.add_btn.setProperty("variant", "subtle")
+        self.add_btn.clicked.connect(lambda _checked=False: self.add_layer())
+        header.addWidget(self.add_btn)
+
+        self.rename_btn = QPushButton("", self)
+        self.rename_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.rename_btn.setToolTip("Rename active layer (F2)")
+        self.rename_btn.setAccessibleName("Rename active layer")
+        self.rename_btn.setFixedSize(24, 22)
+        self.rename_btn.setIcon(make_icon("pencil", 12))
+        self.rename_btn.setIconSize(QSize(12, 12))
+        self.rename_btn.setProperty("variant", "subtle")
+        self.rename_btn.clicked.connect(self._on_rename_clicked)
+        header.addWidget(self.rename_btn)
+
+        self.delete_btn = QPushButton("", self)
+        self.delete_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.delete_btn.setToolTip("Delete active layer")
+        self.delete_btn.setAccessibleName("Delete active layer")
+        self.delete_btn.setFixedSize(24, 22)
+        self.delete_btn.setIcon(make_icon("trash", 12))
+        self.delete_btn.setIconSize(QSize(12, 12))
+        self.delete_btn.setProperty("variant", "subtle")
+        self.delete_btn.clicked.connect(lambda _checked=False: self.delete_layer())
+        header.addWidget(self.delete_btn)
+        outer.addLayout(header)
 
         self._scroll = QScrollArea(self)
         self._scroll.setWidgetResizable(True)
         self._scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._scroll.setMinimumHeight(84)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         self._rows_widget = QWidget(self._scroll)
         self._rows_layout = QVBoxLayout(self._rows_widget)
         self._rows_layout.setContentsMargins(0, 0, 0, 0)
-        self._rows_layout.setSpacing(4)
+        self._rows_layout.setSpacing(3)
         self._rows_layout.addStretch(1)
         self._scroll.setWidget(self._rows_widget)
         outer.addWidget(self._scroll, stretch=1)
 
-        footer = QHBoxLayout()
-        footer.setContentsMargins(0, 0, 0, 0)
-        footer.setSpacing(4)
-        self.add_btn = QPushButton("+", self)
-        self.add_btn.setToolTip("Add subject layer")
-        self.add_btn.setAccessibleName("Add subject layer")
-        self.add_btn.setFixedWidth(30)
-        self.add_btn.setStyleSheet(_ROW_BTN_STYLE)
-        self.add_btn.clicked.connect(lambda _checked=False: self.add_layer())
-        footer.addWidget(self.add_btn)
-
-        self.rename_btn = QPushButton("Rename", self)
-        self.rename_btn.setToolTip("Rename active layer")
-        self.rename_btn.setAccessibleName("Rename active layer")
-        self.rename_btn.setStyleSheet(_ROW_BTN_STYLE)
-        self.rename_btn.clicked.connect(self._on_rename_clicked)
-        footer.addWidget(self.rename_btn, stretch=1)
-
-        self.delete_btn = QPushButton("Delete", self)
-        self.delete_btn.setToolTip("Delete active layer")
-        self.delete_btn.setAccessibleName("Delete active layer")
-        self.delete_btn.setStyleSheet(_ROW_BTN_STYLE)
-        self.delete_btn.clicked.connect(lambda _checked=False: self.delete_layer())
-        footer.addWidget(self.delete_btn)
-        outer.addLayout(footer)
-
         self._layers: list[SubjectLayer] = [default_subject_layer(1)]
         self._active_obj_id: int = 1
+        self._stale_counts: dict[int, int] = {}
         self._syncing: bool = False
         self._last_published_active: int = 1
         self.name_buttons: dict[int, QPushButton] = {}
         self.visibility_buttons: dict[int, QPushButton] = {}
         self.lock_buttons: dict[int, QPushButton] = {}
         self.swatch_buttons: dict[int, QPushButton] = {}
+        self.stale_dots: dict[int, QLabel] = {}
         self._rebuild_rows()
 
     # -- state accessors -----------------------------------------------------
@@ -127,6 +175,18 @@ class LayersPanel(QFrame):
             if layer.obj_id == obj_id:
                 return layer
         return None
+
+    def set_stale_layers(self, stale_counts: dict[int, int]) -> None:
+        """Update per-layer stale-matte amber dot indicators."""
+        cleaned = {oid: cnt for oid, cnt in stale_counts.items() if cnt > 0}
+        if cleaned == self._stale_counts:
+            return
+        self._stale_counts = cleaned
+        for oid, dot in self.stale_dots.items():
+            cnt = self._stale_counts.get(oid, 0)
+            dot.setVisible(cnt > 0)
+            if cnt > 0:
+                dot.setToolTip(f"{cnt} stale matte frame(s) — run Refine Matte")
 
     def set_layers(
         self, layers: tuple[SubjectLayer, ...] | list[SubjectLayer], active_obj_id: int
@@ -263,6 +323,8 @@ class LayersPanel(QFrame):
         self.visibility_buttons = {}
         self.lock_buttons = {}
         self.swatch_buttons = {}
+        self.stale_dots = {}
+
         for layer in self._layers:
             row = QWidget(self._rows_widget)
             row_layout = QHBoxLayout(row)
@@ -270,51 +332,83 @@ class LayersPanel(QFrame):
             row_layout.setSpacing(4)
 
             swatch = QPushButton(row)
-            swatch.setFixedSize(20, 20)
+            swatch.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            swatch.setFixedSize(14, 14)
             swatch.setToolTip(f"Layer color for {layer.name}")
             swatch.setAccessibleName(f"Layer color for {layer.name}")
             swatch.setStyleSheet(
                 f"QPushButton {{ background-color: {_color_hex(layer.color_rgb)}; "
-                "border: 1px solid #6b6b7a; border-radius: 4px; padding: 0px; }"
+                f"border: 1px solid {BORDER_DEFAULT}; border-radius: 7px; padding: 0px; }}"
             )
             swatch.clicked.connect(lambda _c=False, oid=layer.obj_id: self._on_swatch_clicked(oid))
             row_layout.addWidget(swatch)
             self.swatch_buttons[layer.obj_id] = swatch
 
             name_btn = QPushButton(layer.name, row)
-            name_btn.setToolTip("Make active layer")
+            name_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            name_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            name_btn.setMinimumWidth(40)
+            name_btn.setToolTip(f"{layer.name} (double-click to rename)")
             name_btn.setAccessibleName(f"Make {layer.name} active")
             name_btn.setCheckable(True)
             name_btn.setChecked(layer.obj_id == self._active_obj_id)
+            name_btn.setFixedHeight(24)
             name_btn.setStyleSheet(_NAME_BTN_STYLE)
             name_btn.clicked.connect(lambda _c=False, oid=layer.obj_id: self.set_active_layer(oid))
+            dbl_filter = _DoubleClickFilter(layer.obj_id, self)
+            name_btn.installEventFilter(dbl_filter)
             row_layout.addWidget(name_btn, stretch=1)
             self.name_buttons[layer.obj_id] = name_btn
 
-            vis_btn = QPushButton("Vis", row)
-            vis_btn.setToolTip("Toggle layer visibility")
+            stale_dot = QLabel("●", row)
+            stale_cnt = self._stale_counts.get(layer.obj_id, 0)
+            stale_dot.setStyleSheet(f"color: {SEMANTIC_WARNING}; font-size: 9px; padding: 0 2px;")
+            stale_dot.setVisible(stale_cnt > 0)
+            if stale_cnt > 0:
+                stale_dot.setToolTip(f"{stale_cnt} stale matte frame(s) — run Refine Matte")
+            row_layout.addWidget(stale_dot)
+            self.stale_dots[layer.obj_id] = stale_dot
+
+            vis_btn = QPushButton("", row)
+            vis_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            vis_btn.setFixedSize(24, 24)
+            vis_btn.setToolTip("Toggle layer visibility (V)")
             vis_btn.setAccessibleName(f"Toggle visibility for {layer.name}")
             vis_btn.setCheckable(True)
             vis_btn.setChecked(layer.visible)
-            vis_btn.setStyleSheet(_ROW_BTN_STYLE)
-            vis_btn.clicked.connect(
-                lambda _c=False, oid=layer.obj_id, v=layer.visible: self.set_layer_visible(
-                    oid, not v
+            vis_btn.setIcon(
+                make_icon(
+                    "eye" if layer.visible else "eye-off",
+                    13,
+                    TEXT_PRIMARY if layer.visible else TEXT_MUTED,
                 )
+            )
+            vis_btn.setIconSize(QSize(13, 13))
+            vis_btn.setStyleSheet(_ICON_TOGGLE_STYLE)
+            vis_btn.clicked.connect(
+                lambda checked, oid=layer.obj_id: self.set_layer_visible(oid, bool(checked))
             )
             row_layout.addWidget(vis_btn)
             self.visibility_buttons[layer.obj_id] = vis_btn
 
-            lock_btn = QPushButton("Lock", row)
-            lock_btn.setToolTip("Toggle layer lock")
+            lock_btn = QPushButton("", row)
+            lock_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            lock_btn.setFixedSize(24, 24)
+            lock_btn.setToolTip("Toggle layer lock (Shift+L)")
             lock_btn.setAccessibleName(f"Toggle lock for {layer.name}")
             lock_btn.setCheckable(True)
             lock_btn.setChecked(layer.locked)
-            lock_btn.setStyleSheet(_ROW_BTN_STYLE)
-            lock_btn.clicked.connect(
-                lambda _c=False, oid=layer.obj_id, lk=layer.locked: self.set_layer_locked(
-                    oid, not lk
+            lock_btn.setIcon(
+                make_icon(
+                    "lock" if layer.locked else "unlock",
+                    13,
+                    SEMANTIC_WARNING if layer.locked else TEXT_MUTED,
                 )
+            )
+            lock_btn.setIconSize(QSize(13, 13))
+            lock_btn.setStyleSheet(_ICON_TOGGLE_STYLE)
+            lock_btn.clicked.connect(
+                lambda checked, oid=layer.obj_id: self.set_layer_locked(oid, bool(checked))
             )
             row_layout.addWidget(lock_btn)
             self.lock_buttons[layer.obj_id] = lock_btn
@@ -322,4 +416,3 @@ class LayersPanel(QFrame):
             self._rows_layout.insertWidget(self._rows_layout.count() - 1, row)
 
         self.delete_btn.setEnabled(len(self._layers) > 1)
-        self.rename_btn.setEnabled(bool(self._layers))

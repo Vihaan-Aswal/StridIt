@@ -1,0 +1,198 @@
+"""Unit tests for StridIt v1.1 Wave 2 workspace overhaul."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent
+from PySide6.QtWidgets import QApplication
+
+from vmt.app.main_window import MainWindow
+from vmt.app.viewer import DISPLAY_MODES, ViewerWidget
+from vmt.core.config import load_config
+from vmt.core.hardware import GpuInfo, HardwareReport
+
+
+def _ensure_app() -> QApplication:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    existing = QApplication.instance()
+    if isinstance(existing, QApplication):
+        return existing
+    return QApplication([])
+
+
+def _make_hw() -> HardwareReport:
+    return HardwareReport(
+        gpus=(
+            GpuInfo(
+                index=0,
+                name="NVIDIA GeForce GTX 1650 Ti",
+                vram_total_mb=4096,
+                vram_free_mb=3500,
+                pci_bus_id="0000:01:00.0",
+            ),
+        ),
+        driver_version="610.91",
+        driver_meets_minimum=True,
+        selected_gpu_index=0,
+        data_root_free_gb=100.0,
+        power_source="ac",
+    )
+
+
+def test_pan_from_fit_preserves_effective_zoom() -> None:
+    _ensure_app()
+    viewer = ViewerWidget()
+    viewer.resize(800, 600)
+    img = QImage(400, 200, QImage.Format.Format_RGB888)
+    img.fill(40)
+    viewer.set_frame(0, img)
+
+    # Fit mode scale = min(800/400, 600/200) = 2.0
+    assert viewer.effective_zoom == pytest.approx(2.0)
+
+    press = QMouseEvent(
+        QEvent.Type.MouseButtonPress,
+        QPointF(400.0, 300.0),
+        QPointF(400.0, 300.0),
+        Qt.MouseButton.MiddleButton,
+        Qt.MouseButton.MiddleButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    move = QMouseEvent(
+        QEvent.Type.MouseMove,
+        QPointF(420.0, 310.0),
+        QPointF(420.0, 310.0),
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.MiddleButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    rel = QMouseEvent(
+        QEvent.Type.MouseButtonRelease,
+        QPointF(420.0, 310.0),
+        QPointF(420.0, 310.0),
+        Qt.MouseButton.MiddleButton,
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    viewer.mousePressEvent(press)
+    viewer.mouseMoveEvent(move)
+    viewer.mouseReleaseEvent(rel)
+
+    # Zoom must NOT snap to 1.0 when panning from Fit mode
+    assert viewer.effective_zoom == pytest.approx(2.0)
+    viewer.close()
+
+
+def test_hold_backslash_peeks_original_and_restores(vmt_data_dir: Path) -> None:
+    _ensure_app()
+    win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
+    try:
+        assert "magenta" in DISPLAY_MODES
+        win.viewer_panel.set_display_mode("magenta")
+        assert win.viewer_panel.display_mode == "magenta"
+
+        def _peeking() -> bool:
+            return win.viewer_panel.is_peeking_original
+
+        assert not _peeking()
+
+        press = QKeyEvent(
+            QEvent.Type.KeyPress, Qt.Key.Key_Backslash, Qt.KeyboardModifier.NoModifier
+        )
+        rel = QKeyEvent(
+            QEvent.Type.KeyRelease, Qt.Key.Key_Backslash, Qt.KeyboardModifier.NoModifier
+        )
+        win.keyPressEvent(press)
+        assert _peeking() is True
+        assert win.viewer_panel.display_mode == "magenta"
+
+        win.keyReleaseEvent(rel)
+        assert _peeking() is False
+        assert win.viewer_panel.display_mode == "magenta"
+    finally:
+        win.close()
+
+
+def test_unsaved_changes_close_guard_bypassed_by_default_and_opt_in(
+    vmt_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ensure_app()
+    win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
+    win._project_dirty = True
+    # By default in pytest/offscreen, close prompt is suppressed
+    assert win._should_prompt_unsaved_on_close() is False
+
+    # Opt-in flag activates prompt; returning False from show_confirm cancels close
+    win._prompt_unsaved_on_close_in_tests = True
+    assert win._should_prompt_unsaved_on_close() is True
+    called: list[str] = []
+
+    def _deny_close(*_a: object, **_kw: object) -> bool:
+        called.append("prompted")
+        return False
+
+    monkeypatch.setattr("vmt.app.main_window.show_confirm", _deny_close)
+    win.close()
+    assert called == ["prompted"]
+    assert win._cleaned_up is False
+
+    # Allow clean teardown
+    win._prompt_unsaved_on_close_in_tests = False
+    win.close()
+    assert win._cleaned_up is True
+
+
+def test_stale_matte_indicators_and_layout_reset(vmt_data_dir: Path) -> None:
+    _ensure_app()
+    win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
+    try:
+        win._dirty_matte_frames = {(1, 3), (1, 4), (1, 5)}
+        win._sync_stale_matte_indicators()
+        assert "3 stale" in win.tools_panel.refine_matte_btn.text()
+        assert not win.layers_panel.stale_dots[1].isHidden()
+
+        win._dirty_matte_frames.clear()
+        win._sync_stale_matte_indicators()
+        assert win.tools_panel.refine_matte_btn.text() == "Refine Matte"
+        assert win.layers_panel.stale_dots[1].isHidden()
+
+        win.reset_workspace_layout()
+        assert win.config.workspace_splitter_sizes == ()
+        assert win.config.clip_meta_collapsed is None
+    finally:
+        win.close()
+
+
+def test_v100_config_json_backward_compat(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "legacy_config.json"
+    v100_payload = {
+        "keep_session_for_resume": False,
+        "quality_default": "final",
+        "matte_preset_default": "prores422hq_gray",
+        "matting_engine": "matanyone_e",
+        "matting_budget_mp": 0.42,
+        "refine_edges": False,
+        "vram_cap_gb": 3.2,
+        "ram_budget_gb": 10.0,
+        "proxy_max_h": 720,
+        "log_max_mb": 5,
+        "log_files": 3,
+        "models_dir": None,
+        "default_export_dir": None,
+        "first_run_completed": True,
+        "autosave_interval_s": 60,
+        "audio_volume": 0.85,
+        "audio_muted": False,
+    }
+    cfg_path.write_text(json.dumps(v100_payload), encoding="utf-8")
+    loaded = load_config(cfg_path)
+    assert loaded.first_run_completed is True
+    assert loaded.audio_volume == pytest.approx(0.85)
+    assert loaded.recent_files == ()
+    assert loaded.workspace_splitter_sizes == ()
+    assert loaded.clip_meta_collapsed is None

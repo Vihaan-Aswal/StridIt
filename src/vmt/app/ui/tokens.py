@@ -1,4 +1,4 @@
-"""Design tokens for StridIt v1.1 studio dark theme (FR-Y09, NFR-P3, D-01).
+"""Design tokens for the v1.1 studio dark theme (FR-Y09, NFR-P3, D-01).
 
 Strictly neutral achromatic surfaces (R == G == B) for color-accurate VFX matte review,
 Windows 11/10 typography stacks, 4 px spacing grid, radii, and animation durations.

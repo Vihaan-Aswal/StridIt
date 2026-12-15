@@ -69,7 +69,7 @@ def apply_windows_dark_titlebar(widget: QWidget) -> None:
 
 
 def build_global_stylesheet() -> str:
-    """Generate the single consolidated global QSS for StridIt."""
+    """Generate the single consolidated global QSS for the studio dark theme."""
     return f"""
 QMainWindow, QDialog {{
     background-color: {BG_APP};
@@ -475,7 +475,7 @@ QLabel[role="muted"] {{
 
 
 def apply_theme(app: QApplication) -> None:
-    """Apply StridIt's neutral achromatic studio theme and global stylesheet."""
+    """Apply the neutral achromatic studio theme and global stylesheet."""
     app.setStyle("Fusion")
 
     palette = QPalette()
