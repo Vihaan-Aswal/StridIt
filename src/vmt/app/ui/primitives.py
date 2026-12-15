@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
-from PySide6.QtGui import QFont, QMouseEvent
+from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -82,13 +82,56 @@ class JumpSlider(QSlider):
         parent: QWidget | None = None,
         *,
         default_value: int | None = None,
+        neutral_value: int | None = None,
     ) -> None:
         super().__init__(orientation, parent)
         self._default_value: int | None = default_value
+        self._neutral_value: int | None = neutral_value
         install_wheel_guard(self)
 
     def set_default_value(self, value: int | None) -> None:
         self._default_value = value
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        if (
+            self._neutral_value is None
+            or self.orientation() != Qt.Orientation.Horizontal
+            or self.maximum() <= self.minimum()
+        ):
+            super().paintEvent(event)
+            return
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            w = float(self.width())
+            h = float(self.height())
+            pad = 6.0
+            track_w = max(1.0, w - 2.0 * pad)
+            cy = h * 0.5
+            span = float(self.maximum() - self.minimum())
+
+            def _x_for(val: int) -> float:
+                frac = max(0.0, min(1.0, (val - self.minimum()) / span))
+                return pad + frac * track_w
+
+            # Neutral full groove
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(BORDER_DEFAULT if self.isEnabled() else BORDER_SUBTLE))
+            painter.drawRoundedRect(QRectF(pad, cy - 2.0, track_w, 4.0), 2.0, 2.0)
+
+            # Accent fill strictly between neutral_value and current value
+            nx = _x_for(self._neutral_value)
+            vx = _x_for(self.value())
+            if abs(vx - nx) >= 1.0:
+                x0, x1 = (nx, vx) if vx >= nx else (vx, nx)
+                painter.setBrush(QColor(ACCENT_PRIMARY if self.isEnabled() else BORDER_DEFAULT))
+                painter.drawRoundedRect(QRectF(x0, cy - 2.0, x1 - x0, 4.0), 2.0, 2.0)
+
+            # Handle
+            painter.setBrush(QColor(TEXT_PRIMARY if self.isEnabled() else TEXT_MUTED))
+            painter.drawEllipse(QRectF(vx - 5.5, cy - 5.5, 11.0, 11.0))
+        finally:
+            painter.end()
 
     def _value_for_pos(self, event: QMouseEvent) -> int:
         opt = QStyleOptionSlider()

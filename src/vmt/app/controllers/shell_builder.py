@@ -249,14 +249,19 @@ def build_menus(win: MainWindow) -> None:
     gpu = win.hardware.selected_gpu
     if win.hardware.ai_ready and gpu is not None:
         gpu_text = f"GPU: ● {gpu.name}"
-        gpu_variant = "success"
+        dot_color = "#22C55E"
     elif gpu is not None:
         gpu_text = f"GPU: ○ driver/VRAM warning ({gpu.name})"
-        gpu_variant = "warning"
+        dot_color = "#F59E0B"
     else:
         gpu_text = "GPU: ○ unavailable"
-        gpu_variant = "danger"
-    win.gpu_label = StatusPill(gpu_text, variant=gpu_variant, clickable=True)
+        dot_color = "#EF4444"
+    win.gpu_label = StatusPill(gpu_text, variant="neutral", clickable=True)
+    win.gpu_label.setStyleSheet(
+        f"QLabel {{ background-color: #262626; color: #A3A3A3; "
+        f"border: 1px solid #2A2A2A; border-left: 3px solid {dot_color}; "
+        "border-radius: 4px; padding: 2px 8px; font-size: 11px; }"
+    )
     win.gpu_label.setToolTip("Click to open Hardware & Performance settings")
     win.gpu_label.clicked.connect(win.show_settings_dialog)
     mb.setCornerWidget(win.gpu_label, Qt.Corner.TopRightCorner)

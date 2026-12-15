@@ -52,12 +52,15 @@ class TimelineTrackWidget(QWidget):
     """Unified custom-painted timeline track: ruler, In/Out, states, dirty mattes, playhead."""
 
     frame_clicked = Signal(int)
+    valueChanged = Signal(int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setFixedHeight(28)
         self.setMouseTracking(True)
         self._total_frames: int = 0
+        self._min_val: int = 0
+        self._max_val: int = 0
         self._fps: float = 24.0
         self._current_frame: int = 0
         self._in_frame: int | None = None
@@ -72,9 +75,35 @@ class TimelineTrackWidget(QWidget):
 
     def set_total_frames(self, total: int) -> None:
         self._total_frames = max(0, total)
+        self._min_val = 0
+        self._max_val = max(0, self._total_frames - 1)
         self._zoom = 1.0
         self._view_start_norm = 0.0
         self.update()
+
+    # Lightweight QSlider-compatible API so timeline_bar.slider aliases self.strip directly.
+    def minimum(self) -> int:
+        return self._min_val
+
+    def maximum(self) -> int:
+        return self._max_val
+
+    def setMinimum(self, val: int) -> None:
+        self._min_val = int(val)
+
+    def setMaximum(self, val: int) -> None:
+        self._max_val = max(self._min_val, int(val))
+
+    def value(self) -> int:
+        return self._current_frame
+
+    def setValue(self, val: int) -> None:
+        clamped = max(self._min_val, min(self._max_val, int(val)))
+        if clamped != self._current_frame:
+            self._current_frame = clamped
+            self.update()
+            if not self.signalsBlocked():
+                self.valueChanged.emit(clamped)
 
     def set_fps(self, fps: float) -> None:
         self._fps = fps if fps > 0.0 else 24.0
@@ -248,17 +277,22 @@ class TimelineTrackWidget(QWidget):
                 )
                 painter.fillRect(QRectF(x, band_y, frame_w, band_h), color)
 
-            # Dirty-matte amber overlay stripe along bottom of band
+            # Dirty-matte amber overlay stripe clamped cleanly inside band bounds
             if self._dirty_frames:
                 dirty_color = QColor(SEMANTIC_WARNING)
+                stripe_y = band_y + max(0.0, band_h - 3.0)
+                stripe_h = min(3.0, band_h)
                 for idx in self._dirty_frames:
                     if 0 <= idx < self._total_frames:
                         x = self._frame_to_x(float(idx), w)
                         if x + frame_w >= 0.0 and x <= w:
-                            painter.fillRect(
-                                QRectF(x, band_y + band_h - 3.0, max(2.0, frame_w), 3.0),
-                                dirty_color,
-                            )
+                            clamped_x = max(1.0, x)
+                            clamped_w = min(w - 1.0 - clamped_x, max(2.0, frame_w))
+                            if clamped_w > 0.0:
+                                painter.fillRect(
+                                    QRectF(clamped_x, stripe_y, clamped_w, stripe_h),
+                                    dirty_color,
+                                )
 
             # Scene cuts
             for cut_idx in self._scene_cuts:
@@ -332,11 +366,13 @@ class TimelineWidget(QFrame):
         outer.setContentsMargins(8, 4, 8, 4)
         outer.setSpacing(4)
 
-        # Row 1: Full-width unified TimelineTrackWidget + compact synced compatibility slider
+        # Row 1: Full-width unified TimelineTrackWidget (aliases self.slider for zero dual-bar)
         self.strip = TimelineTrackWidget(self)
+        self.slider = self.strip
         self.strip.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.strip.customContextMenuRequested.connect(self._on_strip_context_menu)
         self.strip.frame_clicked.connect(self._on_strip_frame_clicked)
+        self.strip.valueChanged.connect(self._on_slider_changed)
         outer.addWidget(self.strip)
 
         # Row 2: Transport | I/O | Flag/Key Nav | Synced Slider | Layer Pill | Audio | Timecode
@@ -388,57 +424,52 @@ class TimelineWidget(QFrame):
         row2.addWidget(self.clear_range_btn)
         row2.addWidget(Divider(Qt.Orientation.Vertical, self))
 
-        # Flagged flicker & Locked keyframe jump controls
+        # Directional Flagged flicker & Locked keyframe jump controls
         self.prev_flagged_btn = IconToolButton(
-            "flag",
-            icon_size=12,
+            "flag-prev",
+            icon_size=13,
             button_size=24,
             tooltip="Previous Flagged Flicker (Ctrl+Left)",
             parent=self,
         )
+        self.prev_flagged_btn.set_icon_name("flag-prev", color_hex=SEMANTIC_WARNING)
         self.prev_flagged_btn.clicked.connect(self.prev_flagged_clicked.emit)
 
         self.next_flagged_btn = IconToolButton(
-            "flag",
-            icon_size=12,
+            "flag-next",
+            icon_size=13,
             button_size=24,
             tooltip="Next Flagged Flicker (Ctrl+Right)",
             parent=self,
         )
-        self.next_flagged_btn.set_icon_name("flag", color_hex=SEMANTIC_WARNING)
+        self.next_flagged_btn.set_icon_name("flag-next", color_hex=SEMANTIC_WARNING)
         self.next_flagged_btn.clicked.connect(self.next_flagged_clicked.emit)
 
         self.prev_key_btn = IconToolButton(
-            "key",
-            icon_size=12,
+            "key-prev",
+            icon_size=13,
             button_size=24,
             tooltip="Previous Locked Key (Shift+Down)",
             parent=self,
         )
+        self.prev_key_btn.set_icon_name("key-prev", color_hex=SEMANTIC_LOCKED)
         self.prev_key_btn.clicked.connect(self.prev_key_clicked.emit)
 
         self.next_key_btn = IconToolButton(
-            "key",
-            icon_size=12,
+            "key-next",
+            icon_size=13,
             button_size=24,
             tooltip="Next Locked Key (Shift+Up)",
             parent=self,
         )
-        self.next_key_btn.set_icon_name("key", color_hex=SEMANTIC_LOCKED)
+        self.next_key_btn.set_icon_name("key-next", color_hex=SEMANTIC_LOCKED)
         self.next_key_btn.clicked.connect(self.next_key_clicked.emit)
 
         row2.addWidget(self.prev_flagged_btn)
         row2.addWidget(self.next_flagged_btn)
         row2.addWidget(self.prev_key_btn)
         row2.addWidget(self.next_key_btn)
-
-        # Compact synced compatibility slider (always >= 50 px & visible for T-U07)
-        self.slider = JumpSlider(Qt.Orientation.Horizontal, self)
-        self.slider.setMinimumWidth(80)
-        self.slider.setMinimum(0)
-        self.slider.setMaximum(0)
-        self.slider.valueChanged.connect(self._on_slider_changed)
-        row2.addWidget(self.slider, stretch=1)
+        row2.addStretch(1)
 
         self.active_layer_badge = QLabel("● Subject 1", self)
         self.active_layer_badge.setToolTip("Active layer")
@@ -465,8 +496,8 @@ class TimelineWidget(QFrame):
         self.mute_btn.setAccessibleName("Mute audio")
         self.mute_btn.setCheckable(True)
         self.mute_btn.setFixedSize(26, 26)
-        self.mute_btn.setIconSize(QSize(14, 14))
-        self.mute_btn.setIcon(make_icon("volume-2", 14))
+        self.mute_btn.setIconSize(QSize(16, 16))
+        self.mute_btn.setIcon(make_icon("volume-2", 16))
         self.mute_btn.clicked.connect(self._on_mute_clicked)
         row2.addWidget(self.mute_btn)
 
@@ -554,13 +585,13 @@ class TimelineWidget(QFrame):
 
     def _sync_audio_icon(self) -> None:
         if not self._has_audio:
-            self.mute_btn.setIcon(make_icon("volume-off", 14, TEXT_MUTED))
+            self.mute_btn.setIcon(make_icon("volume-off", 16, TEXT_MUTED))
             self.mute_btn.setToolTip("Source clip has no audio track")
             return
         muted = self.mute_btn.isChecked()
         self.mute_btn.setIcon(
             make_icon(
-                "volume-x" if muted else "volume-2", 14, SEMANTIC_WARNING if muted else TEXT_PRIMARY
+                "volume-x" if muted else "volume-2", 16, SEMANTIC_WARNING if muted else TEXT_PRIMARY
             )
         )
         self.mute_btn.setToolTip("Unmute audio (Ctrl+M)" if muted else "Mute audio (Ctrl+M)")

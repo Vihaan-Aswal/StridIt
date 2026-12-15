@@ -148,13 +148,20 @@ class TopCanvasBar(QFrame):
         self.zoom_out_btn.clicked.connect(self.zoom_out_clicked.emit)
         layout.addWidget(self.zoom_out_btn)
 
-        self.zoom_100_btn = QPushButton("Fit", self)
+        self.zoom_100_btn = QPushButton("1:1", self)
         self.zoom_100_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.zoom_100_btn.setFont(make_mono_font(8))
-        self.zoom_100_btn.setFixedSize(64, 24)
+        self.zoom_100_btn.setFixedSize(34, 24)
         self.zoom_100_btn.setToolTip("Zoom 100% (1)")
         self.zoom_100_btn.clicked.connect(self.zoom_100_clicked.emit)
         layout.addWidget(self.zoom_100_btn)
+
+        self.zoom_readout_label = QLabel("Fit", self)
+        self.zoom_readout_label.setFont(make_mono_font(8))
+        self.zoom_readout_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.zoom_readout_label.setFixedSize(56, 24)
+        self.zoom_readout_label.setStyleSheet(f"color: {TEXT_SECONDARY};")
+        layout.addWidget(self.zoom_readout_label)
 
         self.zoom_in_btn = IconToolButton(
             "zoom-in", icon_size=13, button_size=24, tooltip="Zoom In (Ctrl+=)", parent=self
@@ -191,8 +198,8 @@ class TopCanvasBar(QFrame):
     def set_zoom_display(self, zoom: float, is_fit: bool) -> None:
         pct = round(zoom * 100)
         text = f"Fit {pct}%" if is_fit else f"{pct}%"
-        if self.zoom_100_btn.text() != text:
-            self.zoom_100_btn.setText(text)
+        if self.zoom_readout_label.text() != text:
+            self.zoom_readout_label.setText(text)
 
     def set_locked_layer_notice(self, layer_name: str | None) -> None:
         if layer_name:
@@ -276,7 +283,6 @@ class PipelineCard(QFrame):
 
         self.refine_matte_btn = QPushButton("Refine Matte", self)
         self.refine_matte_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.refine_matte_btn.setProperty("variant", "primary")
         self.refine_matte_btn.setFixedHeight(26)
         self.refine_matte_btn.setToolTip("Refine Final Quality matte for active layer (Ctrl+R)")
         matte_row.addWidget(self.refine_matte_btn, stretch=1)
@@ -456,6 +462,7 @@ class ToolsPanel(QFrame):
         self._tracking_active = False
         self._matting_active = False
         self._stale_matte_count = 0
+        self._has_masks = False
         self._refresh_enabled()
 
     def _on_tool_button(self, mode: str) -> None:
@@ -509,6 +516,17 @@ class ToolsPanel(QFrame):
             btn.setChecked(True)
         self.canvas_bar.set_tool_context(mode)
 
+    def set_has_masks(self, has_masks: bool) -> None:
+        """Elevate Refine Matte to primary accent only after masks exist."""
+        flag = bool(has_masks)
+        if flag == self._has_masks:
+            return
+        self._has_masks = flag
+        if self._stale_matte_count <= 0:
+            self.refine_matte_btn.setProperty("variant", "primary" if flag else "")
+            self.refine_matte_btn.style().unpolish(self.refine_matte_btn)
+            self.refine_matte_btn.style().polish(self.refine_matte_btn)
+
     def set_stale_matte_count(self, count: int) -> None:
         """Surface stale-matte count on the Refine Matte CTA."""
         new_count = max(0, int(count))
@@ -523,7 +541,9 @@ class ToolsPanel(QFrame):
         )
         if is_stale != was_stale or not is_stale:
             self.refine_matte_btn.setProperty("stale", is_stale)
-            self.refine_matte_btn.setProperty("variant", "" if is_stale else "primary")
+            self.refine_matte_btn.setProperty(
+                "variant", "" if is_stale else ("primary" if self._has_masks else "")
+            )
             self.refine_matte_btn.style().unpolish(self.refine_matte_btn)
             self.refine_matte_btn.style().polish(self.refine_matte_btn)
             self.refine_matte_btn.setIcon(

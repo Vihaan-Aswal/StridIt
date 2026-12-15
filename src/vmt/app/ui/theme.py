@@ -6,8 +6,9 @@ import ctypes
 import os
 import sys
 
-from PySide6.QtGui import QColor, QFont, QPalette
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QFont, QPainter, QPalette, QPen
+from PySide6.QtWidgets import QApplication, QProxyStyle, QStyle, QStyleOption, QWidget
 
 from vmt.app.ui.tokens import (
     ACCENT_HOVER,
@@ -474,9 +475,44 @@ QLabel[role="muted"] {{
 """
 
 
+class _StudioProxyStyle(QProxyStyle):
+    """Fusion proxy style that paints crisp anti-aliased vector combo chevrons."""
+
+    def drawPrimitive(
+        self,
+        element: QStyle.PrimitiveElement,
+        option: QStyleOption,
+        painter: QPainter,
+        widget: QWidget | None = None,
+    ) -> None:
+        if element == QStyle.PrimitiveElement.PE_IndicatorArrowDown:
+            rect = option.rect
+            cx = rect.x() + rect.width() * 0.5
+            cy = rect.y() + rect.height() * 0.5
+            enabled = bool(option.state & QStyle.StateFlag.State_Enabled)
+            color = QColor(TEXT_SECONDARY if enabled else TEXT_MUTED)
+            painter.save()
+            try:
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                pen = QPen(color, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+                pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(pen)
+                painter.drawPolyline(
+                    [
+                        QPointF(cx - 3.5, cy - 1.5),
+                        QPointF(cx, cy + 2.0),
+                        QPointF(cx + 3.5, cy - 1.5),
+                    ]
+                )
+            finally:
+                painter.restore()
+            return
+        super().drawPrimitive(element, option, painter, widget)
+
+
 def apply_theme(app: QApplication) -> None:
     """Apply the neutral achromatic studio theme and global stylesheet."""
-    app.setStyle("Fusion")
+    app.setStyle(_StudioProxyStyle("Fusion"))
 
     palette = QPalette()
     palette.setColor(QPalette.ColorRole.Window, QColor(BG_APP))

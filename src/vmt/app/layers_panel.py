@@ -39,12 +39,12 @@ from vmt.pipeline.project import (
 )
 
 _NAME_BTN_STYLE = (
-    f"QPushButton {{ padding: 2px 6px; border: 1px solid transparent; "
-    f"border-radius: {RADIUS_SM}px; background-color: transparent; "
-    f"color: {TEXT_SECONDARY}; font-size: 11px; text-align: left; }}\n"
-    f"QPushButton:hover:enabled {{ background-color: {BG_HOVER}; color: {TEXT_PRIMARY}; }}\n"
-    f"QPushButton:checked {{ background-color: {ACCENT_SUBTLE}; color: #FFFFFF; "
-    f"border: 1px solid {ACCENT_PRIMARY}; font-weight: 600; }}"
+    f"QPushButton {{ padding: 2px 4px; border: none; border-radius: {RADIUS_SM}px; "
+    f"background-color: transparent; color: {TEXT_SECONDARY}; "
+    "font-size: 11px; text-align: left; }\n"
+    f"QPushButton:hover:enabled {{ color: {TEXT_PRIMARY}; }}\n"
+    "QPushButton:checked { color: #FFFFFF; font-weight: 600; "
+    "background-color: transparent; border: none; }"
 )
 
 _ICON_TOGGLE_STYLE = (
@@ -326,9 +326,22 @@ class LayersPanel(QFrame):
         self.stale_dots = {}
 
         for layer in self._layers:
-            row = QWidget(self._rows_widget)
+            is_active = layer.obj_id == self._active_obj_id
+            row = QFrame(self._rows_widget)
+            if is_active:
+                row.setStyleSheet(
+                    f"QFrame {{ background-color: {ACCENT_SUBTLE}; "
+                    f"border: none; border-left: 2px solid {ACCENT_PRIMARY}; "
+                    f"border-radius: {RADIUS_SM}px; }}"
+                )
+            else:
+                row.setStyleSheet(
+                    f"QFrame {{ background-color: transparent; border: none; "
+                    f"border-radius: {RADIUS_SM}px; }}\n"
+                    f"QFrame:hover {{ background-color: {BG_HOVER}; }}"
+                )
             row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setContentsMargins(6, 2, 4, 2)
             row_layout.setSpacing(4)
 
             swatch = QPushButton(row)

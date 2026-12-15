@@ -256,6 +256,7 @@ class ViewerWidget(QWidget):
 
         self._drop_overlay_active: bool = False
         self._drop_alpha: float = 0.0
+        self._show_unmasked_hint: bool = False
         self._last_emitted_zoom_state: tuple[int, bool] | None = None
 
         self.empty_state = EmptyStateOverlay(self)
@@ -363,6 +364,13 @@ class ViewerWidget(QWidget):
     @property
     def is_peeking_original(self) -> bool:
         return self._peek_original
+
+    def set_show_unmasked_hint(self, show: bool) -> None:
+        """Show subtle top-canvas onboarding pill when clip is open with zero prompts/masks."""
+        flag = bool(show)
+        if self._show_unmasked_hint != flag:
+            self._show_unmasked_hint = flag
+            self.update()
 
     def set_drop_overlay_active(self, active: bool) -> None:
         """Animate click-through drag-and-drop scrim via paintEvent _drop_alpha."""
@@ -853,6 +861,22 @@ class ViewerWidget(QWidget):
                 painter.drawRoundedRect(pill_rect, 6.0, 6.0)
                 painter.setPen(QColor(TEXT_PRIMARY))
                 painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, self._brush_hud_text)
+            elif (
+                self._show_unmasked_hint
+                and self._mask_u8 is None
+                and not self._points
+                and self._box is None
+            ):
+                hint_txt = "Left-click subject to track · Right-click to exclude · Press R for box"
+                pill_w = min(full_rect.width() - 32.0, 420.0)
+                pill_h = 26.0
+                pill_rect = QRectF((full_rect.width() - pill_w) * 0.5, 12.0, pill_w, pill_h)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                painter.setBrush(QColor(38, 38, 38, 225))
+                painter.setPen(QPen(QColor(BORDER_STRONG), 1.0))
+                painter.drawRoundedRect(pill_rect, 6.0, 6.0)
+                painter.setPen(QColor(TEXT_PRIMARY))
+                painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, hint_txt)
 
             # Transient click-through drag-and-drop scrim
             if self._drop_alpha > 0.01:

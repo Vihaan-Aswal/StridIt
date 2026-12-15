@@ -62,9 +62,22 @@ class InspectorPanel(QFrame):
         edge_layout.setContentsMargins(8, 8, 8, 8)
         edge_layout.setSpacing(6)
 
+        edge_hdr_row = QHBoxLayout()
+        edge_hdr_row.setContentsMargins(0, 0, 0, 0)
+        edge_hdr_row.setSpacing(4)
         edge_hdr = QLabel("EDGE FINISHING", edge_card)
         edge_hdr.setProperty("role", "section-title")
-        edge_layout.addWidget(edge_hdr)
+        edge_hdr_row.addWidget(edge_hdr)
+        edge_hdr_row.addStretch(1)
+
+        self.reset_edge_btn = QPushButton("↺ Reset", edge_card)
+        self.reset_edge_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.reset_edge_btn.setProperty("variant", "subtle")
+        self.reset_edge_btn.setFixedHeight(20)
+        self.reset_edge_btn.setToolTip("Reset Edge Finishing to defaults")
+        self.reset_edge_btn.clicked.connect(self.reset_edge_settings)
+        edge_hdr_row.addWidget(self.reset_edge_btn)
+        edge_layout.addLayout(edge_hdr_row)
 
         mono = make_mono_font(8)
 
@@ -74,6 +87,8 @@ class InspectorPanel(QFrame):
             max_v: int,
             default_v: int,
             initial_txt: str,
+            *,
+            neutral_v: int | None = None,
         ) -> tuple[QLabel, JumpSlider]:
             hdr = QHBoxLayout()
             hdr.setContentsMargins(0, 0, 0, 0)
@@ -87,7 +102,12 @@ class InspectorPanel(QFrame):
             hdr.addWidget(val_lbl)
             edge_layout.addLayout(hdr)
 
-            slider = JumpSlider(Qt.Orientation.Horizontal, edge_card, default_value=default_v)
+            slider = JumpSlider(
+                Qt.Orientation.Horizontal,
+                edge_card,
+                default_value=default_v,
+                neutral_value=neutral_v,
+            )
             slider.setRange(min_v, max_v)
             slider.setValue(default_v)
             slider.setToolTip(f"{label_text} (double-click to reset)")
@@ -96,8 +116,12 @@ class InspectorPanel(QFrame):
             return val_lbl, slider
 
         self.feather_label, self.feather_slider = _slider_row("Feather", 0, 40, 0, "0.0 px")
-        self.choke_label, self.choke_slider = _slider_row("Choke", -20, 20, 0, "0.0 px")
-        self.gamma_label, self.gamma_slider = _slider_row("Gamma", 25, 400, 100, "1.00")
+        self.choke_label, self.choke_slider = _slider_row(
+            "Choke", -20, 20, 0, "0.0 px", neutral_v=0
+        )
+        self.gamma_label, self.gamma_slider = _slider_row(
+            "Gamma", 25, 400, 100, "1.00", neutral_v=100
+        )
 
         self.defringe_check = QCheckBox("De-fringe Preview", edge_card)
         self.defringe_check.setToolTip(
@@ -106,12 +130,7 @@ class InspectorPanel(QFrame):
         self.defringe_check.stateChanged.connect(self._on_edge_control_changed)
         edge_layout.addWidget(self.defringe_check)
 
-        self.reset_edge_btn = QPushButton("Reset Edge Finishing", edge_card)
-        self.reset_edge_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.reset_edge_btn.setProperty("variant", "subtle")
-        self.reset_edge_btn.clicked.connect(self.reset_edge_settings)
-        edge_layout.addWidget(self.reset_edge_btn)
-
+        self._edge_card = edge_card
         content_layout.addWidget(edge_card)
 
         # Collapsible Clip Metadata card
@@ -192,10 +211,22 @@ class InspectorPanel(QFrame):
             return
         self.set_clip_meta_collapsed(window_height < 820, user_initiated=False)
 
+    def set_clip_loaded(self, loaded: bool) -> None:
+        """Dim/disable Edge Finishing controls in Empty State when no clip is open."""
+        for w in (
+            self.feather_slider,
+            self.choke_slider,
+            self.gamma_slider,
+            self.defringe_check,
+            self.reset_edge_btn,
+        ):
+            w.setEnabled(bool(loaded))
+
     def clear(self) -> None:
         for lbl in self._fields.values():
             lbl.setText("—")
         self._set_warnings([])
+        self.set_clip_loaded(False)
 
     def set_source_info(self, info: dict[str, Any]) -> None:
         path_str = str(info.get("path", ""))
