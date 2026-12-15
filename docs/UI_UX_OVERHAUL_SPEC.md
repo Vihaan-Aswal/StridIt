@@ -70,7 +70,7 @@ Visual baselines were captured offscreen with Segoe UI at `1280×720` and `1920�
 | `ExportDialog`: `Queue mode` combo (always shown) | **RELOCATE** | Shown **only** in the Queue footer / popover or enabled only when adding to queue (hidden/collapsed for direct Export) | Removes dead-weight control during normal exports. |
 | `LayersPanel`: `Vis` & `Lock` text buttons | **REPLACE** | Compact **24×24 monochrome SVG icon toggles** (eye / eye-off, lock / unlock) + 14×14 circular color dot + truncated-with-tooltip name + **stale-matte amber dot** | Fixes `"Foregroɩ"` truncation and row overlap at `1280×720`. Preserves `name_buttons`, `visibility_buttons`, `lock_buttons`, `swatch_buttons` dicts. |
 | `LayersPanel`: `+`, `Rename`, `Delete` footer | **REFINE** | Compact icon+label header/footer (`+ Add Layer` in header, inline double-click rename + pencil/trash icon buttons in footer) | Faster workflow; keeps `add_btn`, `rename_btn`, `delete_btn` attributes and `QInputDialog`/`QColorDialog` hooks for `test_multisubject_ui.py`. |
-| `TimelineWidget`: single-row 12-control cram | **REDESIGN (2-Row Dock)** | **Row 1:** Full-width interactive **Timeline Track** (`MaskStateStrip` + dirty-matte ticks + clickable `JumpSlider` + horizontal zoom scrollbar). **Row 2:** Transport (`Prev`, `Play/Pause`, `Next`) · `In`/`Out`/`Clear` · `Prev/Next Flagged` & `Prev/Next Key` · Active Layer Pill · Audio (`Mute` icon + `Volume` slider + `"No audio"` state) · Tabular Timecode (`0042 / 0120 · 00:00:01.40`) | Expands scrubber from ~220 px to **~1,240 px (5.6× wider)** at `1280×720`! |
+| `TimelineWidget`: single-row 12-control cram | **REDESIGN (2-Row Dock)** | **Row 1:** Full-width unified custom-painted **`TimelineTrackWidget`** (timecode ruler + In/Out range tint + mask/matte/dirty/keyframe/flicker bands + hover-timecode tooltip + draggable playhead + horizontal zoom, keeping `timeline_bar.slider` synced as a lightweight compatibility control/model). **Row 2:** Transport (`Prev`, `Play/Pause`, `Next`) · `In`/`Out`/`Clear` · `Prev/Next Flagged` & `Prev/Next Key` · Active Layer Pill · Audio (`Mute` icon + `Volume` slider + `"No audio"` state) · Tabular Timecode (`0042 / 0120 · 00:00:01.40`) | Expands scrubber from ~220 px to **~1,240 px (5.6× wider)** at `1280×720` and eliminates strip-vs-slider pixel desync under timeline zoom! |
 | `TimelineWidget`: `◀`, `▶`/`⏸`, `▶▶` Unicode buttons | **REPLACE** | Monochrome SVG icons (`step-back`, `play`/`pause`, `step-forward`), `FocusPolicy.NoFocus` | Eliminates mismatched Unicode glyphs and `Space`-key focus-button bug. |
 | `TimelineWidget`: `Mute` / `Unmute` text button (`68 px`) | **REPLACE** | Compact **28×28 SVG speaker icon toggle** (`volume-2` / `volume-x`) + distinct disabled `"No Audio"` state (`volume-off`, tooltip `"Source clip has no audio track"`) | Clear distinction between "Clip has no audio" vs "User muted (`Ctrl+M`)". |
 | `InspectorPanel`: `Edge Finishing` sliders (`QSlider`) | **UPGRADE** | `JumpSlider` (click-to-jump + double-click-to-reset) + wheel-guard + tabular numeric value readout | Prevents accidental scroll-wheel mutation while scrolling Inspector. |
@@ -78,7 +78,7 @@ Visual baselines were captured offscreen with Segoe UI at `1280×720` and `1920�
 | `MainWindow` Menu Bar `TopRightCorner`: `gpu_label` | **REFINE** | Compact **GPU Status Pill** (`● GTX 1650 Ti` green/amber/red dot; rich tooltip with driver/VRAM/NVML details; click opens Hardware tab in Settings) | Keeps `win.gpu_label` (`text().startswith("GPU:")` or `"GPU: ● ..."`) visible for `T-U07` while looking sleek and clickable. |
 | `MainWindow` Status Bar: `reveal_export_btn` | **REPLACE WITH TOAST** | Non-blocking **Actionable Toast** (`"Export complete — C9_matte.mov"` with `[Reveal in Explorer]` button), keeping `jobs_label`, `export_progress_bar`, `cancel_job_btn`, `power_label`, `disk_label` clean | Modern, non-intrusive feedback that doesn't permanently occupy status bar width. |
 | `MainWindow.copy_next_mask_action` | **REMOVE** | Delete dead unused type annotation | Zero callers anywhere. |
-| `ViewerWidget`: no on-canvas HUD | **ADD** | Translucent floating **Bottom-Center / Top-Right Canvas HUD Pill**: Backdrop switcher (`Overlay` · `Outline` · `Alpha` · `Checker` · `Green` · `Magenta` · `Original`), Zoom pill (`100%` / `Fit` / `-` / `+`), and `Hold \` Original` hint | Studio-grade VFX QC workflow without touching a menu. |
+| `ViewerWidget`: no on-canvas HUD | **ADD (Top Canvas Bar)** | Right side of the **`34 px` Top Canvas Bar**: Backdrop switcher (`Overlay` · `Outline` · `Alpha` · `Checker` · `Green` · `Magenta` · `Orig`) + Zoom pill (`Fit` · `100%` · `-` · `+`) + `Hold \` Original` hint. Zero pixels of video obstructed; no translucent child widgets over `ViewerWidget`. | Studio-grade VFX QC workflow without covering 16:9 frame edges or forcing full-canvas repaints on hover. |
 
 ### 2.2 Proposed Final Menu Bar Information Architecture
 Clean 6-menu desktop hierarchy (preserving all existing `win.*_action` attributes and `win.mask_menu` for test compatibility):
@@ -92,6 +92,8 @@ Clean 6-menu desktop hierarchy (preserving all existing `win.*_action` attribute
 ### 2.3 Unified Shortcut Registry & Collision Verification
 - Single source of truth in `src/vmt/app/ui/shortcuts.py` (`ShortcutSpec` dataclass) driving **both** `shell_builder.py` bindings and the searchable `ShortcutsDialog` — making drift impossible.
 - **Zero collisions** verified across all 26 test-required keys (`Ctrl+,`, `Ctrl+=`, `Ctrl++`, `Ctrl+-`, `Ctrl+0`, `Ctrl+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `Ctrl+Z`, `Ctrl+Y`, `F1`, `?`, `T`, `Shift+T`, `B`, `E`, `M`, `I`, `O`, `Space`, `J`, `K`, `L`, `,`, `.`) plus new additions (`P` Point, `R` Box, `H` Pan, `F` Fit alias alongside `Z`/`Ctrl+0`, `\` Hold-Original Peek, `F2` Rename Layer, `Delete` Clear Frame Mask, `Ctrl+Shift+O`/`Q`/`M`/`N`).
+- **Verified `Shift+T` direction (`shell_builder.py:294-295`):** `T` = `start_tracking("smart")`, `Shift+T` = `start_tracking("backward")`, `Alt+T` = `start_tracking("forward")` — preserved verbatim so zero tracking tests swap direction.
+- **Central Text-Input Focus Guard:** Bare `Delete` and all single-key shortcuts (`P`, `R`, `B`, `E`, `H`, `V`, `F`, `Z`, `1`, `\`, `Space`, `J`, `K`, `L`, `,`, `.`, `I`, `O`, `M`, `T`, `[`, `]`) route through a central guard that no-ops whenever `isinstance(QApplication.focusWidget(), (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit))` — so typing in a layer rename box, search box, or spinbox never wipes a frame mask or triggers playback.
 - **Rule:** Actions that already have a `QAction.setShortcut(...)` are **never** double-registered as a `QShortcut` (fixing the current `Shift+R` / `Ctrl+Left` / `Ctrl+Right` `\t` text-hint hack in `shell_builder.py:121-132`).
 
 ---
@@ -174,16 +176,19 @@ Current `apply_dark_palette` uses a cool blue-tinted dark gray (`#1E1E22` / `#2D
   - **Zero `setStyleSheet()` on hot paths:** State changes (`hover`, `checked`, `disabled`, `dirty`, `stale`) use Qt dynamic properties (`widget.setProperty("stale", True)` + `polish()`) ONLY on discrete state transitions — never inside `paintEvent`, `mouseMoveEvent`, or scrub callbacks.
 
 ### 3.4 Motion & Animation Specification (`T-U01`-Safe)
-All animations are parent-owned `QVariantAnimation` / `QPropertyAnimation` instances using `QEasingCurve.OutCubic` (110–180 ms), automatically snapping to duration `0 ms` when `QT_QPA_PLATFORM == "offscreen"` or when Windows `SPI_GETCLIENTAREAANIMATION` is disabled:
+All animations are parent-owned `QVariantAnimation` / `QPropertyAnimation` instances using `QEasingCurve.OutCubic` (110–180 ms), automatically snapping to duration `0 ms` when `QT_QPA_PLATFORM == "offscreen"` or when Windows `SPI_GETCLIENTAREAANIMATION` is disabled.
+
+- **Hard Ban on `QGraphicsOpacityEffect`:** `QGraphicsOpacityEffect` is strictly forbidden across the entire UI (it allocates offscreen pixmaps every frame and causes Qt backing-store stalls). Instead:
+  - `StyledDialog` entrance uses native `QWidget.windowOpacity`.
+  - Toasts and the Drag-Drop scrim animate a float `_alpha` property directly inside `paintEvent` (`painter.setOpacity(self._alpha)`).
 
 | Interaction | Property Animated | Duration | Easing | Watchdog Safety |
 |---|---|---:|---|---|
-| Toast enter / exit | Opacity `0→1` + Y-offset `12→0 px` | `160 ms` | `OutCubic` | Lightweight overlay paint (`< 0.3 ms/frame`) |
-| Floating HUD pill hover reveal | Opacity `0.78→1.0` | `120 ms` | `OutCubic` | Single cached pill, zero layout reflow |
-| Drag-and-drop overlay fade | Opacity `0→1` | `110 ms` | `OutCubic` | Only active during drag events |
-| Stale-matte indicator pulse | Subtle border/dot alpha `0.6↔1.0` (single 1-shot highlight on edit, NOT continuous timer) | `180 ms` | `InOutQuad` | One-shot only — zero idle timer overhead |
+| Toast enter / exit | Paint `_alpha` `0→1` + Y-offset `12→0 px` | `160 ms` | `OutCubic` | Lightweight overlay paint (`< 0.3 ms/frame`), no `QGraphicsOpacityEffect` |
+| Drag-and-drop overlay fade | Paint `_alpha` `0→1` (`WA_TransparentForMouseEvents`) | `110 ms` | `OutCubic` | Only active during drag events |
+| Stale-matte indicator highlight | Subtle border/dot alpha `0.6↔1.0` (single 1-shot highlight on edit, NOT continuous timer) | `180 ms` | `InOutQuad` | One-shot only — zero idle timer overhead |
 | Progress bar value smoothing | `value` interpolation on determinate jobs | `120 ms` | `OutCubic` | Only updates on discrete IPC progress ticks |
-| Dialog entrance | Opacity `0.0→1.0` (no geometry resize) | `120 ms` | `OutCubic` | Non-blocking; zero layout thrash |
+| Dialog entrance | Native `windowOpacity` `0.0→1.0` (no geometry resize) | `120 ms` | `OutCubic` | Non-blocking; zero layout thrash |
 
 **Hard Rule:** Zero animations ever trigger during active brush painting (`mouseMoveEvent`) or timeline scrubbing (`_on_timeline_scrub`), guaranteeing `< 1 ms` dirty-rect brush paint and `0` `T-U01` stalls `> 100 ms`.
 
@@ -198,35 +203,38 @@ To guarantee `>= 64%` viewport area at `1280×720` with **zero horizontal scroll
 +---------------------------------------------------------------------------------+
 | MenuBar: File  Edit  Mask  Layer  View  Help        [● GPU: GTX 1650 Ti (4GB)] | 28px
 +----+-------------------------------------------------------+--------------------+
-|    | Contextual Options Bar (Active tool opts / hint)      | [Layers | Inspect] | 34px
-| T  +-------------------------------------------------------+  or Split Stack:   |
-| O  |                                                       |  ┌─ PIPELINE ────┐ |
-| O  |                                                       |  │ [◀][Track][▶] │ |
-| L  |                  VIEWPORT CANVAS                      |  │ Quality [0.42]│ |
-|    |               (#121212 neutral bg)                    |  │ [Refine Matte]│ |
-| R  |                                                       |  └───────────────┘ |
-| A  |       [Floating HUD: Overlay|Alpha|Chk|Grn|Mag|Orig]  |  ┌─ LAYERS ──────┐ |
-| I  |       [100% | Fit | - | +]                            |  │ ● Talent  👁 🔒│ |
-| L  |                                                       |  │ ● Prop    👁 🔒│ |
-|    |                                                       |  │ [+ Add] ✎ 🗑  │ |
-|48px|                   ~920 × 540 px                       |  └───────────────┘ |
-|    |                 (72% W × 75% H!)                      |  ┌─ INSPECTOR ───┐ |
-|    |                                                       |  │ Edge Finishing│ |
-|    |                                                       |  │ Clip Metadata │ |
+|    | Top Canvas Bar (34px): [Tool opts]  [Overlay|Alpha|..|Orig] [Fit|100%]    | 34px
+| T  +-------------------------------------------------------+--------------------+
+| O  |                                                       | ┌─ PIPELINE ─────┐ |
+| O  |                                                       | │ [◀][Track][▶]  │ | ~115px
+| L  |                  VIEWPORT CANVAS                      | │ Quality [0.42] │ | (pinned)
+|    |               (#121212 neutral bg)                    | │ [Refine Matte] │ |
+| R  |                                                       | └────────────────┘ |
+| A  |        Zero permanent overlays on video pixels        | ┌─ LAYERS ───────┐ |
+| I  |    (transient click-through brush pill / drop scrim)  | │ ● Talent  👁 🔒│ | ~140px
+| L  |                                                       | │ ● Prop    👁 🔒│ | (internal
+|    |                                                       | │ [+ Add]  ✎  🗑 │ |  scroll)
+|48px|                   ~932 × 558 px                       | └────────────────┘ |
+|    |                 (72.8% W × 60.4% area)                | ┌─ INSPECTOR ────┐ |
+|    |                                                       | │ Edge Finishing │ | flex
+|    |                                                       | │ ▸ Clip Meta*   │ | (scroll)
+|    |                                                       | └────────────────┘ |
 +----+-------------------------------------------------------+--------------------+
-| TIMELINE ROW 1: [Full-Width MaskStateStrip + Dirty Ticks + JumpSlider]          | 28px
+| TIMELINE ROW 1: [Unified Custom-Painted TimelineTrackWidget: Ruler+Strip+Head]  | 30px
 | TIMELINE ROW 2: [◀ ▶ ▶▶] [In][Out][×] [⚑◀ ⚑▶] [● Talent] [🔊 ━━━] 0042/0120    | 34px
 +---------------------------------------------------------------------------------+
 | StatusBar: [● Idle / Progress Bar + Stop]                        [Disk: 364 GB] | 24px
 +---------------------------------------------------------------------------------+
+* Clip Metadata auto-collapses when window height < 820 px so Edge Finishing fits without overflow.
 ```
 
 | Viewport Resolution | Left Tool Rail (`tools_panel`) | Center Viewport (`viewer_panel`) | Right Studio Dock (`inspector_panel` host) | Timeline (2 rows) | Viewport Area % |
 |---|---:|---:|---:|---:|---:|
-| **`1280 × 720` (1080p @ 150%)** | `48 px` (fixed) | **`932 × 558 px`** | `288 px` (min `260 px`, collapsible) | `68 px` total | **72.8% W / 60.4% total area** |
-| **`1920 × 1080` (100% DPI)** | `48 px` (fixed) | **`1,520 × 918 px`** | `340 px` | `68 px` total | **79.2% W / 67.3% total area** |
+| **`1280 × 720` (1080p @ 150%)** | `48 px` (fixed) | **`932 × 558 px`** | `288 px` (Pipeline `~115 px` pinned + Layers `~140 px` + scrollable Inspector w/ Clip Metadata collapsed) | `64 px` total | **72.8% W / 60.4% total area** |
+| **`1920 × 1080` (100% DPI)** | `48 px` (fixed) | **`1,520 × 918 px`** | `340 px` (all 3 sections expanded cleanly) | `64 px` total | **79.2% W / 67.3% total area** |
 
-- **Key `T-U07` Note:** `tools_panel` (48 px icon rail), `viewer_panel` (center), and `inspector_panel` (right dock containing Pipeline + Layers + Inspector tabs/accordion) sit directly in the horizontal `QSplitter` — guaranteeing `tools_panel.geometry().right() < viewer_panel.geometry().left() < inspector_panel.geometry().left()` at all 4 DPI scales (`1.0`, `1.25`, `1.5`, `2.0`).
+- **Right Studio Dock Vertical Budget (`1280×720`):** Interior height after menu bar (`28 px`), timeline (`64 px`), and status bar (`24 px`) is `~570–600 px`. Pinning the Pipeline Card (`~115 px`, never scrolls away), bounding Layers to `~130–160 px` with internal scroll for 4+ layers, and putting Inspector in a scrollable bottom section with **Clip Metadata collapsed by default when window height `< 820 px`** prevents relocating left-panel overflow into the right dock while keeping all three widgets simultaneously `isVisible() == True` for tests.
+- **Key `T-U07` Note:** `tools_panel` (48 px icon rail), `viewer_panel` (center), and `inspector_panel` (right dock containing Pipeline + Layers + Inspector) sit directly in the horizontal `QSplitter` — guaranteeing `tools_panel.geometry().right() < viewer_panel.geometry().left() < inspector_panel.geometry().left()` at all 4 DPI scales (`1.0`, `1.25`, `1.5`, `2.0`).
 - **Persisted Layout & Reset:** Save splitter sizes and right-dock section collapse states in `AppConfig` (or `workspace_layout.json` under `data_root`), with **`View → Reset Workspace Layout`** restoring defaults cleanly.
 
 ### 4.2 Designing All 5 Application States
@@ -248,13 +256,14 @@ To guarantee `>= 64%` viewport area at `1280×720` with **zero horizontal scroll
    - **Errors & Warnings:** Actionable toast for transient warnings (locked edit, no flagged frames, no audio); styled `StyledDialog` for blocking errors with exact remediation steps (`Copy Diagnostics` when relevant).
 
 ### 4.3 Viewport, Timeline & Context Menu Upgrades
-- **Viewport (`viewer.py`):**
+- **Viewport (`viewer.py`) & Top Canvas Bar:**
   - **Cursor-anchored wheel zoom** (fixes center-only zoom), **fixed pan-from-fit** (copies `effective_zoom` to `_zoom` before disabling `_fit_mode`), **Middle-drag pan** + **`H` Pan tool** (preserving instant `Space` = Play/Pause with zero tap-vs-hold latency), **`F` Fit / `1` 100%**, and **hold `\` for instant Original peek** (swaps display mode to `"source"` on `KeyPress` and restores previous mode on `KeyRelease` with zero composite rebuild lag).
-  - **7-Mode Matte QC Backdrop Switcher** in floating HUD: `Overlay` (`fill`), `Outline`, `Alpha` (`matte`), `Checker`, `Green`, **`Magenta`** *(new — critical for green-screen / foliage footage!)*, and `Original` (`source`).
-  - **Drag-and-Drop Overlay** active even when a clip is already open: translucent `#121212` scrim with dashed accent border (`"Drop to open video or project"`).
+  - **7-Mode Matte QC Backdrop Switcher & Zoom Controls** live on the **right side of the `34 px` Top Canvas Bar** (`Overlay` / `Outline` / `Alpha` / `Checker` / `Green` / **`Magenta`** / `Original` + `Fit` / `100%` / `-` / `+`), leaving 100% of video pixels unobstructed and avoiding translucent hover compositing over `ViewerWidget`.
+  - **Transient Click-Through Overlays Only (`WA_TransparentForMouseEvents`):** The `700 ms` brush-size pill (`[24 px · 80%]`) and the drag-and-drop scrim (`"Drop to open video or project"`, active even when a clip is already open) are click-through and painted via `_alpha` in `paintEvent` (no `QGraphicsOpacityEffect`).
 - **Timeline (`timeline.py`):**
-  - 2-row dock with full-width `MaskStateStrip` + `JumpSlider`, horizontal **timeline zoom** (`Ctrl+Wheel` over timeline + mini zoom slider/buttons for long 5-min clips), **Prev/Next Flagged Flicker** (`⚑◀` / `⚑▶`) and **Prev/Next Locked Key** (`◆◀` / `◆▶`) buttons right in Row 2, and explicit **3-state Audio control** (`Active` / `Muted` / `No Audio Track`).
-  - Right-click context menu on `MaskStateStrip` upgraded with vector icons and shortcuts (`Clear Frame Mask`, `Copy Previous Frame`, `Lock & Re-Track Span`, `Clear Range`, `Fill Mask Gaps`).
+  - 2-row dock with a **single unified custom-painted `TimelineTrackWidget`** in Row 1 rendering the timecode ruler, In/Out range tint, mask/matte/dirty/keyframe/flicker bands, hover-timecode tooltip, and draggable playhead in one shared coordinate system — eliminating pixel drift under **horizontal timeline zoom** (`Ctrl+Wheel` over timeline + mini zoom controls). `timeline_bar.slider` remains synced as a lightweight compatibility control/model (`width >= 50` for `T-U07`).
+  - Row 2 hosts Transport, `In`/`Out`/`Clear`, **Prev/Next Flagged Flicker** (`⚑◀` / `⚑▶`), **Prev/Next Locked Key** (`◆◀` / `◆▶`), Active Layer Pill, **3-state Audio control** (`Active` / `Muted` / `No Audio Track`), and tabular timecode.
+  - Right-click context menu on `TimelineTrackWidget` upgraded with vector icons and shortcuts (`Clear Frame Mask`, `Copy Previous Frame`, `Lock & Re-Track Span`, `Clear Range`, `Fill Mask Gaps`).
 
 ---
 
@@ -309,10 +318,11 @@ All dialogs inherit from `StyledDialog` (`src/vmt/app/ui/dialogs_base.py`): Wind
 | **Wave 1: Design System & Core UI Layer** | Build `src/vmt/app/ui/` (`tokens.py`, `theme.py`, `icons.py`, `primitives.py`, `motion.py`, `toasts.py`, `shortcuts.py`, `dialogs_base.py`, `empty_state.py`); wire Win11 dark titlebar + global QSS + `WheelGuardFilter`. | `src/vmt/app/ui/*.py` (new), `src/vmt/app/main_window.py` (`apply_dark_palette` delegation) |
 | **Wave 2: Workspace, Viewport, Timeline, Layers & Inspector** | 48 px Tool Rail (`tools_panel.py`), Contextual Canvas Options Bar, Viewport HUD + Magenta mode + cursor-anchored zoom + pan-from-fit fix + hold `\` peek + brush HUD + drag-drop scrim (`viewer.py`), 2-row Timeline Dock + timeline zoom + flicker/key nav + 3-state audio (`timeline.py`), Right Studio Dock with Pipeline + icon-based `LayersPanel` + stale-matte indicators + `JumpSlider` `InspectorPanel`, unified menu/shortcut wiring (`shell_builder.py`, `main_window.py`), unsaved-changes close guard, layout persistence + Reset Layout. | `main_window.py`, `viewer.py`, `tools_panel.py`, `layers_panel.py`, `inspector.py`, `timeline.py`, `controllers/shell_builder.py`, `controllers/edit_controller.py`, `core/config.py` (recent files / layout prefs) |
 | **Wave 3: Every Dialog & Popup** | Migrate all 8 dialogs + crash dialog + 4 `QMessageBox` calls to `StyledDialog`; fix `ExportDialog`, `QueueDialog`, `SettingsDialog`, `FirstRunDialog`, `ModelManagerDialog`, `ShortcutsDialog`, `AboutDialog`, `MarkerExportDialog`. | `export_dialog.py`, `queue_dialog.py`, `settings_dialog.py`, `first_run_dialog.py`, `model_manager_dialog.py`, `marker_export_dialog.py`, `shortcuts_dialog.py`, `about_dialog.py`, `__main__.py` |
-| **Wave 4: Visual Contact Sheet, Watchdog & Packaging Verification** | Full `ruff` + `mypy --strict`, full `pytest` + **3× quiet `serial_watchdog`**, `T-U07` HiDPI matrix, visual inspection of every screen at 100% & 150% DPI, verify `packaging/vmt.spec` (`PySide6.QtSvg` hiddenimport if needed) and bundle size caps, archive this spec to `Desktop\StridIt_Dev_Archive\` before merging. | `packaging/vmt.spec` (if needed), `tests/` (only the 4 `:checked` inline-style assertions if migrated to QSS dynamic properties) |
+| **Wave 4: Visual Contact Sheet, Watchdog & Packaging Verification** | Full `ruff` + `mypy --strict`, full `pytest` + **3× quiet `serial_watchdog`**, `T-U07` HiDPI matrix, visual inspection of every screen at 100% & 150% DPI, explicitly add `"PySide6.QtSvg"` to `packaging/vmt.spec` (`hiddenimports`) and verify bundle size caps, refresh `docs/assets/stridit-workspace.png` & `docs/assets/stridit-export.png` so `README.md` showcases the new UI, and archive this spec to `Desktop\StridIt_Dev_Archive\` before merging. | `packaging/vmt.spec`, `docs/assets/stridit-workspace.png`, `docs/assets/stridit-export.png`, `tests/` (only the 4 `:checked` inline-style assertions if migrated to QSS dynamic properties + dedicated unsaved-close-guard unit test) |
 
 ### 7.2 Test-Contract Preservation Strategy
 - **Zero breakage on `QMessageBox`:** Verified **0** `QMessageBox` monkeypatches in `tests/`.
+- **Unsaved-Changes Close Guard (Zero `pytest` Hangs):** `MainWindow.closeEvent()` automatically bypasses the interactive unsaved-changes confirmation dialog whenever `QT_QPA_PLATFORM == "offscreen"` or `PYTEST_CURRENT_TEST` is set, while exposing an opt-in flag (`win._prompt_unsaved_on_close_in_tests = True`) for a dedicated unit test verifying the dialog directly.
 - **Preserve `QInputDialog` / `QColorDialog` hooks:** Keep `LayersPanel` invoking `QInputDialog.getText` and `QColorDialog.getColor` so `test_multisubject_ui.py:156,169` stay green.
 - **Preserve all `MainWindow`, Panel & Dialog attribute contracts:** Keep `tools_panel.*`, `layers_panel.*`, `timeline_bar.*`, `inspector_panel.*`, `viewer_panel.*`, `win.gpu_label`/`jobs_label`/`disk_label`/`power_label`, `win.mask_menu`, `win._shortcuts`, and `"Storage Paths"` `QGroupBox` title intact.
 - **Migrate the 4 `:checked` inline `.styleSheet()` assertions cleanly:** `test_viewer_and_tools.py:98-100` and `test_corrections_ui.py:91` assert `":checked" in btn.styleSheet()` — either update those 4 assertions in Wave 2 to check `btn.isChecked()` + global QSS `:checked` rule, OR keep a tiny `:checked` QSS rule on `IconToolButton`. Preserve dynamic hex swatch/badge styles checked by `test_multisubject_ui.py:172,296,300`.
