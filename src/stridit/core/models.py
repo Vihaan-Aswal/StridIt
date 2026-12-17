@@ -275,7 +275,8 @@ def download_model_weights(
     expected_sha256_override: str | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     cancel_event: threading.Event | None = None,
-    timeout_s: float = 30.0,
+    timeout_s: float = 60.0,
+    max_retries: int = 3,
 ) -> Path:
     """Explicit user-initiated model download with HTTP Range resume and SHA-256 check.
 
@@ -296,64 +297,86 @@ def download_model_weights(
     final_path = target_dir / spec.filename
     partial_path = target_dir / f"{spec.filename}.partial"
 
-    existing_bytes = partial_path.stat().st_size if partial_path.is_file() else 0
-    headers: dict[str, str] = {"User-Agent": f"{APP_NAME}/{APP_VERSION}"}
-    if existing_bytes > 0:
-        headers["Range"] = f"bytes={existing_bytes}-"
+    attempts = max(1, int(max_retries))
+    last_os_err: OSError | None = None
+    for attempt in range(1, attempts + 1):
+        existing_bytes = partial_path.stat().st_size if partial_path.is_file() else 0
+        headers: dict[str, str] = {"User-Agent": f"{APP_NAME}/{APP_VERSION}"}
+        if existing_bytes > 0:
+            headers["Range"] = f"bytes={existing_bytes}-"
 
-    req = urllib.request.Request(url, headers=headers)
-    mode = "wb"
-    downloaded = 0
-    total_bytes = spec.size_bytes
+        req = urllib.request.Request(url, headers=headers)
+        mode = "wb"
+        downloaded = 0
+        total_bytes = spec.size_bytes
 
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            status = int(getattr(resp, "status", 200))
-            if status == 206 and existing_bytes > 0:
-                mode = "ab"
-                downloaded = existing_bytes
-                content_range = resp.headers.get("Content-Range", "")
-                if "/" in content_range:
-                    raw_total = content_range.rsplit("/", 1)[-1].strip()
-                    if raw_total.isdigit():
-                        total_bytes = int(raw_total)
-            else:
-                mode = "wb"
-                downloaded = 0
-                raw_len = resp.headers.get("Content-Length", "")
-                if raw_len.isdigit():
-                    total_bytes = int(raw_len)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                status = int(getattr(resp, "status", 200))
+                if status == 206 and existing_bytes > 0:
+                    mode = "ab"
+                    downloaded = existing_bytes
+                    content_range = resp.headers.get("Content-Range", "")
+                    if "/" in content_range:
+                        raw_total = content_range.rsplit("/", 1)[-1].strip()
+                        if raw_total.isdigit():
+                            total_bytes = int(raw_total)
+                else:
+                    mode = "wb"
+                    downloaded = 0
+                    raw_len = resp.headers.get("Content-Length", "")
+                    if raw_len.isdigit():
+                        total_bytes = int(raw_len)
 
-            if on_progress is not None:
-                on_progress(downloaded, total_bytes)
+                if on_progress is not None:
+                    on_progress(downloaded, total_bytes)
 
-            with partial_path.open(mode) as fh:
-                while True:
-                    if cancel_event is not None and cancel_event.is_set():
-                        fh.flush()
-                        os.fsync(fh.fileno())
-                        raise CancelledError("Model download cancelled by user.")
-                    chunk = resp.read(65536)
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-                    downloaded += len(chunk)
-                    if on_progress is not None:
-                        on_progress(downloaded, total_bytes)
-                fh.flush()
-                os.fsync(fh.fileno())
-    except urllib.error.HTTPError as exc:
-        if exc.code == 416 and partial_path.is_file():
-            # Partial file may already be complete; verify below or restart if corrupt.
-            pass
-        else:
+                with partial_path.open(mode) as fh:
+                    while True:
+                        if cancel_event is not None and cancel_event.is_set():
+                            fh.flush()
+                            os.fsync(fh.fileno())
+                            raise CancelledError("Model download cancelled by user.")
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        downloaded += len(chunk)
+                        if on_progress is not None:
+                            on_progress(downloaded, total_bytes)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            last_os_err = None
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code == 416 and partial_path.is_file():
+                # Partial file may already be complete; verify below or restart if corrupt.
+                last_os_err = None
+                break
             raise ModelMissingError(f"Download failed for '{model_name}': HTTP {exc.code}") from exc
-    except CancelledError:
-        raise
-    except OSError as exc:
+        except CancelledError:
+            raise
+        except OSError as exc:
+            last_os_err = exc
+            if attempt < attempts and (cancel_event is None or not cancel_event.is_set()):
+                logger.warning(
+                    "Model '%s' download attempt %d/%d interrupted (%s); resuming...",
+                    model_name,
+                    attempt,
+                    attempts,
+                    exc,
+                )
+                continue
+            raise ModelMissingError(
+                f"Download interrupted for '{model_name}': {exc}. "
+                "Click Download / Resume to continue."
+            ) from exc
+
+    if last_os_err is not None:
         raise ModelMissingError(
-            f"Download interrupted for '{model_name}': {exc}. Click Download / Resume to continue."
-        ) from exc
+            f"Download interrupted for '{model_name}': {last_os_err}. "
+            "Click Download / Resume to continue."
+        ) from last_os_err
 
     actual_sha = compute_file_sha256(partial_path)
     if actual_sha != expected_sha:
