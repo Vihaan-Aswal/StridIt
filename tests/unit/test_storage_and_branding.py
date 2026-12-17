@@ -48,7 +48,7 @@ def _ensure_app() -> None:
 
 def test_stridit_identity_constants() -> None:
     assert APP_NAME == "StridIt"
-    assert APP_VERSION == "1.0.0"
+    assert APP_VERSION == "1.1.0"
     assert UI_EXECUTABLE_NAME == "StridIt.exe"
     assert PROJECT_FILE_EXTENSION == ".stridit.json"
     assert LEGACY_PROJECT_FILE_EXTENSION == ".vmt.json"

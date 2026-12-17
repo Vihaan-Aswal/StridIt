@@ -5,12 +5,25 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stridit"
-version = "1.0.0"
+version = "1.1.0"
 description = "StridIt — offline Windows desktop app for AI video masking (rotoscoping) and alpha matting"
 readme = "README.md"
 requires-python = ">=3.11"
 keywords = ["video-masking", "rotoscoping", "alpha-matting", "offline-ai", "pyside6", "vfx"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3.11",
+    "Topic :: Multimedia :: Video",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Vihaan-Aswal/Masking-Tool"
+Repository = "https://github.com/Vihaan-Aswal/Masking-Tool"
+Issues = "https://github.com/Vihaan-Aswal/Masking-Tool/issues"
 
 [project.scripts]
 stridit = "stridit.app.__main__:main"

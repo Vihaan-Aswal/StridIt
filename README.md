@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/stridit-logo.svg" alt="StridIt Logo" width="72" height="72" />
+</p>
+
 # StridIt
 
 [![CI](https://github.com/Vihaan-Aswal/Masking-Tool/actions/workflows/ci.yml/badge.svg)](https://github.com/Vihaan-Aswal/Masking-Tool/actions/workflows/ci.yml)
@@ -5,7 +9,7 @@
 
 **Free, offline, Windows desktop AI video rotoscoping and soft-alpha matting built for DaVinci Resolve and pro NLE workflows — engineered to run cleanly on 4 GB NVIDIA GPUs.**
 
-![StridIt 1.0.0 Workspace](docs/assets/stridit-workspace.png)
+![StridIt 1.1.0 Workspace](docs/assets/stridit-workspace.png)
 
 ---
 

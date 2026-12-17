@@ -48,7 +48,10 @@ if LICENSES_FILE.is_file():
     datas.append((str(LICENSES_FILE), "."))
 
 ICON_FILE = os.environ.get("STRIDIT_ICON_FILE", "").strip()
-VERSION_FILE = os.environ.get("STRIDIT_VERSION_FILE", "").strip()
+VERSION_FILE = os.environ.get(
+    "STRIDIT_VERSION_FILE",
+    str(REPO_ROOT / "packaging" / "version_info.txt"),
+).strip()
 if ICON_FILE and Path(ICON_FILE).is_file():
     datas.append((ICON_FILE, "."))
 

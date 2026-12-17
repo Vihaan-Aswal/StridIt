@@ -192,3 +192,23 @@ def test_generate_assets_writes_multires_swiss_cutout_ico(
 
     loaded = QIcon(str(ico_path))
     assert not loaded.isNull()
+
+
+def test_release_metadata_and_installer_searchability() -> None:
+    from stridit.core.identity import APP_USER_MODEL_ID, APP_VERSION
+
+    repo_root = Path(__file__).resolve().parents[2]
+    ver_info = (repo_root / "packaging" / "version_info.txt").read_text(encoding="utf-8")
+    assert f'StringStruct("FileVersion", "{APP_VERSION}")' in ver_info
+    assert f'StringStruct("ProductVersion", "{APP_VERSION}")' in ver_info
+    assert 'StringStruct("OriginalFilename", "StridIt.exe")' in ver_info
+
+    spec_text = (repo_root / "packaging" / "stridit.spec").read_text(encoding="utf-8")
+    assert "version_info.txt" in spec_text
+
+    iss_text = (repo_root / "packaging" / "stridit_installer.iss").read_text(encoding="utf-8")
+    assert f'AppUserModelID: "{APP_USER_MODEL_ID}"' in iss_text
+    assert r"Software\Microsoft\Windows\CurrentVersion\App Paths\StridIt.exe" in iss_text
+    assert r"Software\Classes\.stridit" in iss_text
+    assert r"Software\Classes\.json" not in iss_text
+    assert 'Name: "{app}\\data"; Flags: uninsneveruninstall' in iss_text

@@ -10,7 +10,7 @@ from typing import Final
 APP_NAME: Final[str] = "StridIt"
 APP_SLUG: Final[str] = "stridit"
 APP_TITLE: Final[str] = "StridIt"
-APP_VERSION: Final[str] = "1.0.0"
+APP_VERSION: Final[str] = "1.1.0"
 NON_COMMERCIAL_NOTICE: Final[str] = "Non-commercial use only."
 
 DATA_DIR_NAME: Final[str] = "StridIt"
@@ -32,6 +32,7 @@ MANIFEST_FILENAME: Final[str] = "manifest.json"
 PROJECT_FILE_EXTENSION: Final[str] = ".stridit.json"
 LEGACY_PROJECT_FILE_EXTENSION: Final[str] = ".vmt.json"
 PROJECT_FILE_EXTENSIONS: Final[tuple[str, ...]] = (
+    ".stridit",
     PROJECT_FILE_EXTENSION,
     LEGACY_PROJECT_FILE_EXTENSION,
 )

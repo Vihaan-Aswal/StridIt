@@ -4,6 +4,8 @@
 ; Build with:
 ;   ISCC.exe /DSourceDir="..\.stridit_dev\build\dist\StridIt" packaging\stridit_installer.iss
 
+#define MyAppVersion "1.1.0"
+
 #ifndef SourceDir
   #define SourceDir "..\.stridit_dev\build\dist\StridIt"
 #endif
@@ -15,8 +17,8 @@
 [Setup]
 AppId=StridIt
 AppName=StridIt
-AppVersion=1.0.0
-AppVerName=StridIt 1.0.0
+AppVersion={#MyAppVersion}
+AppVerName=StridIt {#MyAppVersion}
 AppPublisher=Vihaan Aswal (Non-commercial use only)
 AppPublisherURL=https://github.com/Vihaan-Aswal/Masking-Tool
 AppSupportURL=https://github.com/Vihaan-Aswal/Masking-Tool/issues
@@ -28,7 +30,7 @@ WizardStyle=modern dynamic
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\.stridit_dev\build
-OutputBaseFilename=StridIt-1.0.0-win64-Setup
+OutputBaseFilename=StridIt-{#MyAppVersion}-win64-Setup
 Compression=lzma2/normal
 LZMADictionarySize=65536
 LZMANumBlockThreads=4
@@ -53,9 +55,9 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "portable.json,data\*"; Fl
 Source: "{#SourceDir}\portable.json"; DestDir: "{app}"; Flags: onlyifdoesntexist uninsneveruninstall
 
 [Icons]
-Name: "{group}\StridIt"; Filename: "{app}\StridIt.exe"
+Name: "{autoprograms}\StridIt\StridIt"; Filename: "{app}\StridIt.exe"; AppUserModelID: "StridIt.Desktop.App"
 Name: "{group}\Uninstall StridIt"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\StridIt"; Filename: "{app}\StridIt.exe"; Tasks: desktopicon
+Name: "{autodesktop}\StridIt"; Filename: "{app}\StridIt.exe"; AppUserModelID: "StridIt.Desktop.App"; Tasks: desktopicon
 
 [Registry]
 ; 3-tier user storage paths read by src/stridit/core/paths.py (Installed mode)
@@ -63,11 +65,15 @@ Root: HKCU; Subkey: "Software\StridIt"; ValueType: string; ValueName: "DataDir";
 Root: HKCU; Subkey: "Software\StridIt"; ValueType: string; ValueName: "ModelsDir"; ValueData: "{code:GetModelsDir}"
 Root: HKCU; Subkey: "Software\StridIt"; ValueType: string; ValueName: "DefaultExportDir"; ValueData: "{code:GetExportDir}"
 
-; Per-user .stridit.json project file association
-Root: HKCU; Subkey: "Software\Classes\.stridit.json"; ValueType: string; ValueName: ""; ValueData: "StridItProject"; Flags: uninsdeletevalue
-Root: HKCU; Subkey: "Software\Classes\StridItProject"; ValueType: string; ValueName: ""; ValueData: "StridIt Project File"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\StridItProject\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\StridIt.exe,0"
-Root: HKCU; Subkey: "Software\Classes\StridItProject\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\StridIt.exe"" ""%1"""
+; Per-user Windows App Paths (Win+R -> stridit & Windows Search indexing; zero admin required)
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\StridIt.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\StridIt.exe"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\StridIt.exe"; ValueType: string; ValueName: "Path"; ValueData: "{app}"
+
+; Per-user .stridit project file association (never hijacks .json)
+Root: HKCU; Subkey: "Software\Classes\.stridit"; ValueType: string; ValueName: ""; ValueData: "StridIt.Project"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\StridIt.Project"; ValueType: string; ValueName: ""; ValueData: "StridIt Project"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\StridIt.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\StridIt.exe,0"
+Root: HKCU; Subkey: "Software\Classes\StridIt.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\StridIt.exe"" ""%1"""
 
 [Run]
 Filename: "{app}\StridIt.exe"; Description: "Launch StridIt"; Flags: nowait postinstall skipifsilent

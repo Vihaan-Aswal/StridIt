@@ -100,7 +100,7 @@ VSVersionInfo(
           '040904B0',
           [
             StringStruct('CompanyName', '{APP_NAME} ({NON_COMMERCIAL_NOTICE})'),
-            StringStruct('FileDescription', '{APP_NAME} Offline AI StridIt'),
+            StringStruct('FileDescription', '{APP_NAME} — Offline AI Video Masking'),
             StringStruct('FileVersion', '{APP_VERSION}'),
             StringStruct('InternalName', '{APP_NAME}'),
             StringStruct('LegalCopyright', '{NON_COMMERCIAL_NOTICE}'),
