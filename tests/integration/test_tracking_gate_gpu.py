@@ -20,7 +20,7 @@ from tests.conftest import UIStallWatchdog, kill_process_tree
 from vmt.app.main_window import MainWindow
 from vmt.core.errors import MessageKey, format_user_message
 from vmt.core.hardware import GpuInfo, HardwareReport, probe_hardware, worker_gpu_env
-from vmt.core.models import DEV_EDGETAM_DEFAULT
+from vmt.core.models import resolve_model_path
 from vmt.core.supervisor import WorkerSupervisor
 from vmt.core.workspace import WorkspaceManager
 
@@ -113,7 +113,7 @@ def test_m3_ti05_ti06_gpu_pinning_and_nvml(vmt_data_dir: Path) -> None:
 
     # T-I06: Real hardware check + TrackerWorker NVML PID verification
     hw = probe_hardware(vmt_data_dir)
-    if not hw.ai_ready or not DEV_EDGETAM_DEFAULT.is_file():
+    if not hw.ai_ready or resolve_model_path("edgetam") is None:
         pytest.skip("CUDA GPU or EdgeTAM weights not ready for T-I06")
 
     assert hw.selected_gpu is not None
@@ -152,8 +152,8 @@ def test_m3_tu01_ui_stall_watchdog_during_tracking(
     ui_stall_watchdog: UIStallWatchdog,
 ) -> None:
     """T-U01: Zero UI main-thread stalls > 100 ms during prompt + active tracking."""
-    c9_clip = Path(r"D:\Video Masking Project Downloads\footage\clips\C9_person_1080p.mp4")
-    if not DEV_EDGETAM_DEFAULT.is_file() or not c9_clip.exists():
+    c9_clip = Path(r".stridit_dev\fixtures\clips\C9_person_1080p.mp4")
+    if resolve_model_path("edgetam") is None or not c9_clip.exists():
         pytest.skip("EdgeTAM weights or C9_person_1080p.mp4 not accessible")
 
     app = _ensure_offscreen_app()
@@ -224,8 +224,8 @@ def test_m3_tu01_ui_stall_watchdog_during_tracking(
 
 def test_m3_tu04_mid_track_worker_kill_recovery(vmt_data_dir: Path) -> None:
     """T-U04: Kill TrackerWorker mid-track; recover <= 2 s cleanly and track again."""
-    c9_clip = Path(r"D:\Video Masking Project Downloads\footage\clips\C9_person_1080p.mp4")
-    if not DEV_EDGETAM_DEFAULT.is_file() or not c9_clip.exists():
+    c9_clip = Path(r".stridit_dev\fixtures\clips\C9_person_1080p.mp4")
+    if resolve_model_path("edgetam") is None or not c9_clip.exists():
         pytest.skip("EdgeTAM weights or C9_person_1080p.mp4 not accessible")
 
     app = _ensure_offscreen_app()

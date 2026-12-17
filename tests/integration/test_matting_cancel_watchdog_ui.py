@@ -31,7 +31,7 @@ from vmt.pipeline.matting import plan_matting_chunks, prepare_first_mask_crop
 
 pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
 
-C9_PATH = Path(r"D:\Video Masking Project Downloads\footage\clips\C9_person_1080p.mp4")
+C9_PATH = Path(r".stridit_dev\fixtures\clips\C9_person_1080p.mp4")
 
 
 def _qapp() -> QApplication:

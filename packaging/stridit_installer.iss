@@ -2,14 +2,14 @@
 ; No administrator privileges required (PrivilegesRequired=lowest).
 ;
 ; Build with:
-;   ISCC.exe /DSourceDir="D:\Video Masking Project Downloads\build\dist\StridIt" packaging\stridit_installer.iss
+;   ISCC.exe /DSourceDir="..\.stridit_dev\build\dist\StridIt" packaging\stridit_installer.iss
 
 #ifndef SourceDir
-  #define SourceDir "D:\Video Masking Project Downloads\build\dist\StridIt"
+  #define SourceDir "..\.stridit_dev\build\dist\StridIt"
 #endif
 
 #ifndef IconFile
-  #define IconFile "D:\Video Masking Project Downloads\build\vmt.ico"
+  #define IconFile "..\.stridit_dev\build\vmt.ico"
 #endif
 
 [Setup]
@@ -27,7 +27,7 @@ PrivilegesRequiredOverridesAllowed=dialog
 WizardStyle=modern dynamic
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputDir=D:\Video Masking Project Downloads\build
+OutputDir=..\.stridit_dev\build
 OutputBaseFilename=StridIt-1.0.0-win64-Setup
 Compression=lzma2/normal
 LZMADictionarySize=65536
@@ -43,9 +43,14 @@ ChangesAssociations=yes
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
 
+[Dirs]
+Name: "{app}\data"; Flags: uninsneveruninstall
+Name: "{app}\data\models"; Flags: uninsneveruninstall
+Name: "{app}\data\exports"; Flags: uninsneveruninstall
+
 [Files]
-; Exclude portable.json and any dev/smoke data folder so Installed mode resolves HKCU\Software\StridIt
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "portable.json,data\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\portable.json"; DestDir: "{app}"; Flags: onlyifdoesntexist uninsneveruninstall
 
 [Icons]
 Name: "{group}\StridIt"; Filename: "{app}\StridIt.exe"

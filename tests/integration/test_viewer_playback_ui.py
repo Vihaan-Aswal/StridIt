@@ -16,7 +16,7 @@ from vmt.app.main_window import MainWindow
 from vmt.core.identity import CONFIG_FILENAME
 from vmt.core.workspace import WorkspaceManager
 
-C5_ROT_CLIP = Path(r"D:\Video Masking Project Downloads\footage\clips\C5_vfr_rot90.mp4")
+C5_ROT_CLIP = Path(r".stridit_dev\fixtures\clips\C5_vfr_rot90.mp4")
 
 
 def _ensure_offscreen_app() -> QApplication:

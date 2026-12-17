@@ -31,8 +31,8 @@ from vmt.pipeline.fidelity import verify_fidelity
 from vmt.pipeline.presets import MATTE_PRESETS, select_export_frame_rate
 from vmt.pipeline.sourceinfo import probe_source
 
-CLIPS_DIR = Path(r"D:\Video Masking Project Downloads\footage\clips")
-SAMPLES_DIR = Path(r"D:\Video Masking Project Downloads\footage\samples")
+CLIPS_DIR = Path(r".stridit_dev\fixtures\clips")
+SAMPLES_DIR = Path(r".stridit_dev\fixtures\samples")
 C1_CLIP = CLIPS_DIR / "C1_hair.mp4"
 C5_CLIP = CLIPS_DIR / "C5_vfr_rot90.mp4"
 C6_CLIP = CLIPS_DIR / "C6_hlg_10bit.mp4"

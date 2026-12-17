@@ -12,12 +12,12 @@ from PySide6.QtCore import QEventLoop
 from PySide6.QtWidgets import QApplication
 
 from vmt.app.main_window import MainWindow
-from vmt.core.models import DEV_EDGETAM_DEFAULT
+from vmt.core.models import resolve_model_path
 from vmt.core.workspace import WorkspaceManager
 
 pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
 
-C9_CLIP = Path(r"D:\Video Masking Project Downloads\footage\clips\C9_person_1080p.mp4")
+C9_CLIP = Path(r".stridit_dev\fixtures\clips\C9_person_1080p.mp4")
 
 
 def _ensure_offscreen_app() -> QApplication:
@@ -43,7 +43,7 @@ def test_m4_tq06_span_limited_retrack_preserves_locked_and_outside_frames(
     vmt_data_dir: Path,
 ) -> None:
     """T-Q06: Mid-clip correction re-tracks only affected span, preserving locked keys."""
-    if not DEV_EDGETAM_DEFAULT.is_file() or not C9_CLIP.exists():
+    if resolve_model_path("edgetam") is None or not C9_CLIP.exists():
         pytest.skip("EdgeTAM weights or C9_person_1080p.mp4 not accessible")
 
     app = _ensure_offscreen_app()

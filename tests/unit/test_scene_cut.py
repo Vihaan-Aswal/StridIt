@@ -11,7 +11,7 @@ from vmt.pipeline.scene_cut import detect_scene_cuts, detect_scene_cuts_in_video
 
 logger = logging.getLogger(__name__)
 
-CLIPS_DIR = Path(r"D:\Video Masking Project Downloads\footage\clips")
+CLIPS_DIR = Path(r".stridit_dev\fixtures\clips")
 C11_CLIP = CLIPS_DIR / "C11_hardcut.mp4"
 C9_CLIP = CLIPS_DIR / "C9_person_1080p.mp4"
 C10_CLIP = CLIPS_DIR / "C10_4k.mp4"

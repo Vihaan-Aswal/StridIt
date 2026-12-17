@@ -12,7 +12,7 @@ import pytest
 
 from vmt.pipeline.decoder import FrameDecoder
 
-CLIPS_DIR = Path(r"D:\Video Masking Project Downloads\footage\clips")
+CLIPS_DIR = Path(r".stridit_dev\fixtures\clips")
 C9_CLIP = CLIPS_DIR / "C9_person_1080p.mp4"
 C5_ROT_CLIP = CLIPS_DIR / "C5_vfr_rot90.mp4"
 

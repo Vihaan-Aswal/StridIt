@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import sys
 from collections.abc import Callable
@@ -22,12 +23,13 @@ from vmt.core.identity import (
     CONFIG_FILENAME,
     DATA_DIR_ENV_VAR,
     DATA_DIR_NAME,
-    DEFAULT_EXPORTS_DIR_NAME,
     LEGACY_DATA_DIR_ENV_VAR,
     LOG_FILENAME,
     PORTABLE_CONFIG_FILENAME,
     REGISTRY_KEY_PATH,
 )
+
+logger = logging.getLogger(__name__)
 
 StorageTier = Literal["env", "portable", "installed"]
 
@@ -177,18 +179,23 @@ def write_registry_storage_prefs(
     )
 
 
+def _is_dir_writable(path: Path) -> bool:
+    """Return True if ``path`` can be created and written to by the current user."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / f".write_probe_{os.getpid()}"
+        probe.write_bytes(b"")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
 def _default_installed_data_root() -> Path:
     local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
     if local_app_data:
         return (Path(local_app_data) / DATA_DIR_NAME).resolve()
     return (Path.home() / "AppData" / "Local" / DATA_DIR_NAME).resolve()
-
-
-def _default_user_export_dir() -> Path:
-    videos = Path.home() / "Videos"
-    if videos.is_dir():
-        return (videos / DEFAULT_EXPORTS_DIR_NAME).resolve()
-    return (Path.home() / DEFAULT_EXPORTS_DIR_NAME).resolve()
 
 
 def resolve_storage_preferences(
@@ -209,7 +216,7 @@ def resolve_storage_preferences(
         exports = (
             Path(configured_export_dir).expanduser().resolve()
             if configured_export_dir
-            else _default_user_export_dir()
+            else (env_root / "exports")
         )
         return StoragePreferences(
             data_dir=env_root,
@@ -221,21 +228,26 @@ def resolve_storage_preferences(
     portable = resolve_portable_config(exe_dir=exe_dir)
     if portable is not None:
         data_dir = portable["data_dir"]
-        models = (
-            Path(configured_models_dir).expanduser().resolve()
-            if configured_models_dir
-            else portable.get("models_dir", data_dir / "models")
-        )
-        exports = (
-            Path(configured_export_dir).expanduser().resolve()
-            if configured_export_dir
-            else portable.get("default_export_dir", data_dir / "exports")
-        )
-        return StoragePreferences(
-            data_dir=data_dir,
-            models_dir=models,
-            default_export_dir=exports,
-            tier="portable",
+        if _is_dir_writable(data_dir):
+            models = (
+                Path(configured_models_dir).expanduser().resolve()
+                if configured_models_dir
+                else portable.get("models_dir", data_dir / "models")
+            )
+            exports = (
+                Path(configured_export_dir).expanduser().resolve()
+                if configured_export_dir
+                else portable.get("default_export_dir", data_dir / "exports")
+            )
+            return StoragePreferences(
+                data_dir=data_dir,
+                models_dir=models,
+                default_export_dir=exports,
+                tier="portable",
+            )
+        logger.warning(
+            "Portable data_dir %s is not writable; falling back to installed user storage",
+            data_dir,
         )
 
     reg = read_registry_storage_prefs(reader=registry_reader)
@@ -256,7 +268,7 @@ def resolve_storage_preferences(
     elif "DefaultExportDir" in reg:
         exports = Path(reg["DefaultExportDir"]).expanduser().resolve()
     else:
-        exports = _default_user_export_dir()
+        exports = data_dir / "exports"
 
     return StoragePreferences(
         data_dir=data_dir,

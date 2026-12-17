@@ -63,7 +63,6 @@ def test_find_executable_env_and_frozen_bin(
 
     # 3. Missing everywhere raises FfmpegError
     monkeypatch.setattr(sys, "frozen", False, raising=False)
-    monkeypatch.setattr(ffmpeg_utils, "DEV_FFMPEG_BIN_DIR", tmp_path / "nonexistent")
     with pytest.raises(FfmpegError):
         ffmpeg_utils.find_executable("ffmpeg")
 

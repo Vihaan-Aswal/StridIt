@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from vmt.core.errors import ErrorCode, GpuOomError
-from vmt.core.models import DEV_EDGETAM_DEFAULT
+from vmt.core.models import resolve_model_path
 from vmt.core.protocol import Message
 from vmt.core.shm import FrameDescriptor, ShmSenderChannel, read_shm_frame
 from vmt.core.supervisor import GpuWorkerConflictError, WorkerSupervisor
@@ -26,7 +26,7 @@ pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
 
 logger = logging.getLogger(__name__)
 
-CLIPS_DIR = Path(r"D:\Video Masking Project Downloads\footage\clips")
+CLIPS_DIR = Path(r".stridit_dev\fixtures\clips")
 C9_CLIP = CLIPS_DIR / "C9_person_1080p.mp4"
 C8_CLIP = CLIPS_DIR / "C8_overlap.mp4"
 
@@ -36,7 +36,7 @@ C8_PROMPT_SRC = (919.0, 496.0)
 
 
 def _require_gpu_and_clips() -> None:
-    if not DEV_EDGETAM_DEFAULT.is_file() or not C9_CLIP.exists() or not C8_CLIP.exists():
+    if resolve_model_path("edgetam") is None or not C9_CLIP.exists() or not C8_CLIP.exists():
         pytest.skip("EdgeTAM weights or C9/C8 clips not accessible")
 
 

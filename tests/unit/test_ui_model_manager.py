@@ -53,7 +53,7 @@ def test_diagnostics_redacts_d_drive_and_tracebacks() -> None:
         "Traceback (most recent call last):\n"
         '  File "D:\\User-Vihaan\\Desktop\\Masking tool\\src\\vmt\\app\\main_window.py", line 10\n'
         "Opened C:\\Users\\alice\\Videos\\secret.mp4 and D:\\Clips\\raw_shot.mov\n"
-        "Cache at D:\\Video Masking Project Downloads\\tmp\\work\n"
+        "Cache at .stridit_dev\\tmp\\work\n"
     )
     clean = sanitize_log_text(raw, include_media_paths=False)
     assert "Vihaan" not in clean

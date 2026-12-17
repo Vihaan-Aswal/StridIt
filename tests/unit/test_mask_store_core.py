@@ -9,7 +9,6 @@ import pytest
 
 from vmt.core.errors import ErrorCode, ModelMissingError, VramGuardError
 from vmt.core.models import (
-    DEV_EDGETAM_DEFAULT,
     resolve_model_path,
     verify_model_weights,
 )
@@ -33,7 +32,7 @@ def test_models_missing_and_corrupt_raise_model_missing_error(tmp_path: Path) ->
 
 
 def test_models_real_edgetam_and_matanyone_e_sha256_verify() -> None:
-    if not DEV_EDGETAM_DEFAULT.is_file():
+    if resolve_model_path("edgetam") is None:
         pytest.skip("Real model weights on D:\\ not accessible")
     et_path = verify_model_weights("edgetam")
     assert et_path.is_file()

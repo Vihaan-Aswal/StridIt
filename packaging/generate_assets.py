@@ -124,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--out-dir",
         type=Path,
-        default=Path(r"D:\Video Masking Project Downloads\build"),
+        default=Path(r".stridit_dev\build"),
     )
     args = parser.parse_args(argv)
     write_ico(args.out_dir / "vmt.ico")

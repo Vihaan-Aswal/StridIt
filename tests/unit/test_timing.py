@@ -10,7 +10,7 @@ import pytest
 
 from vmt.pipeline.timing import build_frame_index
 
-SAMPLES_DIR = Path(r"D:\Video Masking Project Downloads\footage\samples")
+SAMPLES_DIR = Path(r".stridit_dev\fixtures\samples")
 
 
 def _ffmpeg_decoded_frame_count(path: Path) -> int:

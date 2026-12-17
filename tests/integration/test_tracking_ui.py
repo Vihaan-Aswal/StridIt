@@ -18,7 +18,7 @@ from vmt.app.export_dialog import ExportRequest
 from vmt.app.main_window import MainWindow
 from vmt.core.errors import MessageKey, format_user_message
 from vmt.core.hardware import GpuInfo, HardwareReport
-from vmt.core.models import DEV_EDGETAM_DEFAULT
+from vmt.core.models import resolve_model_path
 from vmt.core.protocol import Message, make_result
 from vmt.core.shm import ShmSenderChannel
 from vmt.core.workspace import WorkspaceManager
@@ -211,8 +211,8 @@ def test_m3_11_prompt_and_export_with_mask_store(
 
 
 def test_m3_real_gpu_cold_start_prompt_and_coalescing(vmt_data_dir: Path) -> None:
-    c9_clip = Path(r"D:\Video Masking Project Downloads\footage\clips\C9_person_1080p.mp4")
-    if not DEV_EDGETAM_DEFAULT.is_file() or not c9_clip.exists():
+    c9_clip = Path(r".stridit_dev\fixtures\clips\C9_person_1080p.mp4")
+    if resolve_model_path("edgetam") is None or not c9_clip.exists():
         pytest.skip("EdgeTAM weights or C9_person_1080p.mp4 not accessible")
 
     app = _ensure_offscreen_app()
@@ -259,8 +259,8 @@ def test_m3_real_gpu_cold_start_prompt_and_coalescing(vmt_data_dir: Path) -> Non
 
 
 def test_m3_real_gpu_tracking_prompts_and_cancel_recovery(vmt_data_dir: Path) -> None:
-    c9_clip = Path(r"D:\Video Masking Project Downloads\footage\clips\C9_person_1080p.mp4")
-    if not DEV_EDGETAM_DEFAULT.is_file() or not c9_clip.exists():
+    c9_clip = Path(r".stridit_dev\fixtures\clips\C9_person_1080p.mp4")
+    if resolve_model_path("edgetam") is None or not c9_clip.exists():
         pytest.skip("EdgeTAM weights or C9_person_1080p.mp4 not accessible")
 
     app = _ensure_offscreen_app()

@@ -11,8 +11,6 @@ from pathlib import Path
 from vmt.core.errors import BadInputError, FfmpegError
 from vmt.core.identity import FFMPEG_DIR_ENV_VAR
 
-DEV_FFMPEG_BIN_DIR = Path(r"D:\Video Masking Project Downloads\tools\ffmpeg\bin")
-
 
 def windows_creationflags() -> int:
     """Return ``CREATE_NO_WINDOW`` on Windows so GUI builds never flash a console."""
@@ -64,10 +62,6 @@ def find_executable(name: str) -> str:
     found = shutil.which(name)
     if found is not None:
         return found
-
-    dev_candidate = DEV_FFMPEG_BIN_DIR / exe_name
-    if dev_candidate.is_file():
-        return str(dev_candidate)
 
     raise FfmpegError(f"Required executable '{name}' was not found on PATH or in bundled bin/.")
 

@@ -34,12 +34,6 @@ from vmt.core.identity import (
 
 logger = logging.getLogger(__name__)
 
-DEV_EDGETAM_DEFAULT = Path(r"D:\Video Masking Project Downloads\weights\edgetam.pt")
-DEV_MATANYONE_E_DEFAULT = Path(
-    r"D:\Video Masking Project Downloads\models\matanyone_e\matanyone_e.pth"
-)
-DEV_HF_HOME_DEFAULT = Path(r"D:\Video Masking Project Downloads\cache\hf")
-
 
 @dataclass(frozen=True)
 class ModelSpec:
@@ -157,16 +151,6 @@ def resolve_model_path(
     for cfg_candidate in (models_dir / spec.subdir / spec.filename, models_dir / spec.filename):
         if cfg_candidate.is_file():
             return cfg_candidate
-
-    if model_name == "edgetam":
-        if DEV_EDGETAM_DEFAULT.is_file():
-            return DEV_EDGETAM_DEFAULT
-        return None
-
-    if model_name == "matanyone_e":
-        if DEV_MATANYONE_E_DEFAULT.is_file():
-            return DEV_MATANYONE_E_DEFAULT
-        return None
 
     return None
 

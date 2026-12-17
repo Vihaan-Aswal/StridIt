@@ -18,7 +18,7 @@ from vmt.pipeline.metrics import compute_binary_iou
 from vmt.pipeline.presets import select_export_frame_rate
 from vmt.pipeline.sourceinfo import probe_source
 
-C9_PATH = Path(r"D:\Video Masking Project Downloads\footage\clips\C9_person_1080p.mp4")
+C9_PATH = Path(r".stridit_dev\fixtures\clips\C9_person_1080p.mp4")
 
 
 def _make_soft_alpha_frames(w: int, h: int, count: int) -> list[np.ndarray]:
