@@ -213,23 +213,26 @@ def make_icon(
     return icon
 
 
-_APP_ICON_SVG = (
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
-    '<rect x="2" y="2" width="60" height="60" rx="14" fill="#181818" '
-    'stroke="#3A3A3A" stroke-width="2.5"/>'
-    '<rect x="13" y="13" width="38" height="38" rx="7" fill="none" '
-    'stroke="#3B82F6" stroke-width="4" stroke-dasharray="10 6"/>'
-    '<circle cx="32" cy="32" r="11" fill="#3B82F6"/>'
-    '<circle cx="32" cy="32" r="5" fill="#EBEBEB"/>'
+APP_ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" '
+    'fill="none">\n'
+    '  <rect x="2" y="2" width="60" height="60" rx="14" fill="#181818" stroke="#2E2E2E" '
+    'stroke-width="1.5"/>\n'
+    '  <path d="M 24 13 H 49 L 41 21 H 27 L 22.5 25.5 L 34 37 H 23 L 15 29 V 22 Z" '
+    'fill="#F4F4F5"/>\n'
+    '  <path d="M 40 51 H 15 L 23 43 H 37 L 41.5 38.5 L 30 27 H 41 L 49 35 V 42 Z" '
+    'fill="#3B82F6"/>\n'
     "</svg>"
 )
+_APP_ICON_SVG = APP_ICON_SVG
+APP_ICON_SIZES: tuple[int, ...] = (16, 24, 32, 48, 64, 128, 256)
 
 
 def build_app_icon() -> QIcon:
-    """Render a crisp multi-resolution vector application icon (16/24/32/48/64 px)."""
+    """Render a crisp multi-resolution vector application icon (16..256 px)."""
     icon = QIcon()
-    renderer = QSvgRenderer(QByteArray(_APP_ICON_SVG.encode("utf-8")))
-    for px in (16, 24, 32, 48, 64):
+    renderer = QSvgRenderer(QByteArray(APP_ICON_SVG.encode("utf-8")))
+    for px in APP_ICON_SIZES:
         pm = QPixmap(px, px)
         pm.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pm)

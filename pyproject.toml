@@ -16,6 +16,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+norecursedirs = [".git", ".venv", ".stridit_dev", "build", "dist"]
 addopts = "-q"
 markers = [
     "gpu: real-GPU integration tests (run serially)",
@@ -27,6 +28,7 @@ markers = [
 line-length = 100
 target-version = "py311"
 src = ["src", "tests"]
+extend-exclude = [".stridit_dev"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
@@ -36,6 +38,7 @@ strict = true
 python_version = "3.11"
 mypy_path = "src"
 files = ["src", "tests"]
+exclude = ["^\\.stridit_dev/"]
 warn_unreachable = true
 
 # matanyone_e is a vendored source tree (present locally via dev_env PYTHONPATH,

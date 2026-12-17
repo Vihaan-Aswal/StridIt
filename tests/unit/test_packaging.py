@@ -142,3 +142,54 @@ def test_about_dialog_and_main_window_menu(tmp_path: Path, monkeypatch: pytest.M
         assert APP_NAME in win.about_action.text()
     finally:
         win.close()
+
+
+def test_generate_assets_writes_multires_swiss_cutout_ico(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+    import struct
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QByteArray
+    from PySide6.QtGui import QIcon
+    from PySide6.QtSvg import QSvgRenderer
+    from PySide6.QtWidgets import QApplication
+
+    from vmt.app.ui.icons import APP_ICON_SIZES, APP_ICON_SVG, build_app_icon
+
+    QApplication.instance() or QApplication([])
+
+    assert 'viewBox="0 0 64 64"' in APP_ICON_SVG
+    assert "M 24 13 H 49 L 41 21 H 27 L 22.5 25.5 L 34 37 H 23 L 15 29 V 22 Z" in APP_ICON_SVG
+    assert "M 40 51 H 15 L 23 43 H 37 L 41.5 38.5 L 30 27 H 41 L 49 35 V 42 Z" in APP_ICON_SVG
+    assert QSvgRenderer(QByteArray(APP_ICON_SVG.encode("utf-8"))).isValid()
+
+    app_icon = build_app_icon()
+    assert {(s.width(), s.height()) for s in app_icon.availableSizes()} >= {
+        (px, px) for px in APP_ICON_SIZES
+    }
+
+    gen_path = Path(__file__).resolve().parents[2] / "packaging" / "generate_assets.py"
+    spec = importlib.util.spec_from_file_location("vmt_generate_assets", gen_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    ico_path = tmp_path / "vmt.ico"
+    mod.write_ico(ico_path)
+    raw = ico_path.read_bytes()
+    reserved, ico_type, count = struct.unpack_from("<HHH", raw, 0)
+    assert (reserved, ico_type, count) == (0, 1, len(APP_ICON_SIZES))
+
+    for idx, expected_px in enumerate(APP_ICON_SIZES):
+        w, h, _colors, _res, planes, bpp, size, offset = struct.unpack_from(
+            "<BBBBHHII", raw, 6 + idx * 16
+        )
+        expected_dim = 0 if expected_px >= 256 else expected_px
+        assert (w, h, planes, bpp) == (expected_dim, expected_dim, 1, 32)
+        assert raw[offset : offset + 8] == b"\x89PNG\r\n\x1a\n"
+        assert size > 0
+
+    loaded = QIcon(str(ico_path))
+    assert not loaded.isNull()

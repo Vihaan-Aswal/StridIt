@@ -48,3 +48,6 @@ Thumbs.db
 
 # Local dev tools (portable ffmpeg/ffprobe)
 tools/
+
+# Self-contained dev data, caches, fixtures, and build outputs
+.stridit_dev/

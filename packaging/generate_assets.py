@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import os
 import struct
-import zlib
+import sys
 from pathlib import Path
 
-from vmt.core.identity import (
+_SRC_DIR = Path(__file__).resolve().parent.parent / "src"
+if str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
+
+from vmt.app.ui.icons import APP_ICON_SIZES, APP_ICON_SVG  # noqa: E402
+from vmt.core.identity import (  # noqa: E402
     APP_NAME,
     APP_VERSION,
     NON_COMMERCIAL_NOTICE,
@@ -15,46 +21,54 @@ from vmt.core.identity import (
 )
 
 
-def _make_png_32x32() -> bytes:
-    """Create a minimal 32x32 RGBA PNG icon (dark slate tile with teal mask ring)."""
-    w, h = 32, 32
-    rows = bytearray()
-    for y in range(h):
-        rows.append(0)  # filter type 0
-        for x in range(w):
-            dx = x - 15.5
-            dy = y - 15.5
-            dist2 = dx * dx + dy * dy
-            if dist2 <= 9.5 * 9.5 and dist2 >= 5.5 * 5.5:
-                r, g, b, a = 64, 210, 185, 255
-            elif dist2 < 5.5 * 5.5:
-                r, g, b, a = 240, 245, 250, 255
-            else:
-                r, g, b, a = 28, 32, 40, 255
-            rows.extend((r, g, b, a))
+def _render_svg_png(size_px: int) -> bytes:
+    """Render the production SVG logo at ``size_px`` x ``size_px`` as RGBA PNG bytes."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF, Qt
+    from PySide6.QtGui import QGuiApplication, QImage, QImageWriter, QPainter
+    from PySide6.QtSvg import QSvgRenderer
 
-    def _chunk(tag: bytes, payload: bytes) -> bytes:
-        crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
-        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+    if QGuiApplication.instance() is None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        QGuiApplication([])
 
-    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
-    idat = zlib.compress(bytes(rows), level=9)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + _chunk(b"IHDR", ihdr)
-        + _chunk(b"IDAT", idat)
-        + _chunk(b"IEND", b"")
-    )
+    renderer = QSvgRenderer(QByteArray(APP_ICON_SVG.encode("utf-8")))
+    if not renderer.isValid():
+        raise RuntimeError("Failed to parse APP_ICON_SVG")
+
+    img = QImage(size_px, size_px, QImage.Format.Format_RGBA8888)
+    img.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(img)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        renderer.render(painter, QRectF(0.0, 0.0, float(size_px), float(size_px)))
+    finally:
+        painter.end()
+
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    try:
+        writer = QImageWriter(buf, QByteArray(b"PNG"))
+        if not writer.write(img):
+            raise RuntimeError(f"Failed to encode {size_px}x{size_px} PNG icon")
+        return bytes(buf.data().data())
+    finally:
+        buf.close()
 
 
 def write_ico(path: Path) -> None:
-    """Write a PNG-encoded 32x32 Windows .ico file."""
-    png = _make_png_32x32()
-    # ICONDIR (6 bytes) + ICONDIRENTRY (16 bytes) + PNG payload
-    header = struct.pack("<HHH", 0, 1, 1)
-    entry = struct.pack("<BBBBHHII", 32, 32, 0, 0, 1, 32, len(png), 6 + 16)
+    """Write a multi-resolution PNG-encoded Windows .ico file from APP_ICON_SVG."""
+    frames: list[tuple[int, bytes]] = [(px, _render_svg_png(px)) for px in APP_ICON_SIZES]
+    header = struct.pack("<HHH", 0, 1, len(frames))
+    offset = 6 + 16 * len(frames)
+    entries = bytearray()
+    payload = bytearray()
+    for px, png in frames:
+        dim = 0 if px >= 256 else px
+        entries.extend(struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(png), offset))
+        payload.extend(png)
+        offset += len(png)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(header + entry + png)
+    path.write_bytes(header + bytes(entries) + bytes(payload))
 
 
 def _version_tuple(ver: str) -> tuple[int, int, int, int]:
