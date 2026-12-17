@@ -5,8 +5,8 @@ from __future__ import annotations
 import threading
 import time
 
-from vmt.core.errors import ErrorCode
-from vmt.core.jobs import JobContext, JobManager, JobState, SleepInhibitor
+from stridit.core.errors import ErrorCode
+from stridit.core.jobs import JobContext, JobManager, JobState, SleepInhibitor
 
 
 def test_sleep_inhibitor_acquires_and_releases_on_exception() -> None:

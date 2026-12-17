@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from vmt.pipeline.mask_hygiene import clean_binary_mask_u8, clean_seed_mask_for_matting
+from stridit.pipeline.mask_hygiene import clean_binary_mask_u8, clean_seed_mask_for_matting
 
 
 def test_clean_binary_mask_fills_interior_holes_and_preserves_border_cutouts() -> None:

@@ -10,11 +10,11 @@ import cv2
 import numpy as np
 import pytest
 
-from vmt.core.errors import BadInputError
-from vmt.core.identity import shm_block_name
-from vmt.core.ipc_schemas import MediaCropChunkShmCmd
-from vmt.core.shm import FrameDescriptor, ShmChunkBuffer, read_shm_frame
-from vmt.core.supervisor import WorkerSupervisor
+from stridit.core.errors import BadInputError
+from stridit.core.identity import shm_block_name
+from stridit.core.ipc_schemas import MediaCropChunkShmCmd
+from stridit.core.shm import FrameDescriptor, ShmChunkBuffer, read_shm_frame
+from stridit.core.supervisor import WorkerSupervisor
 
 
 def _sha256_file(path: Path) -> str:
@@ -35,13 +35,13 @@ def _dir_snapshot(folder: Path) -> list[tuple[str, int, int]]:
 
 def test_media_worker_full_lifecycle_and_errors(
     tmp_path: Path,
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
     synthetic_clip_factory: Callable[..., Path],
 ) -> None:
     clip = synthetic_clip_factory(
         name="clip_1080.mp4", width=1280, height=720, fps=24, duration_sec=0.5
     )
-    session_dir = vmt_data_dir / "sessions" / "sess_mw"
+    session_dir = stridit_data_dir / "sessions" / "sess_mw"
     seg_dir = session_dir / "track_seg_0"
 
     with WorkerSupervisor() as sup:
@@ -146,7 +146,7 @@ def test_media_worker_full_lifecycle_and_errors(
 
 def test_tf04_source_file_and_folder_untouched(
     tmp_path: Path,
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
     synthetic_clip_factory: Callable[..., Path],
 ) -> None:
     """T-F04 (FR-M04): Source SHA-256 and parent directory listing are identical before & after."""
@@ -161,7 +161,7 @@ def test_tf04_source_file_and_folder_untouched(
     sha_before = _sha256_file(source_clip)
     listing_before = _dir_snapshot(source_dir)
 
-    session_dir = vmt_data_dir / "sessions" / "sess_tf04"
+    session_dir = stridit_data_dir / "sessions" / "sess_tf04"
     with WorkerSupervisor() as sup:
         sup.start_worker("media")
         sup.send_command(

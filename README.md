@@ -81,7 +81,7 @@ pip install PySide6 numpy opencv-python-headless av psutil nvidia-ml-py timm hyd
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
 
 # 3. Run StridIt
-python -m vmt.app
+python -m stridit
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for testing (`pytest`, `ruff`, `mypy --strict`) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the process/SHM architecture.

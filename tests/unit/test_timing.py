@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from vmt.pipeline.timing import build_frame_index
+from stridit.pipeline.timing import build_frame_index
 
 SAMPLES_DIR = Path(r".stridit_dev\fixtures\samples")
 

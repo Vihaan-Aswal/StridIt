@@ -7,14 +7,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from vmt.core.errors import ErrorCode, ModelMissingError, VramGuardError
-from vmt.core.models import (
+from stridit.core.errors import ErrorCode, ModelMissingError, VramGuardError
+from stridit.core.models import (
     resolve_model_path,
     verify_model_weights,
 )
-from vmt.pipeline.mask_store import MaskStore
-from vmt.pipeline.segments import plan_segments
-from vmt.workers.vram_guard import TRACKER_ESTIMATE_BYTES, VramGuard, VramSnapshot
+from stridit.pipeline.mask_store import MaskStore
+from stridit.pipeline.segments import plan_segments
+from stridit.workers.vram_guard import TRACKER_ESTIMATE_BYTES, VramGuard, VramSnapshot
 
 
 def test_models_missing_and_corrupt_raise_model_missing_error(tmp_path: Path) -> None:

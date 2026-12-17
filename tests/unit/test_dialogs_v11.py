@@ -9,11 +9,11 @@ from pathlib import Path
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from vmt.app.export_dialog import ExportDialog
-from vmt.app.first_run_dialog import FirstRunDialog
-from vmt.app.model_manager_dialog import ModelManagerDialog
-from vmt.app.shortcuts_dialog import SHORTCUT_ENTRIES, ShortcutsDialog
-from vmt.core.config import AppConfig
+from stridit.app.export_dialog import ExportDialog
+from stridit.app.first_run_dialog import FirstRunDialog
+from stridit.app.model_manager_dialog import ModelManagerDialog
+from stridit.app.shortcuts_dialog import SHORTCUT_ENTRIES, ShortcutsDialog
+from stridit.core.config import AppConfig
 
 
 def _ensure_app() -> QApplication:
@@ -71,7 +71,7 @@ def test_export_dialog_try_accept_multiplies_disk_check_by_layer_mult(
         checked_bytes.append(est_bytes)
         return _SpaceOk()
 
-    monkeypatch.setattr("vmt.app.export_dialog.check_free_space", _capture_check)
+    monkeypatch.setattr("stridit.app.export_dialog.check_free_space", _capture_check)
 
     dlg = ExportDialog(
         info,
@@ -118,7 +118,7 @@ def test_model_manager_locate_folder_updates_config_and_close_cancels(
         verify_on_open=False,
     )
     monkeypatch.setattr(
-        "vmt.app.model_manager_dialog.QFileDialog.getExistingDirectory",
+        "stridit.app.model_manager_dialog.QFileDialog.getExistingDirectory",
         lambda *_a, **_kw: str(new_dir),
     )
     dlg._on_locate_folder()
@@ -152,7 +152,7 @@ def test_first_run_download_callback_and_shortcuts_live_filter() -> None:
 
 def test_zero_stock_qmessagebox_calls_in_app() -> None:
     repo = Path(__file__).resolve().parents[2]
-    app_root = repo / "src" / "vmt" / "app"
+    app_root = repo / "src" / "stridit" / "app"
     hits: list[str] = []
     for py_file in sorted(app_root.rglob("*.py")):
         if py_file.name == "dialogs_base.py":
@@ -189,9 +189,9 @@ def test_layer5_queue_dialog_stacked_empty_state_and_human_labels(tmp_path: Path
     _ensure_app()
     from PySide6.QtWidgets import QLabel
 
-    from vmt.app.controllers.batch_controller import BatchController
-    from vmt.app.queue_dialog import QueueDialog
-    from vmt.pipeline.batch_queue import BatchJob, BatchQueueStore
+    from stridit.app.controllers.batch_controller import BatchController
+    from stridit.app.queue_dialog import QueueDialog
+    from stridit.pipeline.batch_queue import BatchJob, BatchQueueStore
 
     store = BatchQueueStore(tmp_path / "queue.json")
     ctrl = BatchController(win=None, store=store)
@@ -222,8 +222,8 @@ def test_layer5_queue_dialog_stacked_empty_state_and_human_labels(tmp_path: Path
 
 def test_layer5_marker_export_dialog_pluralization_and_empty_guidance() -> None:
     _ensure_app()
-    from vmt.app.marker_export_dialog import MarkerExportDialog
-    from vmt.pipeline.markers import build_markers
+    from stridit.app.marker_export_dialog import MarkerExportDialog
+    from stridit.pipeline.markers import build_markers
 
     empty_dlg = MarkerExportDialog([])
     try:
@@ -245,7 +245,7 @@ def test_layer5_marker_export_dialog_pluralization_and_empty_guidance() -> None:
 
 def test_zero_qgroupbox_in_app_ui() -> None:
     repo = Path(__file__).resolve().parents[2]
-    app_root = repo / "src" / "vmt" / "app"
+    app_root = repo / "src" / "stridit" / "app"
     hits: list[str] = []
     for py_file in sorted(app_root.rglob("*.py")):
         if py_file.name in {"theme.py", "primitives.py"}:
@@ -260,8 +260,8 @@ def test_layer6_settings_dialog_humanized_labels_and_zero_groupbox(tmp_path: Pat
     _ensure_app()
     from PySide6.QtWidgets import QGroupBox
 
-    from vmt.app.settings_dialog import SettingsDialog
-    from vmt.core.hardware import HardwareReport
+    from stridit.app.settings_dialog import SettingsDialog
+    from stridit.core.hardware import HardwareReport
 
     hw = HardwareReport(
         gpus=(),
@@ -288,7 +288,7 @@ def test_layer6_model_manager_cards_hidden_verified_btn_and_details(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _ensure_app()
-    from vmt.core.models import ModelStatus
+    from stridit.core.models import ModelStatus
 
     fake_statuses = [
         ModelStatus(
@@ -311,7 +311,7 @@ def test_layer6_model_manager_cards_hidden_verified_btn_and_details(
         ),
     ]
     monkeypatch.setattr(
-        "vmt.app.model_manager_dialog.inspect_all_models",
+        "stridit.app.model_manager_dialog.inspect_all_models",
         lambda verify_hash=True: fake_statuses,
     )
     dlg = ModelManagerDialog(config=AppConfig(models_dir=str(tmp_path)), verify_on_open=False)
@@ -330,8 +330,8 @@ def test_layer6_first_run_shortcuts_and_about_dialogs() -> None:
     _ensure_app()
     from PySide6.QtWidgets import QGroupBox
 
-    from vmt.app.about_dialog import AboutDialog
-    from vmt.app.ui.primitives import KeycapSequence
+    from stridit.app.about_dialog import AboutDialog
+    from stridit.app.ui.primitives import KeycapSequence
 
     fr = FirstRunDialog(config=AppConfig())
     try:

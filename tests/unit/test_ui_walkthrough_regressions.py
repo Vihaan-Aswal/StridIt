@@ -9,12 +9,12 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QKeySequence
 from PySide6.QtWidgets import QApplication
 
-from vmt.app.main_window import MainWindow
-from vmt.app.model_manager_dialog import ModelManagerDialog
-from vmt.core.config import AppConfig
-from vmt.core.workspace import WorkspaceManager
-from vmt.pipeline.mask_store import MaskStore
-from vmt.pipeline.segments import plan_segments
+from stridit.app.main_window import MainWindow
+from stridit.app.model_manager_dialog import ModelManagerDialog
+from stridit.core.config import AppConfig
+from stridit.core.workspace import WorkspaceManager
+from stridit.pipeline.mask_store import MaskStore
+from stridit.pipeline.segments import plan_segments
 
 
 def test_plan_segments_backward_only_no_redundant_forward() -> None:
@@ -142,7 +142,7 @@ def test_model_manager_shows_models_folder_label(tmp_path: Path) -> None:
 
 def test_load_app_icon_returns_multi_res_vector_icon() -> None:
     _ensure_qapp()
-    from vmt.app.main_window import load_app_icon
+    from stridit.app.main_window import load_app_icon
 
     icon = load_app_icon()
     assert icon is not None
@@ -155,7 +155,7 @@ def test_load_app_icon_returns_multi_res_vector_icon() -> None:
 
 def test_empty_state_matches_viewer_rect_on_cold_launch() -> None:
     app = _ensure_qapp()
-    from vmt.app.viewer import ViewerWidget
+    from stridit.app.viewer import ViewerWidget
 
     viewer = ViewerWidget()
     try:

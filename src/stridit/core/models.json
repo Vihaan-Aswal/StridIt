@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "models": [
+    {
+      "name": "edgetam",
+      "filename": "edgetam.pt",
+      "subdir": "edgetam",
+      "url": "https://github.com/facebookresearch/EdgeTAM/raw/main/checkpoints/edgetam.pt",
+      "size_bytes": 56116523,
+      "sha256": "ED2D4850B8792C239689B043C47046EC239B6E808A3D9B6AE676C803FD8780DF",
+      "licence_id": "Apache-2.0",
+      "env_var": "STRIDIT_EDGETAM_CKPT"
+    },
+    {
+      "name": "matanyone_e",
+      "filename": "matanyone_e.pth",
+      "subdir": "matanyone_e",
+      "url": "https://github.com/Shuyun-Wang/MatAnyone-E/releases/download/v1.0.0/matanyone_e.pth",
+      "size_bytes": 125662094,
+      "sha256": "196FAA531F16065E1033E2A1B68996CBDA10E9543F891E870D77B0D3A7055C8F",
+      "licence_id": "S-Lab-1.0 (Non-commercial use only)",
+      "env_var": "STRIDIT_MATANYONE_E_CKPT"
+    }
+  ]
+}

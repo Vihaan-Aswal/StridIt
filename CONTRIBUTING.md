@@ -16,8 +16,8 @@ For local FFmpeg-backed tests, place portable `ffmpeg.exe` and `ffprobe.exe` in 
 When installing `EdgeTAM` and `MatAnyone-E` from source, install both in editable mode (`pip install -e`) due to their upstream `setup.py` / `hatchling` packaging quirks.
 
 ## Engineering Guardrails
-- **UI/Worker Boundary:** `src/vmt/app/` must **never** import `vmt.workers`, `torch`, `sam2`, `edgetam`, or `matanyone_e` (enforced by `tests/unit/test_boundaries.py`).
-- **Single Source of Truth for Identity:** Define all app names, executables, extensions, and registry keys exclusively in `src/vmt/core/identity.py`.
+- **UI/Worker Boundary:** `src/stridit/app/` must **never** import `vmt.workers`, `torch`, `sam2`, `edgetam`, or `matanyone_e` (enforced by `tests/unit/test_boundaries.py`).
+- **Single Source of Truth for Identity:** Define all app names, executables, extensions, and registry keys exclusively in `src/stridit/core/identity.py`.
 - **VRAM & Precision:** FP32 only (`<= 3.2 GB` NVML cap on 4 GB GPUs), one loaded GPU model at a time inside `GpuWorker`.
 - **Read-Only Media & Atomic Writes:** Never modify source videos; write all project/config/export outputs atomically (`.partial` → `fsync` → `os.replace`).
 

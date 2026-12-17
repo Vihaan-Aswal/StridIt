@@ -11,10 +11,10 @@ import pytest
 from PySide6.QtCore import QEventLoop
 from PySide6.QtWidgets import QApplication
 
+from stridit.app.main_window import MainWindow
+from stridit.core.identity import CONFIG_FILENAME
+from stridit.core.workspace import WorkspaceManager
 from tests.conftest import UIStallWatchdog
-from vmt.app.main_window import MainWindow
-from vmt.core.identity import CONFIG_FILENAME
-from vmt.core.workspace import WorkspaceManager
 
 C5_ROT_CLIP = Path(r".stridit_dev\fixtures\clips\C5_vfr_rot90.mp4")
 
@@ -45,14 +45,14 @@ def _spin_until(
 
 @pytest.mark.serial_watchdog
 def test_ui_open_scrub_coalesce_playback_range_inspector_and_close(
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
     synthetic_clip_factory: Callable[..., Path],
 ) -> None:
     app = _ensure_offscreen_app()
     clip = synthetic_clip_factory(
         name="ui_clip.mp4", width=640, height=360, fps=24, duration_sec=1.0
     )
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     win = MainWindow(workspace=ws, show_error_dialogs=False)
     win.show()
     app.processEvents()
@@ -92,7 +92,7 @@ def test_ui_open_scrub_coalesce_playback_range_inspector_and_close(
             assert win.current_source_info is None
             assert list(ws.sessions_dir.iterdir()) == []
 
-            cfg_file = vmt_data_dir / CONFIG_FILENAME
+            cfg_file = stridit_data_dir / CONFIG_FILENAME
             if cfg_file.exists():
                 assert str(clip) not in cfg_file.read_text(encoding="utf-8")
 
@@ -104,13 +104,13 @@ def test_ui_open_scrub_coalesce_playback_range_inspector_and_close(
 
 def test_ui_corrupt_file_shows_friendly_error_and_cleans_session(
     tmp_path: Path,
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
 ) -> None:
     app = _ensure_offscreen_app()
     corrupt = tmp_path / "corrupt.mp4"
     corrupt.write_bytes(b"not a valid mp4 header" * 16)
 
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     win = MainWindow(workspace=ws, show_error_dialogs=False)
     win.show()
     app.processEvents()
@@ -129,11 +129,11 @@ def test_ui_corrupt_file_shows_friendly_error_and_cleans_session(
         app.processEvents()
 
 
-def test_ui_inspector_shows_vfr_and_rotation_warnings(vmt_data_dir: Path) -> None:
+def test_ui_inspector_shows_vfr_and_rotation_warnings(stridit_data_dir: Path) -> None:
     if not C5_ROT_CLIP.exists():
         return
     app = _ensure_offscreen_app()
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     win = MainWindow(workspace=ws, show_error_dialogs=False)
     win.show()
     app.processEvents()

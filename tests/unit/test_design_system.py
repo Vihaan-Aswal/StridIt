@@ -8,13 +8,13 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QMouseEvent, QWheelEvent
 from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QWidget
 
-from vmt.app.ui.dialogs_base import StyledDialog, _MessageDialog
-from vmt.app.ui.icons import ICON_NAMES, make_icon, render_icon_pixmap
-from vmt.app.ui.motion import animations_enabled
-from vmt.app.ui.primitives import JumpSlider, WheelGuardFilter, install_wheel_guard
-from vmt.app.ui.shortcuts import SHORTCUT_SPECS, guard_single_key
-from vmt.app.ui.theme import apply_theme
-from vmt.app.ui.toasts import ToastManager
+from stridit.app.ui.dialogs_base import StyledDialog, _MessageDialog
+from stridit.app.ui.icons import ICON_NAMES, make_icon, render_icon_pixmap
+from stridit.app.ui.motion import animations_enabled
+from stridit.app.ui.primitives import JumpSlider, WheelGuardFilter, install_wheel_guard
+from stridit.app.ui.shortcuts import SHORTCUT_SPECS, guard_single_key
+from stridit.app.ui.theme import apply_theme
+from stridit.app.ui.toasts import ToastManager
 
 
 def _ensure_app() -> QApplication:
@@ -192,7 +192,7 @@ def test_styled_dialog_and_theme_offscreen_instant_snap() -> None:
 
 def test_segmented_control_selection_and_signal() -> None:
     _ensure_app()
-    from vmt.app.ui.primitives import SegmentedControl
+    from stridit.app.ui.primitives import SegmentedControl
 
     seen: list[str] = []
     seg = SegmentedControl(
@@ -216,7 +216,7 @@ def test_segmented_control_selection_and_signal() -> None:
 
 def test_keycap_badge_and_sequence_tokenization() -> None:
     _ensure_app()
-    from vmt.app.ui.primitives import KeycapBadge, KeycapSequence
+    from stridit.app.ui.primitives import KeycapBadge, KeycapSequence
 
     badge = KeycapBadge("Space")
     assert badge.text() == "Space"
@@ -238,7 +238,7 @@ def test_section_divider_and_status_pill_variants() -> None:
     _ensure_app()
     from PySide6.QtWidgets import QPushButton
 
-    from vmt.app.ui.primitives import SectionDivider, StatusPill
+    from stridit.app.ui.primitives import SectionDivider, StatusPill
 
     action = QPushButton("Reset")
     sec = SectionDivider("Edge Finishing", top_hairline=True, action_widget=action)
@@ -257,8 +257,8 @@ def test_section_divider_and_status_pill_variants() -> None:
 
 def test_borderless_icon_tool_button_and_dialog_chrome() -> None:
     _ensure_app()
-    from vmt.app.ui.dialogs_base import DialogFooter, DialogHeader
-    from vmt.app.ui.primitives import IconToolButton
+    from stridit.app.ui.dialogs_base import DialogFooter, DialogHeader
+    from stridit.app.ui.primitives import IconToolButton
 
     btn = IconToolButton("export", text="Export", tooltip="Export (Ctrl+E)")
     assert btn.text() == "Export"
@@ -288,7 +288,7 @@ def test_borderless_icon_tool_button_and_dialog_chrome() -> None:
 
 def test_layer1_global_stylesheet_flat_chrome_and_table_rules() -> None:
     _ensure_app()
-    from vmt.app.ui.theme import build_global_stylesheet
+    from stridit.app.ui.theme import build_global_stylesheet
 
     qss = build_global_stylesheet()
     assert 'QFrame[role="panel"]' in qss

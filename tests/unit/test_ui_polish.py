@@ -10,10 +10,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
-from vmt.app.inspector import InspectorPanel
-from vmt.app.main_window import MainWindow
-from vmt.core.config import AppConfig
-from vmt.core.hardware import GpuInfo, HardwareReport
+from stridit.app.inspector import InspectorPanel
+from stridit.app.main_window import MainWindow
+from stridit.core.config import AppConfig
+from stridit.core.hardware import GpuInfo, HardwareReport
 
 
 def _qapp() -> QApplication:

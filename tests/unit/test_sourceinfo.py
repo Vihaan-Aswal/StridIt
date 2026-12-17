@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from vmt.core.errors import BadInputError
-from vmt.pipeline.sourceinfo import probe_source
+from stridit.core.errors import BadInputError
+from stridit.pipeline.sourceinfo import probe_source
 
 SAMPLES_DIR = Path(r".stridit_dev\fixtures\samples")
 CLIPS_DIR = Path(r".stridit_dev\fixtures\clips")

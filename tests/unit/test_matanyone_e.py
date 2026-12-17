@@ -4,18 +4,18 @@ from __future__ import annotations
 
 import numpy as np
 
-from vmt.core.config import AppConfig, validate_config_dict
-from vmt.core.ipc_schemas import MatteLoadCmd
-from vmt.pipeline.mask_hygiene import clean_seed_mask_for_matting
-from vmt.pipeline.matting import (
+from stridit.core.config import AppConfig, validate_config_dict
+from stridit.core.ipc_schemas import MatteLoadCmd
+from stridit.pipeline.mask_hygiene import clean_seed_mask_for_matting
+from stridit.pipeline.matting import (
     DEFAULT_WASTE_SPLIT_THRESHOLD,
     MAX_MATTING_PIXELS,
     MAX_MATTING_PIXELS_ULTRA,
     ULTRA_MATTING_BUDGET_MP,
     compute_matting_size,
 )
-from vmt.workers.matting import MatAnyoneEMatter
-from vmt.workers.vram_guard import (
+from stridit.workers.matting import MatAnyoneEMatter
+from stridit.workers.vram_guard import (
     MATTING_E_042_ESTIMATE_BYTES,
     MATTING_E_094_ESTIMATE_BYTES,
     MATTING_E_207_ESTIMATE_BYTES,

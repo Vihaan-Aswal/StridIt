@@ -7,8 +7,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from vmt.pipeline.mask_store import CropAlphaEntry, MaskStore
-from vmt.pipeline.matting import (
+from stridit.pipeline.mask_store import CropAlphaEntry, MaskStore
+from stridit.pipeline.matting import (
     CropBox,
     MattingChunkPlan,
     paste_alpha_to_full_frame,

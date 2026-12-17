@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from vmt.core.config import VALID_MATTE_PRESETS
-from vmt.core.errors import BadInputError, DiskFullError
-from vmt.pipeline.fidelity import verify_fidelity
-from vmt.pipeline.presets import (
+from stridit.core.config import VALID_MATTE_PRESETS
+from stridit.core.errors import BadInputError, DiskFullError
+from stridit.pipeline.fidelity import verify_fidelity
+from stridit.pipeline.presets import (
     MATTE_PRESETS,
     check_free_space,
     default_output_name,
@@ -19,7 +19,7 @@ from vmt.pipeline.presets import (
     select_export_frame_rate,
     validate_destination,
 )
-from vmt.pipeline.sourceinfo import probe_source
+from stridit.pipeline.sourceinfo import probe_source
 
 
 def test_matte_presets_match_config_catalogue() -> None:

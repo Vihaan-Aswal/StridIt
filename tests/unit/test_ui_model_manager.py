@@ -13,13 +13,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication, QGroupBox
 
-from vmt.app.main_window import MainWindow
-from vmt.app.model_manager_dialog import ModelManagerDialog
-from vmt.app.settings_dialog import SettingsDialog
-from vmt.core.config import AppConfig
-from vmt.core.diagnostics import _pkg_version, sanitize_log_text
-from vmt.core.hardware import GpuInfo, HardwareReport
-from vmt.core.models import ModelStatus
+from stridit.app.main_window import MainWindow
+from stridit.app.model_manager_dialog import ModelManagerDialog
+from stridit.app.settings_dialog import SettingsDialog
+from stridit.core.config import AppConfig
+from stridit.core.diagnostics import _pkg_version, sanitize_log_text
+from stridit.core.hardware import GpuInfo, HardwareReport
+from stridit.core.models import ModelStatus
 
 
 def _qapp() -> QApplication:
@@ -82,7 +82,7 @@ def test_diagnostics_pkg_version_fallback_without_dist_info(monkeypatch: Any) ->
 
 def test_settings_dialog_storage_paths_title_no_mnemonic(tmp_path: Path) -> None:
     _qapp()
-    from vmt.app.ui.primitives import SectionDivider
+    from stridit.app.ui.primitives import SectionDivider
 
     dlg = SettingsDialog(config=AppConfig(), hardware=_make_hw(), data_root=tmp_path)
     try:
@@ -119,7 +119,7 @@ def test_model_manager_disables_button_for_verified_weights(
         ),
     ]
     monkeypatch.setattr(
-        "vmt.app.model_manager_dialog.inspect_all_models",
+        "stridit.app.model_manager_dialog.inspect_all_models",
         lambda verify_hash=True: fake_statuses,
     )
     dlg = ModelManagerDialog(

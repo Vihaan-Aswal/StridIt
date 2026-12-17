@@ -8,11 +8,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from vmt.core.errors import BadInputError
-from vmt.pipeline.decoder import FrameDecoder
-from vmt.pipeline.exporter import ExportConfig, ExportSession, build_ffmpeg_command
-from vmt.pipeline.ffmpeg_utils import ffmpeg_path_arg, run_tool
-from vmt.pipeline.sourceinfo import probe_source
+from stridit.core.errors import BadInputError
+from stridit.pipeline.decoder import FrameDecoder
+from stridit.pipeline.exporter import ExportConfig, ExportSession, build_ffmpeg_command
+from stridit.pipeline.ffmpeg_utils import ffmpeg_path_arg, run_tool
+from stridit.pipeline.sourceinfo import probe_source
 
 
 def test_ffmpeg_path_arg_rejects_nul_and_resolves_leading_dash() -> None:
@@ -28,8 +28,8 @@ def test_ffmpeg_path_arg_rejects_nul_and_resolves_leading_dash() -> None:
 def test_build_ffmpeg_command_sanitizes_metadata_and_escapes_percent(tmp_path: Path) -> None:
     import pytest
 
-    from vmt.core.errors import FfmpegError
-    from vmt.pipeline.ffmpeg_utils import find_executable
+    from stridit.core.errors import FfmpegError
+    from stridit.pipeline.ffmpeg_utils import find_executable
 
     try:
         find_executable("ffmpeg")
@@ -87,8 +87,8 @@ def test_leading_dash_unicode_quotes_media_roundtrip(tmp_path: Path) -> None:
     """Real FFmpeg/FFprobe/PyAV round-trip on a filename starting with '-' + quotes + Unicode."""
     import pytest
 
-    from vmt.core.errors import FfmpegError
-    from vmt.pipeline.ffmpeg_utils import find_executable
+    from stridit.core.errors import FfmpegError
+    from stridit.pipeline.ffmpeg_utils import find_executable
 
     try:
         find_executable("ffmpeg")

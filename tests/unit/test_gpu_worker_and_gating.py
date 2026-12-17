@@ -14,11 +14,11 @@ from typing import Any
 
 import pytest
 
-from vmt.core.errors import BadInputError
-from vmt.core.protocol import Message, make_command, read_message, write_message
-from vmt.core.shm import MAX_SHM_CHUNK_BYTES, plan_shm_frame_count
-from vmt.core.supervisor import GPU_ROLES
-from vmt.pipeline.memory_gate import MemoryGateState, should_admit_to_memory
+from stridit.core.errors import BadInputError
+from stridit.core.protocol import Message, make_command, read_message, write_message
+from stridit.core.shm import MAX_SHM_CHUNK_BYTES, plan_shm_frame_count
+from stridit.core.supervisor import GPU_ROLES
+from stridit.pipeline.memory_gate import MemoryGateState, should_admit_to_memory
 
 
 def test_memory_gate_rejects_black_frame_and_collapse_and_recovers() -> None:
@@ -84,8 +84,8 @@ def _run_tracker_snippet(code: str) -> dict[str, Any]:
 _LUMA_SNIPPET = """
 import json
 import torch
-from vmt.pipeline.memory_gate import MemoryGateState, should_admit_to_memory
-from vmt.workers.tracker import _true_luma_mean
+from stridit.pipeline.memory_gate import MemoryGateState, should_admit_to_memory
+from stridit.workers.tracker import _true_luma_mean
 
 
 def normalized_constant(pixel_255):
@@ -121,7 +121,7 @@ def test_true_luma_of_normalized_pure_black_is_zero_and_gate_rejects_black_frame
 
 _EVICT_SNIPPET = """
 import json
-from vmt.workers.tracker import _evict_rejected_noncond_frame
+from stridit.workers.tracker import _evict_rejected_noncond_frame
 
 
 state = {
@@ -180,7 +180,7 @@ _GPU_CANCEL_SNIPPET = """
 import sys
 import time
 
-from vmt.workers.gpu import GpuWorker
+from stridit.workers.gpu import GpuWorker
 
 gw = GpuWorker()
 gw._matting._matter = object()
@@ -358,7 +358,7 @@ _GPU_CANCEL_BEFORE_DISPATCH_SNIPPET = """
 import sys
 import time
 
-from vmt.workers.gpu import GpuWorker
+from stridit.workers.gpu import GpuWorker
 
 gw = GpuWorker()
 gw._matting._matter = object()
@@ -486,7 +486,7 @@ def test_mask_store_concurrent_rlock_safety(tmp_path: Path) -> None:
     """Concurrent alpha/crop_alpha/delete/clear calls on MaskStore stay thread-safe."""
     import numpy as np
 
-    from vmt.pipeline.mask_store import CropAlphaEntry, MaskStore
+    from stridit.pipeline.mask_store import CropAlphaEntry, MaskStore
 
     store = MaskStore(tmp_path / "sess", width=16, height=16)
     alpha = np.full((16, 16), 128, dtype=np.uint8)
@@ -536,7 +536,7 @@ def test_true_luma_mean_zero_alloc_exactness() -> None:
     """Run in subprocess so the main unit-test process never imports torch."""
     code = (
         "import torch\n"
-        "from vmt.workers.tracker import _SAM2_IMG_MEAN, _SAM2_IMG_STD, _true_luma_mean\n"
+        "from stridit.workers.tracker import _SAM2_IMG_MEAN, _SAM2_IMG_STD, _true_luma_mean\n"
         "mean = torch.tensor(_SAM2_IMG_MEAN, dtype=torch.float32)[:, None, None]\n"
         "std = torch.tensor(_SAM2_IMG_STD, dtype=torch.float32)[:, None, None]\n"
         "black_norm = (torch.zeros((3, 16, 16), dtype=torch.float32) - mean) / std\n"
@@ -558,7 +558,7 @@ def test_true_luma_mean_zero_alloc_exactness() -> None:
 def test_vram_guard_nvml_init_called_once(monkeypatch: pytest.MonkeyPatch) -> None:
     import types
 
-    from vmt.workers import vram_guard
+    from stridit.workers import vram_guard
 
     init_calls = 0
 
@@ -594,10 +594,10 @@ def test_tracker_open_segment_shm_multibatch_ingestion() -> None:
         "    sam2_pkg.sam2_video_predictor = sam2_vp_mod\n"
         "    sys.modules['sam2'] = sam2_pkg\n"
         "    sys.modules['sam2.sam2_video_predictor'] = sam2_vp_mod\n"
-        "from vmt.core.protocol import make_command\n"
-        "from vmt.core.shm import ShmChunkBuffer\n"
-        "from vmt.workers.tracker import TrackerWorker\n"
-        "from vmt.workers.vram_guard import VramGuard\n"
+        "from stridit.core.protocol import make_command\n"
+        "from stridit.core.shm import ShmChunkBuffer\n"
+        "from stridit.workers.tracker import TrackerWorker\n"
+        "from stridit.workers.vram_guard import VramGuard\n"
         "worker = TrackerWorker()\n"
         "captured = {}\n"
         "class _FakePredictor:\n"

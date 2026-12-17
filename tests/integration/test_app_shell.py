@@ -8,9 +8,9 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QApplication
 
-from vmt.app.main_window import MainWindow
-from vmt.core.config import load_config
-from vmt.core.identity import APP_TITLE
+from stridit.app.main_window import MainWindow
+from stridit.core.config import load_config
+from stridit.core.identity import APP_TITLE
 
 
 def _ensure_offscreen_app() -> QApplication:
@@ -21,11 +21,11 @@ def _ensure_offscreen_app() -> QApplication:
     return QApplication([])
 
 
-def test_main_window_opens_sweeps_orphans_and_persists_settings(vmt_data_dir: Path) -> None:
+def test_main_window_opens_sweeps_orphans_and_persists_settings(stridit_data_dir: Path) -> None:
     app = _ensure_offscreen_app()
 
     # Create an unlocked orphan session before launch to verify startup sweep (FR-S02)
-    orphan_dir = vmt_data_dir / "sessions" / "orphan_on_boot"
+    orphan_dir = stridit_data_dir / "sessions" / "orphan_on_boot"
     orphan_dir.mkdir(parents=True, exist_ok=True)
     (orphan_dir / "dummy.txt").write_text("stale", encoding="utf-8")
 

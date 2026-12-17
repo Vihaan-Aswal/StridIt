@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from vmt.pipeline.decoder import FrameDecoder
+from stridit.pipeline.decoder import FrameDecoder
 
 CLIPS_DIR = Path(r".stridit_dev\fixtures\clips")
 C9_CLIP = CLIPS_DIR / "C9_person_1080p.mp4"

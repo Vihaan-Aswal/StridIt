@@ -10,12 +10,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from vmt.core.errors import DiskFullError
-from vmt.core.protocol import Message
-from vmt.core.shm import ShmSenderChannel
-from vmt.core.supervisor import WorkerSupervisor
-from vmt.core.workspace import WorkspaceManager
-from vmt.pipeline.fidelity import probe_export_fidelity
+from stridit.core.errors import DiskFullError
+from stridit.core.protocol import Message
+from stridit.core.shm import ShmSenderChannel
+from stridit.core.supervisor import WorkerSupervisor
+from stridit.core.workspace import WorkspaceManager
+from stridit.pipeline.fidelity import probe_export_fidelity
 
 
 def _require_ffmpeg() -> None:
@@ -156,7 +156,7 @@ def test_export_worker_abort_and_disk_full_preflight(tmp_path: Path) -> None:
 
 def test_td02_kill_during_real_export_and_relaunch_cleanup(
     tmp_path: Path,
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
     kill_process: Callable[[int], None],
 ) -> None:
     """T-D02 (M2-13): Killing export worker mid-export leaves .partial swept on relaunch."""
@@ -165,7 +165,7 @@ def test_td02_kill_during_real_export_and_relaunch_cleanup(
     frame_bytes = np.full((h, w), 90, dtype=np.uint8).tobytes()
     dest = tmp_path / "killed_export.mov"
 
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     session = ws.create_session(media_identity={"name": "test.mp4"})
 
     with WorkerSupervisor() as sup, ShmSenderChannel("td02", "export") as chan:
@@ -201,7 +201,7 @@ def test_td02_kill_during_real_export_and_relaunch_cleanup(
 
     # Simulate app relaunch after crash: lock is released, sweep_orphans deletes partial & session
     session.release_lock()
-    report = WorkspaceManager(data_root=vmt_data_dir).sweep_orphans()
+    report = WorkspaceManager(data_root=stridit_data_dir).sweep_orphans()
     assert not partial.exists()
     assert not dest.exists()
     assert list(ws.sessions_dir.iterdir()) == []

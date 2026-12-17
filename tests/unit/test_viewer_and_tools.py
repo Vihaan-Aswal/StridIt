@@ -9,10 +9,10 @@ from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QImage, QMouseEvent
 from PySide6.QtWidgets import QApplication
 
-from vmt.app.timeline import MaskStateStrip
-from vmt.app.tools_panel import ToolsPanel
-from vmt.app.viewer import DISPLAY_MODES, ViewerWidget
-from vmt.core.errors import InternalError, exception_to_vmt_error, format_error_for_user
+from stridit.app.timeline import MaskStateStrip
+from stridit.app.tools_panel import ToolsPanel
+from stridit.app.viewer import DISPLAY_MODES, ViewerWidget
+from stridit.core.errors import InternalError, exception_to_vmt_error, format_error_for_user
 
 
 def _ensure_offscreen_app() -> QApplication:

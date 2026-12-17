@@ -11,16 +11,16 @@ from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QColor, QImage, QMouseEvent
 from PySide6.QtWidgets import QApplication, QColorDialog
 
-from vmt.app.export_dialog import ExportDialog
-from vmt.app.layers_panel import LayersPanel
-from vmt.app.main_window import MainWindow
-from vmt.app.timeline import TimelineWidget
-from vmt.app.viewer import ViewerWidget, _qimage_to_rgb_array
-from vmt.core.hardware import GpuInfo, HardwareReport
-from vmt.core.workspace import WorkspaceManager
-from vmt.pipeline.mask_edit import apply_brush_segment
-from vmt.pipeline.mask_store import MaskStore
-from vmt.pipeline.project import (
+from stridit.app.export_dialog import ExportDialog
+from stridit.app.layers_panel import LayersPanel
+from stridit.app.main_window import MainWindow
+from stridit.app.timeline import TimelineWidget
+from stridit.app.viewer import ViewerWidget, _qimage_to_rgb_array
+from stridit.core.hardware import GpuInfo, HardwareReport
+from stridit.core.workspace import WorkspaceManager
+from stridit.pipeline.mask_edit import apply_brush_segment
+from stridit.pipeline.mask_store import MaskStore
+from stridit.pipeline.project import (
     SubjectLayer,
     default_layer_color,
     default_subject_layer,
@@ -382,10 +382,10 @@ def test_export_dialog_layer_scope_and_refine_all(tmp_path: Path) -> None:
 
 
 def test_mainwindow_layers_persist_in_project_and_delete_cleans_store(
-    vmt_data_dir: Path, tmp_path: Path
+    stridit_data_dir: Path, tmp_path: Path
 ) -> None:
     _ensure_app()
-    win = _make_win(vmt_data_dir)
+    win = _make_win(stridit_data_dir)
     try:
         media = tmp_path / "clip.mp4"
         media.write_bytes(b"x" * 4096)
@@ -443,10 +443,10 @@ def test_mainwindow_layers_persist_in_project_and_delete_cleans_store(
 
 
 def test_mainwindow_locked_layer_blocks_brush_and_point(
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
 ) -> None:
     _ensure_app()
-    win = _make_win(vmt_data_dir)
+    win = _make_win(stridit_data_dir)
     try:
         store = _open_fake_clip(win)
         win.viewer_panel.resize(W, H)
@@ -478,10 +478,10 @@ def test_mainwindow_locked_layer_blocks_brush_and_point(
 
 
 def test_cross_layer_ctrl_z_via_ui_never_corrupts_other_subject(
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
 ) -> None:
     _ensure_app()
-    win = _make_win(vmt_data_dir)
+    win = _make_win(stridit_data_dir)
     try:
         store = _open_fake_clip(win)
         assert (store.height, store.width) == (H, W)
@@ -547,20 +547,20 @@ def test_cross_layer_ctrl_z_via_ui_never_corrupts_other_subject(
 
 def test_layers_panel_boundaries_and_identity() -> None:
     repo = Path(__file__).resolve().parents[2]
-    source = (repo / "src" / "vmt" / "app" / "layers_panel.py").read_text(encoding="utf-8")
-    for forbidden in ("vmt.workers", "import torch", "import sam2", "import edgetam"):
+    source = (repo / "src" / "stridit" / "app" / "layers_panel.py").read_text(encoding="utf-8")
+    for forbidden in ("stridit.workers", "import torch", "import sam2", "import edgetam"):
         assert forbidden not in source
     assert '"VMT"' not in source  # app name only via core.identity (P-17)
 
 
 def test_delete_layer_purges_undo_and_dirty_matte_isolation(
-    vmt_data_dir: Path, tmp_path: Path
+    stridit_data_dir: Path, tmp_path: Path
 ) -> None:
     _ensure_app()
-    from vmt.app.main_window import MainWindow
-    from vmt.core.config import AppConfig
-    from vmt.core.hardware import GpuInfo, HardwareReport
-    from vmt.pipeline.mask_store import MaskStore
+    from stridit.app.main_window import MainWindow
+    from stridit.core.config import AppConfig
+    from stridit.core.hardware import GpuInfo, HardwareReport
+    from stridit.pipeline.mask_store import MaskStore
 
     hw = HardwareReport(
         gpus=(
@@ -612,7 +612,7 @@ def test_delete_layer_purges_undo_and_dirty_matte_isolation(
 
 def test_export_dialog_separate_scales_estimate_and_sets_tooltip(tmp_path: Path) -> None:
     _ensure_app()
-    from vmt.app.export_dialog import ExportDialog
+    from stridit.app.export_dialog import ExportDialog
 
     info = {
         "path": str(tmp_path / "clip.mp4"),

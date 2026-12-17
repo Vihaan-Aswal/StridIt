@@ -11,9 +11,9 @@ import pytest
 from PySide6.QtCore import QEventLoop
 from PySide6.QtWidgets import QApplication
 
-from vmt.app.main_window import MainWindow
-from vmt.core.models import resolve_model_path
-from vmt.core.workspace import WorkspaceManager
+from stridit.app.main_window import MainWindow
+from stridit.core.models import resolve_model_path
+from stridit.core.workspace import WorkspaceManager
 
 pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
 
@@ -40,14 +40,14 @@ def _spin_until(app: QApplication, pred: object, *, timeout_s: float = 90.0) -> 
 
 
 def test_m4_tq06_span_limited_retrack_preserves_locked_and_outside_frames(
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
 ) -> None:
     """T-Q06: Mid-clip correction re-tracks only affected span, preserving locked keys."""
     if resolve_model_path("edgetam") is None or not C9_CLIP.exists():
         pytest.skip("EdgeTAM weights or C9_person_1080p.mp4 not accessible")
 
     app = _ensure_offscreen_app()
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     win = MainWindow(workspace=ws, show_error_dialogs=False)
     if not win.hardware.ai_ready:
         win.close()

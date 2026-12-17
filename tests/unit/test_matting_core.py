@@ -11,13 +11,13 @@ from typing import Any
 import numpy as np
 import pytest
 
-from vmt.core.errors import BadInputError, ModelMissingError
-from vmt.core.ipc_schemas import MatteRunChunkShmCmd
-from vmt.core.models import verify_model_weights
-from vmt.core.protocol import Message, make_command
-from vmt.core.shm import ShmChunkBuffer
-from vmt.pipeline.mask_store import MaskStore
-from vmt.pipeline.matting import (
+from stridit.core.errors import BadInputError, ModelMissingError
+from stridit.core.ipc_schemas import MatteRunChunkShmCmd
+from stridit.core.models import verify_model_weights
+from stridit.core.protocol import Message, make_command
+from stridit.core.shm import ShmChunkBuffer
+from stridit.pipeline.mask_store import MaskStore
+from stridit.pipeline.matting import (
     DEFAULT_MATTING_BUDGET_MP,
     CropBox,
     blend_overlap_alpha,
@@ -29,8 +29,8 @@ from vmt.pipeline.matting import (
     prepare_seed_alpha_crop,
     scale_and_pad_box,
 )
-from vmt.workers.matting import MatAnyoneEMatter, MattingWorker
-from vmt.workers.vram_guard import VramGuard
+from stridit.workers.matting import MatAnyoneEMatter, MattingWorker
+from stridit.workers.vram_guard import VramGuard
 
 
 def test_scale_and_pad_box_clamps_and_compute_matting_size_respects_budget() -> None:

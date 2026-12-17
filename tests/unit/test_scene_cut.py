@@ -7,7 +7,11 @@ from pathlib import Path
 
 import numpy as np
 
-from vmt.pipeline.scene_cut import detect_scene_cuts, detect_scene_cuts_in_video, frame_cut_score
+from stridit.pipeline.scene_cut import (
+    detect_scene_cuts,
+    detect_scene_cuts_in_video,
+    frame_cut_score,
+)
 
 logger = logging.getLogger(__name__)
 

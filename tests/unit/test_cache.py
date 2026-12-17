@@ -7,7 +7,7 @@ import random
 import numpy as np
 import pytest
 
-from vmt.pipeline.cache import CacheStats, FrameCache, compute_proxy_cache_budget_bytes
+from stridit.pipeline.cache import CacheStats, FrameCache, compute_proxy_cache_budget_bytes
 
 
 def _make_frame(h: int, w: int, fill: int = 0) -> np.ndarray:

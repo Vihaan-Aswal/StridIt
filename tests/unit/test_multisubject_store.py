@@ -9,8 +9,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from vmt.core.errors import BadInputError
-from vmt.pipeline.mask_edit import (
+from stridit.core.errors import BadInputError
+from stridit.pipeline.mask_edit import (
     BatchMaskEdit,
     MaskPatchEdit,
     MaskUndoStack,
@@ -19,8 +19,8 @@ from vmt.pipeline.mask_edit import (
     make_mask_patch_edit,
     record_obj_id,
 )
-from vmt.pipeline.mask_store import MaskStore
-from vmt.pipeline.project import (
+from stridit.pipeline.mask_store import MaskStore
+from stridit.pipeline.project import (
     DEFAULT_LAYER_COLORS,
     ProjectLockedKey,
     ProjectMediaRef,

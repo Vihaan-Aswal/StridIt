@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from vmt.pipeline.mask_edit import (
+from stridit.pipeline.mask_edit import (
     MaskUndoStack,
     apply_brush_segment,
     apply_brush_stroke,
@@ -14,7 +14,7 @@ from vmt.pipeline.mask_edit import (
     make_mask_patch_edit,
     sample_stroke_prompt_points,
 )
-from vmt.pipeline.mask_store import MaskStore
+from stridit.pipeline.mask_store import MaskStore
 
 
 def test_brush_segment_interpolates_continuously_without_gaps() -> None:

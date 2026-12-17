@@ -8,9 +8,9 @@ import shutil
 import winreg
 from pathlib import Path
 
-from vmt.core.config import AppConfig, save_config
-from vmt.core.identity import APP_NAME
-from vmt.core.workspace import WorkspaceManager
+from stridit.core.config import AppConfig, save_config
+from stridit.core.identity import APP_NAME
+from stridit.core.workspace import WorkspaceManager
 
 
 def test_ti01_portable_clean_removal_leaves_zero_artifacts(tmp_path: Path) -> None:

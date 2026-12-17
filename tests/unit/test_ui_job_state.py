@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from vmt.app.controllers.job_state import UiJobState, UiJobStateMachine
+from stridit.app.controllers.job_state import UiJobState, UiJobStateMachine
 
 
 class _FakeUiTarget:

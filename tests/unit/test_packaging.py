@@ -9,27 +9,27 @@ from pathlib import Path
 
 import pytest
 
-from vmt.core.errors import FfmpegError, ModelMissingError
-from vmt.core.identity import (
+from stridit.core.errors import FfmpegError, ModelMissingError
+from stridit.core.identity import (
     APP_NAME,
     APP_VERSION,
     DATA_DIR_ENV_VAR,
     FFMPEG_DIR_ENV_VAR,
     NON_COMMERCIAL_NOTICE,
 )
-from vmt.core.licenses import (
+from stridit.core.licenses import (
     COMPONENTS,
     build_third_party_licenses_text,
     resolve_licenses_dir,
 )
-from vmt.core.models import resolve_model_path, verify_model_weights
-from vmt.core.supervisor import build_worker_command
-from vmt.pipeline import ffmpeg_utils
+from stridit.core.models import resolve_model_path, verify_model_weights
+from stridit.core.supervisor import build_worker_command
+from stridit.pipeline import ffmpeg_utils
 
 
 def test_build_worker_command_dev_vs_frozen(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "frozen", False, raising=False)
-    assert build_worker_command("tracker") == [sys.executable, "-m", "vmt.workers", "tracker"]
+    assert build_worker_command("tracker") == [sys.executable, "-m", "stridit.workers", "tracker"]
 
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     assert build_worker_command("tracker") == [sys.executable, "--worker-role", "tracker"]
@@ -41,7 +41,7 @@ def test_find_executable_env_and_frozen_bin(
 ) -> None:
     exe_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
 
-    # 1. Explicit VMT_FFMPEG_DIR override wins
+    # 1. Explicit STRIDIT_FFMPEG_DIR override wins
     env_bin = tmp_path / "env_bin"
     env_bin.mkdir()
     env_ffmpeg = env_bin / exe_name
@@ -70,14 +70,14 @@ def test_find_executable_env_and_frozen_bin(
 def test_offline_model_resolution_flat_and_corrupt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    data_dir = tmp_path / "vmt_data"
+    data_dir = tmp_path / "stridit_data"
     models_dir = data_dir / "models"
     models_dir.mkdir(parents=True)
     monkeypatch.setenv(DATA_DIR_ENV_VAR, str(data_dir))
-    monkeypatch.delenv("VMT_EDGETAM_CKPT", raising=False)
-    monkeypatch.delenv("VMT_MATANYONE2_CKPT", raising=False)
+    monkeypatch.delenv("STRIDIT_EDGETAM_CKPT", raising=False)
+    monkeypatch.delenv("STRIDIT_MATANYONE_E_CKPT", raising=False)
 
-    # Flat layout under <VMT_DATA_DIR>/models/edgetam.pt
+    # Flat layout under <STRIDIT_DATA_DIR>/models/edgetam.pt
     fake_ckpt = models_dir / "edgetam.pt"
     fake_ckpt.write_bytes(b"corrupt-weights")
     assert resolve_model_path("edgetam") == fake_ckpt
@@ -115,12 +115,12 @@ def test_third_party_licenses_complete_ti04() -> None:
 
 def test_about_dialog_and_main_window_menu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    monkeypatch.setenv(DATA_DIR_ENV_VAR, str(tmp_path / "vmt_data"))
+    monkeypatch.setenv(DATA_DIR_ENV_VAR, str(tmp_path / "stridit_data"))
 
     from PySide6.QtWidgets import QApplication
 
-    from vmt.app.about_dialog import AboutDialog
-    from vmt.app.main_window import MainWindow
+    from stridit.app.about_dialog import AboutDialog
+    from stridit.app.main_window import MainWindow
 
     app = QApplication.instance() or QApplication([])
     assert app is not None
@@ -155,7 +155,7 @@ def test_generate_assets_writes_multires_swiss_cutout_ico(
     from PySide6.QtSvg import QSvgRenderer
     from PySide6.QtWidgets import QApplication
 
-    from vmt.app.ui.icons import APP_ICON_SIZES, APP_ICON_SVG, build_app_icon
+    from stridit.app.ui.icons import APP_ICON_SIZES, APP_ICON_SVG, build_app_icon
 
     QApplication.instance() or QApplication([])
 
@@ -175,7 +175,7 @@ def test_generate_assets_writes_multires_swiss_cutout_ico(
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    ico_path = tmp_path / "vmt.ico"
+    ico_path = tmp_path / "stridit.ico"
     mod.write_ico(ico_path)
     raw = ico_path.read_bytes()
     reserved, ico_type, count = struct.unpack_from("<HHH", raw, 0)

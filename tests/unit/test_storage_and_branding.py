@@ -10,10 +10,10 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from vmt.app.__main__ import parse_startup_open_path
-from vmt.app.first_run_dialog import FirstRunDialog, should_show_first_run
-from vmt.core.config import AppConfig, load_config, save_config, validate_config_dict
-from vmt.core.identity import (
+from stridit.app.__main__ import parse_startup_open_path
+from stridit.app.first_run_dialog import FirstRunDialog, should_show_first_run
+from stridit.core.config import AppConfig, load_config, save_config, validate_config_dict
+from stridit.core.identity import (
     APP_NAME,
     APP_USER_MODEL_ID,
     APP_VERSION,
@@ -25,11 +25,11 @@ from vmt.core.identity import (
     REGISTRY_KEY_PATH,
     UI_EXECUTABLE_NAME,
 )
-from vmt.core.paths import (
+from stridit.core.paths import (
     resolve_storage_preferences,
     write_registry_storage_prefs,
 )
-from vmt.pipeline.project import (
+from stridit.pipeline.project import (
     ProjectMediaRef,
     VmtProject,
     find_autosave,
@@ -59,11 +59,9 @@ def test_stridit_identity_constants() -> None:
 def test_storage_three_tier_resolution_and_registry_isolation(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # Tier 1: Env override (STRIDIT_DATA_DIR wins over VMT_DATA_DIR)
+    # Tier 1: Env override (STRIDIT_DATA_DIR takes precedence over portable/registry)
     env_a = tmp_path / "env_a"
-    env_b = tmp_path / "env_b"
     monkeypatch.setenv(DATA_DIR_ENV_VAR, str(env_a))
-    monkeypatch.setenv(LEGACY_DATA_DIR_ENV_VAR, str(env_b))
     prefs_env = resolve_storage_preferences(registry_reader=lambda _k: {"DataDir": str(tmp_path)})
     assert prefs_env.tier == "env"
     assert prefs_env.data_dir == env_a.resolve()

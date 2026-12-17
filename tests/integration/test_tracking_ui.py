@@ -14,15 +14,15 @@ import pytest
 from PySide6.QtCore import QEventLoop
 from PySide6.QtWidgets import QApplication
 
-from vmt.app.export_dialog import ExportRequest
-from vmt.app.main_window import MainWindow
-from vmt.core.errors import MessageKey, format_user_message
-from vmt.core.hardware import GpuInfo, HardwareReport
-from vmt.core.models import resolve_model_path
-from vmt.core.protocol import Message, make_result
-from vmt.core.shm import ShmSenderChannel
-from vmt.core.workspace import WorkspaceManager
-from vmt.pipeline.fidelity import probe_export_fidelity
+from stridit.app.export_dialog import ExportRequest
+from stridit.app.main_window import MainWindow
+from stridit.core.errors import MessageKey, format_user_message
+from stridit.core.hardware import GpuInfo, HardwareReport
+from stridit.core.models import resolve_model_path
+from stridit.core.protocol import Message, make_result
+from stridit.core.shm import ShmSenderChannel
+from stridit.core.workspace import WorkspaceManager
+from stridit.pipeline.fidelity import probe_export_fidelity
 
 pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
 
@@ -84,14 +84,14 @@ def _spin_until(app: QApplication, predicate: Callable[[], bool], timeout_s: flo
     ],
 )
 def test_m3_09_hardware_gate_disables_ai_with_exact_message(
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
     synthetic_clip_factory: Callable[..., Path],
     hw_report: HardwareReport,
     expected_substr: str,
 ) -> None:
     app = _ensure_offscreen_app()
     clip = synthetic_clip_factory(name="hw.mp4", width=320, height=180, fps=24, duration_sec=0.5)
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     win = MainWindow(workspace=ws, hardware_report=hw_report, show_error_dialogs=False)
     win.show()
     app.processEvents()
@@ -115,13 +115,13 @@ def test_m3_09_hardware_gate_disables_ai_with_exact_message(
 
 def test_m3_11_prompt_and_export_with_mask_store(
     tmp_path: Path,
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
     synthetic_clip_factory: Callable[..., Path],
 ) -> None:
     """Verify MainWindow prompt -> MaskStore -> MaskStateStrip -> Export pipeline."""
     app = _ensure_offscreen_app()
     clip = synthetic_clip_factory(name="ui_m3.mp4", width=320, height=180, fps=24, duration_sec=0.5)
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     hw_ok = HardwareReport(
         gpus=(GpuInfo(0, "GTX 1650 Ti", 4096, 3500, "0000:01:00.0"),),
         driver_version="610.91",
@@ -210,13 +210,13 @@ def test_m3_11_prompt_and_export_with_mask_store(
         app.processEvents()
 
 
-def test_m3_real_gpu_cold_start_prompt_and_coalescing(vmt_data_dir: Path) -> None:
+def test_m3_real_gpu_cold_start_prompt_and_coalescing(stridit_data_dir: Path) -> None:
     c9_clip = Path(r".stridit_dev\fixtures\clips\C9_person_1080p.mp4")
     if resolve_model_path("edgetam") is None or not c9_clip.exists():
         pytest.skip("EdgeTAM weights or C9_person_1080p.mp4 not accessible")
 
     app = _ensure_offscreen_app()
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     win = MainWindow(workspace=ws, show_error_dialogs=False)
     if not win.hardware.ai_ready:
         win.close()
@@ -258,13 +258,13 @@ def test_m3_real_gpu_cold_start_prompt_and_coalescing(vmt_data_dir: Path) -> Non
         app.processEvents()
 
 
-def test_m3_real_gpu_tracking_prompts_and_cancel_recovery(vmt_data_dir: Path) -> None:
+def test_m3_real_gpu_tracking_prompts_and_cancel_recovery(stridit_data_dir: Path) -> None:
     c9_clip = Path(r".stridit_dev\fixtures\clips\C9_person_1080p.mp4")
     if resolve_model_path("edgetam") is None or not c9_clip.exists():
         pytest.skip("EdgeTAM weights or C9_person_1080p.mp4 not accessible")
 
     app = _ensure_offscreen_app()
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     win = MainWindow(workspace=ws, show_error_dialogs=False)
     if not win.hardware.ai_ready:
         win.close()

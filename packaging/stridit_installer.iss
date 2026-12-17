@@ -9,7 +9,7 @@
 #endif
 
 #ifndef IconFile
-  #define IconFile "..\.stridit_dev\build\vmt.ico"
+  #define IconFile "..\.stridit_dev\build\stridit.ico"
 #endif
 
 [Setup]
@@ -58,7 +58,7 @@ Name: "{group}\Uninstall StridIt"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\StridIt"; Filename: "{app}\StridIt.exe"; Tasks: desktopicon
 
 [Registry]
-; 3-tier user storage paths read by src/vmt/core/paths.py (Installed mode)
+; 3-tier user storage paths read by src/stridit/core/paths.py (Installed mode)
 Root: HKCU; Subkey: "Software\StridIt"; ValueType: string; ValueName: "DataDir"; ValueData: "{code:GetDataDir}"
 Root: HKCU; Subkey: "Software\StridIt"; ValueType: string; ValueName: "ModelsDir"; ValueData: "{code:GetModelsDir}"
 Root: HKCU; Subkey: "Software\StridIt"; ValueType: string; ValueName: "DefaultExportDir"; ValueData: "{code:GetExportDir}"

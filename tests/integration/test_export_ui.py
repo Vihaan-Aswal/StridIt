@@ -11,10 +11,10 @@ from pathlib import Path
 from PySide6.QtCore import QEventLoop
 from PySide6.QtWidgets import QApplication
 
-from vmt.app.export_dialog import ExportDialog, ExportRequest
-from vmt.app.main_window import MainWindow
-from vmt.core.workspace import WorkspaceManager
-from vmt.pipeline.fidelity import probe_export_fidelity
+from stridit.app.export_dialog import ExportDialog, ExportRequest
+from stridit.app.main_window import MainWindow
+from stridit.core.workspace import WorkspaceManager
+from stridit.pipeline.fidelity import probe_export_fidelity
 
 
 def _ensure_offscreen_app() -> QApplication:
@@ -92,14 +92,14 @@ def test_export_dialog_presets_range_disk_preflight_and_overwrite(
 
 def test_main_window_export_progress_complete_and_cancel(
     tmp_path: Path,
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
     synthetic_clip_factory: Callable[..., Path],
 ) -> None:
     app = _ensure_offscreen_app()
     clip = synthetic_clip_factory(
         name="ui_exp.mp4", width=320, height=180, fps=24, duration_sec=0.5
     )
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     win = MainWindow(workspace=ws, show_error_dialogs=False)
     win.show()
     app.processEvents()

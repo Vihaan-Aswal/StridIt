@@ -7,16 +7,16 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from vmt.core.config import AppConfig, save_config
-from vmt.core.logging_setup import configure_logging, shutdown_logging
-from vmt.core.workspace import WorkspaceManager
+from stridit.core.config import AppConfig, save_config
+from stridit.core.logging_setup import configure_logging, shutdown_logging
+from stridit.core.workspace import WorkspaceManager
 
 
-def test_td01_normal_lifecycle_leaves_sessions_empty(vmt_data_dir: Path) -> None:
+def test_td01_normal_lifecycle_leaves_sessions_empty(stridit_data_dir: Path) -> None:
     """T-D01: Open, do work, close -> sessions/ empty; only config, models, logs remain."""
     save_config(AppConfig())
-    (vmt_data_dir / "models").mkdir(exist_ok=True)
-    log = configure_logging(AppConfig(), logger_name="vmt.test_td01")
+    (stridit_data_dir / "models").mkdir(exist_ok=True)
+    log = configure_logging(AppConfig(), logger_name="stridit.test_td01")
     try:
         log.info("Starting T-D01 session")
         ws = WorkspaceManager()
@@ -27,15 +27,15 @@ def test_td01_normal_lifecycle_leaves_sessions_empty(vmt_data_dir: Path) -> None
             (session.session_dir / "track_seg_0").mkdir()
             (session.session_dir / "track_seg_0" / "00000.jpg").write_bytes(b"fake")
     finally:
-        shutdown_logging(logger_name="vmt.test_td01")
+        shutdown_logging(logger_name="stridit.test_td01")
 
     assert list(ws.sessions_dir.iterdir()) == []
-    top_level = {p.name for p in vmt_data_dir.iterdir()}
+    top_level = {p.name for p in stridit_data_dir.iterdir()}
     assert top_level <= {"config.json", "models", "logs", "sessions"}
 
 
 def test_td02_stub_taskkill_orphan_and_partial_sweep(
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
     tmp_path: Path,
     kill_process: Callable[[int], None],
 ) -> None:
@@ -48,7 +48,7 @@ def test_td02_stub_taskkill_orphan_and_partial_sweep(
     child_script = (
         "import sys, time\n"
         "from pathlib import Path\n"
-        "from vmt.core.workspace import WorkspaceManager\n"
+        "from stridit.core.workspace import WorkspaceManager\n"
         "ws = WorkspaceManager()\n"
         "session = ws.create_session(session_id='killed_sess')\n"
         f"partial = Path({str(partial_export)!r})\n"

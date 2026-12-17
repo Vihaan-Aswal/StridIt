@@ -11,8 +11,8 @@ from pathlib import Path
 from tests.conftest import UIStallWatchdog
 
 
-def test_vmt_data_dir_fixture_sets_isolated_env(vmt_data_dir: Path) -> None:
-    assert vmt_data_dir.is_dir()
+def test_stridit_data_dir_fixture_sets_isolated_env(stridit_data_dir: Path) -> None:
+    assert stridit_data_dir.is_dir()
 
 
 def test_synthetic_clip_factory_creates_valid_mp4(

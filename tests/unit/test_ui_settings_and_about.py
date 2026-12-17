@@ -9,17 +9,17 @@ from pathlib import Path
 
 import pytest
 
-from vmt.core.config import AppConfig, ConfigValidationError, load_config, save_config
-from vmt.core.diagnostics import collect_diagnostics_text, sanitize_log_text
-from vmt.core.hardware import GpuInfo, HardwareReport
-from vmt.core.identity import (
+from stridit.core.config import AppConfig, ConfigValidationError, load_config, save_config
+from stridit.core.diagnostics import collect_diagnostics_text, sanitize_log_text
+from stridit.core.hardware import GpuInfo, HardwareReport
+from stridit.core.identity import (
     APP_NAME,
     APP_VERSION,
     DATA_DIR_ENV_VAR,
     PORTABLE_CONFIG_FILENAME,
 )
-from vmt.core.models import MODEL_SPECS, ModelSpec, inspect_model_status
-from vmt.core.paths import get_data_root, get_log_file_path, resolve_portable_data_root
+from stridit.core.models import MODEL_SPECS, ModelSpec, inspect_model_status
+from stridit.core.paths import get_data_root, get_log_file_path, resolve_portable_data_root
 
 
 def test_portable_config_resolution_and_env_precedence(
@@ -39,7 +39,7 @@ def test_portable_config_resolution_and_env_precedence(
     assert resolve_portable_data_root(exe_dir) == abs_target
 
     # When frozen without env override, get_data_root() uses portable.json
-    from vmt.core.identity import LEGACY_DATA_DIR_ENV_VAR
+    from stridit.core.identity import LEGACY_DATA_DIR_ENV_VAR
 
     monkeypatch.delenv(DATA_DIR_ENV_VAR, raising=False)
     monkeypatch.delenv(LEGACY_DATA_DIR_ENV_VAR, raising=False)
@@ -47,7 +47,7 @@ def test_portable_config_resolution_and_env_precedence(
     monkeypatch.setattr(sys, "executable", str(exe_dir / "app.exe"))
     assert get_data_root() == abs_target
 
-    # VMT_DATA_DIR env var takes precedence over portable.json
+    # STRIDIT_DATA_DIR env var takes precedence over portable.json
     env_override = (tmp_path / "env_override").resolve()
     monkeypatch.setenv(DATA_DIR_ENV_VAR, str(env_override))
     assert get_data_root() == env_override
@@ -157,9 +157,9 @@ def test_settings_model_manager_and_diagnostics_ui(
 
     from PySide6.QtWidgets import QApplication
 
-    from vmt.app.main_window import MainWindow
-    from vmt.app.model_manager_dialog import ModelManagerDialog
-    from vmt.app.settings_dialog import SettingsDialog
+    from stridit.app.main_window import MainWindow
+    from stridit.app.model_manager_dialog import ModelManagerDialog
+    from stridit.app.settings_dialog import SettingsDialog
 
     app = QApplication.instance() or QApplication([])
     assert app is not None

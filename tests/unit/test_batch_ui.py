@@ -8,8 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from vmt.app.controllers.batch_controller import BatchController
-from vmt.pipeline.batch_queue import BatchJob, BatchJobMode, BatchMode, BatchQueueStore
+from stridit.app.controllers.batch_controller import BatchController
+from stridit.pipeline.batch_queue import BatchJob, BatchJobMode, BatchMode, BatchQueueStore
 
 
 def _ensure_app() -> None:
@@ -258,7 +258,7 @@ def _dialog_store(tmp_path: Path) -> tuple[BatchQueueStore, BatchJob, BatchJob, 
 
 def test_queue_dialog_populates_rows_and_idle_buttons(tmp_path: Path) -> None:
     _ensure_app()
-    from vmt.app.queue_dialog import QueueDialog
+    from stridit.app.queue_dialog import QueueDialog
 
     store, _j1, _j2, _j3 = _dialog_store(tmp_path)
     ctrl = BatchController(win=None, store=store)
@@ -293,7 +293,7 @@ def test_queue_dialog_populates_rows_and_idle_buttons(tmp_path: Path) -> None:
 
 def test_queue_dialog_move_up_persists_order(tmp_path: Path) -> None:
     _ensure_app()
-    from vmt.app.queue_dialog import QueueDialog
+    from stridit.app.queue_dialog import QueueDialog
 
     store = BatchQueueStore(tmp_path / "q.json")
     j1 = store.add_job(_job(tmp_path, "first"))
@@ -311,7 +311,7 @@ def test_queue_dialog_move_up_persists_order(tmp_path: Path) -> None:
 
 def test_queue_dialog_open_output_disabled_without_outputs(tmp_path: Path) -> None:
     _ensure_app()
-    from vmt.app.queue_dialog import QueueDialog
+    from stridit.app.queue_dialog import QueueDialog
 
     store, _j1, _j2, _j3 = _dialog_store(tmp_path)
     dlg = QueueDialog(None, BatchController(win=None, store=store))
@@ -321,7 +321,7 @@ def test_queue_dialog_open_output_disabled_without_outputs(tmp_path: Path) -> No
 
 
 def _make_export_dialog(tmp_path: Path, **kwargs: Any) -> Any:
-    from vmt.app.export_dialog import ExportDialog
+    from stridit.app.export_dialog import ExportDialog
 
     src = tmp_path / "clip.mp4"
     src.write_bytes(b"src")
@@ -426,7 +426,7 @@ def test_queue_dialog_start_disabled_when_no_pending_and_destroy_safe(tmp_path: 
     _ensure_app()
     from PySide6.QtWidgets import QApplication
 
-    from vmt.app.queue_dialog import QueueDialog
+    from stridit.app.queue_dialog import QueueDialog
 
     store = BatchQueueStore(tmp_path / "q.json")
     j1 = store.add_job(_job(tmp_path, "done_job", mode="composite"))

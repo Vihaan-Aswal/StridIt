@@ -24,12 +24,12 @@ from PySide6.QtCore import QEventLoop
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
-from vmt.app.export_dialog import ExportRequest
-from vmt.app.main_window import MainWindow
-from vmt.app.viewer import _compose_overlay_image
-from vmt.core.hardware import GpuInfo, HardwareReport
-from vmt.core.protocol import Message, make_event, make_result
-from vmt.core.workspace import WorkspaceManager
+from stridit.app.export_dialog import ExportRequest
+from stridit.app.main_window import MainWindow
+from stridit.app.viewer import _compose_overlay_image
+from stridit.core.hardware import GpuInfo, HardwareReport
+from stridit.core.protocol import Message, make_event, make_result
+from stridit.core.workspace import WorkspaceManager
 
 pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
 
@@ -128,7 +128,7 @@ class _FakeMatteSupervisor:
                 make_result(name, "1", {"shm_name": str(p["shm_name"]), "count": p["count"]})
             )
         elif name == "matte.run_chunk_shm":
-            from vmt.core.shm import ShmChunkBuffer
+            from stridit.core.shm import ShmChunkBuffer
 
             self._cancel_matte.clear()
             out_shm = str(p["out_shm"])
@@ -177,7 +177,7 @@ class _FakeMatteSupervisor:
             partial.write_bytes(b"partial")
             fut.set_result(make_result(name, "1", {"partial_path": str(partial)}))
         elif name == "export.frame":
-            from vmt.core.shm import FrameDescriptor, read_shm_frame
+            from stridit.core.shm import FrameDescriptor, read_shm_frame
 
             desc = FrameDescriptor.from_dict(p["frame"])
             self.exported_frames.append(read_shm_frame(desc))
@@ -212,9 +212,9 @@ def test_viewer_soft_alpha_compositing_modes() -> None:
     assert fil.pixelColor(8, 8).red() > 190
 
 
-def test_tools_panel_matting_controls_and_m309_gate(vmt_data_dir: Path) -> None:
+def test_tools_panel_matting_controls_and_m309_gate(stridit_data_dir: Path) -> None:
     app = _ensure_offscreen_app()
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     no_gpu = HardwareReport(
         gpus=(),
         driver_version=None,
@@ -233,15 +233,15 @@ def test_tools_panel_matting_controls_and_m309_gate(vmt_data_dir: Path) -> None:
 
 def test_mainwindow_refine_matte_d07_handoff_cancel_and_final_export(
     tmp_path: Path,
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
 ) -> None:
     app = _ensure_offscreen_app()
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     sup = _FakeMatteSupervisor()
     win = MainWindow(
         workspace=ws,
         supervisor=sup,  # type: ignore[arg-type]
-        hardware_report=_ready_hw(vmt_data_dir),
+        hardware_report=_ready_hw(stridit_data_dir),
         show_error_dialogs=False,
     )
     sup.on_event = win._on_supervisor_event

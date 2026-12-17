@@ -1,15 +1,19 @@
-# Note: Runtime/UI/installer identifiers live exclusively in src/vmt/core/identity.py (P-17).
+# Note: Runtime/UI/installer identifiers live exclusively in src/stridit/core/identity.py (P-17).
 [build-system]
 requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "vmt"
-version = "0.1.0"
-description = "Offline Windows desktop app for single-subject AI video masking (rotoscoping)"
-readme = "docs/00_README.md"
+name = "stridit"
+version = "1.0.0"
+description = "StridIt — offline Windows desktop app for AI video masking (rotoscoping) and alpha matting"
+readme = "README.md"
 requires-python = ">=3.11"
+keywords = ["video-masking", "rotoscoping", "alpha-matting", "offline-ai", "pyside6", "vfx"]
 dependencies = []
+
+[project.scripts]
+stridit = "stridit.app.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

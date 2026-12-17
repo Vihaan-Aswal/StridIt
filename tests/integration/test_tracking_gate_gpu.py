@@ -16,13 +16,13 @@ import pytest
 from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtWidgets import QApplication
 
+from stridit.app.main_window import MainWindow
+from stridit.core.errors import MessageKey, format_user_message
+from stridit.core.hardware import GpuInfo, HardwareReport, probe_hardware, worker_gpu_env
+from stridit.core.models import resolve_model_path
+from stridit.core.supervisor import WorkerSupervisor
+from stridit.core.workspace import WorkspaceManager
 from tests.conftest import UIStallWatchdog, kill_process_tree
-from vmt.app.main_window import MainWindow
-from vmt.core.errors import MessageKey, format_user_message
-from vmt.core.hardware import GpuInfo, HardwareReport, probe_hardware, worker_gpu_env
-from vmt.core.models import resolve_model_path
-from vmt.core.supervisor import WorkerSupervisor
-from vmt.core.workspace import WorkspaceManager
 
 pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
 
@@ -73,7 +73,7 @@ def _nvml_pid_on_gpu(gpu_index: int, target_pid: int) -> bool:
         pynvml.nvmlShutdown()
 
 
-def test_m3_ti05_ti06_gpu_pinning_and_nvml(vmt_data_dir: Path) -> None:
+def test_m3_ti05_ti06_gpu_pinning_and_nvml(stridit_data_dir: Path) -> None:
     """T-I05 / T-I06: Hybrid-graphics GPU pinning, NVML telemetry, and UI PyTorch-free check."""
     assert "torch" not in sys.modules
 
@@ -82,7 +82,7 @@ def test_m3_ti05_ti06_gpu_pinning_and_nvml(vmt_data_dir: Path) -> None:
     assert env_map["CUDA_VISIBLE_DEVICES"] == "1"
 
     app = _ensure_offscreen_app()
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
 
     # T-I05: Old driver (< 560.94) disables AI with docs/07 message
     old_driver_hw = HardwareReport(
@@ -112,7 +112,7 @@ def test_m3_ti05_ti06_gpu_pinning_and_nvml(vmt_data_dir: Path) -> None:
         app.processEvents()
 
     # T-I06: Real hardware check + TrackerWorker NVML PID verification
-    hw = probe_hardware(vmt_data_dir)
+    hw = probe_hardware(stridit_data_dir)
     if not hw.ai_ready or resolve_model_path("edgetam") is None:
         pytest.skip("CUDA GPU or EdgeTAM weights not ready for T-I06")
 
@@ -148,7 +148,7 @@ def test_m3_ti05_ti06_gpu_pinning_and_nvml(vmt_data_dir: Path) -> None:
 
 @pytest.mark.serial_watchdog
 def test_m3_tu01_ui_stall_watchdog_during_tracking(
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
     ui_stall_watchdog: UIStallWatchdog,
 ) -> None:
     """T-U01: Zero UI main-thread stalls > 100 ms during prompt + active tracking."""
@@ -157,7 +157,7 @@ def test_m3_tu01_ui_stall_watchdog_during_tracking(
         pytest.skip("EdgeTAM weights or C9_person_1080p.mp4 not accessible")
 
     app = _ensure_offscreen_app()
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     win = MainWindow(workspace=ws, show_error_dialogs=False)
     if not win.hardware.ai_ready:
         win.close()
@@ -222,14 +222,14 @@ def test_m3_tu01_ui_stall_watchdog_during_tracking(
         app.processEvents()
 
 
-def test_m3_tu04_mid_track_worker_kill_recovery(vmt_data_dir: Path) -> None:
+def test_m3_tu04_mid_track_worker_kill_recovery(stridit_data_dir: Path) -> None:
     """T-U04: Kill TrackerWorker mid-track; recover <= 2 s cleanly and track again."""
     c9_clip = Path(r".stridit_dev\fixtures\clips\C9_person_1080p.mp4")
     if resolve_model_path("edgetam") is None or not c9_clip.exists():
         pytest.skip("EdgeTAM weights or C9_person_1080p.mp4 not accessible")
 
     app = _ensure_offscreen_app()
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     win = MainWindow(workspace=ws, show_error_dialogs=False)
     if not win.hardware.ai_ready:
         win.close()

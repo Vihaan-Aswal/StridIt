@@ -13,12 +13,12 @@ from unittest.mock import patch
 
 from PySide6.QtWidgets import QApplication
 
+from stridit.app.controllers.job_state import UiJobState
+from stridit.app.main_window import MainWindow
+from stridit.core.hardware import GpuInfo, HardwareReport
+from stridit.core.protocol import Message, make_result
+from stridit.core.workspace import WorkspaceManager
 from tests.helpers import wait_until
-from vmt.app.controllers.job_state import UiJobState
-from vmt.app.main_window import MainWindow
-from vmt.core.hardware import GpuInfo, HardwareReport
-from vmt.core.protocol import Message, make_result
-from vmt.core.workspace import WorkspaceManager
 
 
 def _ensure_app() -> QApplication:
@@ -104,9 +104,9 @@ def _verified_status() -> Any:
     return SimpleNamespace(state="verified")
 
 
-def test_prewarm_transitions_idle_to_prewarming_to_idle(vmt_data_dir: Path) -> None:
+def test_prewarm_transitions_idle_to_prewarming_to_idle(stridit_data_dir: Path) -> None:
     app = _ensure_app()
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     sup = _FakeSupervisor(load_delay_s=0.05)
     win = MainWindow(
         workspace=ws,
@@ -117,7 +117,7 @@ def test_prewarm_transitions_idle_to_prewarming_to_idle(vmt_data_dir: Path) -> N
     try:
         sess = ws.create_session(media_identity={"path": "clip.mp4"})
         win._active_session = sess
-        with patch("vmt.app.controllers.track_controller.inspect_model_status") as m_stat:
+        with patch("stridit.app.controllers.track_controller.inspect_model_status") as m_stat:
             m_stat.return_value = _verified_status()
             started = win.track_ctrl.start_prewarm(sess)
             assert started is True
@@ -137,9 +137,9 @@ def test_prewarm_transitions_idle_to_prewarming_to_idle(vmt_data_dir: Path) -> N
         app.processEvents()
 
 
-def test_prewarm_cancels_cleanly_on_close_and_d07_matting(vmt_data_dir: Path) -> None:
+def test_prewarm_cancels_cleanly_on_close_and_d07_matting(stridit_data_dir: Path) -> None:
     app = _ensure_app()
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     sup = _FakeSupervisor(load_delay_s=1.0)
     win = MainWindow(
         workspace=ws,
@@ -150,7 +150,7 @@ def test_prewarm_cancels_cleanly_on_close_and_d07_matting(vmt_data_dir: Path) ->
     try:
         sess = ws.create_session(media_identity={"path": "clip.mp4"})
         win._active_session = sess
-        with patch("vmt.app.controllers.track_controller.inspect_model_status") as m_stat:
+        with patch("stridit.app.controllers.track_controller.inspect_model_status") as m_stat:
             m_stat.return_value = _verified_status()
             assert win.track_ctrl.start_prewarm(sess) is True
             assert sup.load_started.wait(timeout=2.0)

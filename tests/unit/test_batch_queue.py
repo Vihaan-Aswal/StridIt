@@ -10,9 +10,9 @@ from typing import Any
 
 import pytest
 
-from vmt.core.identity import DATA_DIR_ENV_VAR
-from vmt.core.paths import get_batch_queue_path
-from vmt.pipeline.batch_queue import (
+from stridit.core.identity import DATA_DIR_ENV_VAR
+from stridit.core.paths import get_batch_queue_path
+from stridit.pipeline.batch_queue import (
     BatchJob,
     BatchQueueRunner,
     BatchQueueStore,
@@ -334,7 +334,7 @@ def test_runner_cancel_current_continues_to_next(tmp_path: Path) -> None:
     assert s2 is not None and s2.status == "completed"
 
 
-def test_default_path_uses_vmt_data_dir_env(
+def test_default_path_uses_stridit_data_dir_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     data_dir = tmp_path / "data"

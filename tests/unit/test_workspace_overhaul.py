@@ -11,10 +11,10 @@ from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication
 
-from vmt.app.main_window import MainWindow
-from vmt.app.viewer import DISPLAY_MODES, ViewerWidget
-from vmt.core.config import load_config
-from vmt.core.hardware import GpuInfo, HardwareReport
+from stridit.app.main_window import MainWindow
+from stridit.app.viewer import DISPLAY_MODES, ViewerWidget
+from stridit.core.config import load_config
+from stridit.core.hardware import GpuInfo, HardwareReport
 
 
 def _ensure_app() -> QApplication:
@@ -88,7 +88,7 @@ def test_pan_from_fit_preserves_effective_zoom() -> None:
     viewer.close()
 
 
-def test_hold_backslash_peeks_original_and_restores(vmt_data_dir: Path) -> None:
+def test_hold_backslash_peeks_original_and_restores(stridit_data_dir: Path) -> None:
     _ensure_app()
     win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
     try:
@@ -119,7 +119,7 @@ def test_hold_backslash_peeks_original_and_restores(vmt_data_dir: Path) -> None:
 
 
 def test_unsaved_changes_close_guard_bypassed_by_default_and_opt_in(
-    vmt_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+    stridit_data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _ensure_app()
     win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
@@ -136,7 +136,7 @@ def test_unsaved_changes_close_guard_bypassed_by_default_and_opt_in(
         called.append("prompted")
         return False
 
-    monkeypatch.setattr("vmt.app.main_window.show_confirm", _deny_close)
+    monkeypatch.setattr("stridit.app.main_window.show_confirm", _deny_close)
     win.close()
     assert called == ["prompted"]
     assert win._cleaned_up is False
@@ -147,7 +147,7 @@ def test_unsaved_changes_close_guard_bypassed_by_default_and_opt_in(
     assert win._cleaned_up is True
 
 
-def test_stale_matte_indicators_and_layout_reset(vmt_data_dir: Path) -> None:
+def test_stale_matte_indicators_and_layout_reset(stridit_data_dir: Path) -> None:
     _ensure_app()
     win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
     try:
@@ -198,7 +198,7 @@ def test_v100_config_json_backward_compat(tmp_path: Path) -> None:
     assert loaded.clip_meta_collapsed is None
 
 
-def test_top_level_export_btn_state_and_gpu_status_pill(vmt_data_dir: Path) -> None:
+def test_top_level_export_btn_state_and_gpu_status_pill(stridit_data_dir: Path) -> None:
     _ensure_app()
     win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
     try:
@@ -208,7 +208,7 @@ def test_top_level_export_btn_state_and_gpu_status_pill(vmt_data_dir: Path) -> N
 
         win._on_clip_opened(
             {
-                "path": str(vmt_data_dir / "clip.mp4"),
+                "path": str(stridit_data_dir / "clip.mp4"),
                 "frame_count": 24,
                 "display_w": 640,
                 "display_h": 360,
@@ -223,7 +223,7 @@ def test_top_level_export_btn_state_and_gpu_status_pill(vmt_data_dir: Path) -> N
         win.close()
 
 
-def test_qc_segmented_control_sync_and_hold_backslash(vmt_data_dir: Path) -> None:
+def test_qc_segmented_control_sync_and_hold_backslash(stridit_data_dir: Path) -> None:
     _ensure_app()
     win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
     try:
@@ -257,7 +257,7 @@ def test_qc_segmented_control_sync_and_hold_backslash(vmt_data_dir: Path) -> Non
         win.close()
 
 
-def test_overlay_opacity_clamping_and_live_composite(vmt_data_dir: Path) -> None:
+def test_overlay_opacity_clamping_and_live_composite(stridit_data_dir: Path) -> None:
     import numpy as np
 
     _ensure_app()
@@ -287,7 +287,7 @@ def test_overlay_opacity_clamping_and_live_composite(vmt_data_dir: Path) -> None
         win.close()
 
 
-def test_top_canvas_bar_no_clipping_in_brush_mode_at_1280x720(vmt_data_dir: Path) -> None:
+def test_top_canvas_bar_no_clipping_in_brush_mode_at_1280x720(stridit_data_dir: Path) -> None:
     app = _ensure_app()
     win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
     try:
@@ -302,7 +302,7 @@ def test_top_canvas_bar_no_clipping_in_brush_mode_at_1280x720(vmt_data_dir: Path
         win.close()
 
 
-def test_layer3_pipeline_humanized_quality_and_refine_icon(vmt_data_dir: Path) -> None:
+def test_layer3_pipeline_humanized_quality_and_refine_icon(stridit_data_dir: Path) -> None:
     _ensure_app()
     win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
     try:
@@ -324,7 +324,7 @@ def test_layer3_pipeline_humanized_quality_and_refine_icon(vmt_data_dir: Path) -
 
 def test_layer3_inline_rename_escape_and_swatch_popover() -> None:
     _ensure_app()
-    from vmt.app.layers_panel import LayersPanel
+    from stridit.app.layers_panel import LayersPanel
 
     panel = LayersPanel()
     try:
@@ -345,7 +345,7 @@ def test_layer3_inline_rename_escape_and_swatch_popover() -> None:
         panel.close()
 
 
-def test_layer3_inspector_tabs_humanized_fps_and_1280x720_fit(vmt_data_dir: Path) -> None:
+def test_layer3_inspector_tabs_humanized_fps_and_1280x720_fit(stridit_data_dir: Path) -> None:
     app = _ensure_app()
     win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
     try:
@@ -400,7 +400,7 @@ def test_layer3_inspector_tabs_humanized_fps_and_1280x720_fit(vmt_data_dir: Path
 
 def test_layer4_timeline_36px_ruler_ticks_and_hover_ghost() -> None:
     _ensure_app()
-    from vmt.app.timeline import TimelineTrackWidget, _compute_ruler_ticks
+    from stridit.app.timeline import TimelineTrackWidget, _compute_ruler_ticks
 
     track = TimelineTrackWidget()
     try:
@@ -438,7 +438,7 @@ def test_layer4_timeline_36px_ruler_ticks_and_hover_ghost() -> None:
         track.close()
 
 
-def test_layer4_humanized_status_bar_and_battery_pill(vmt_data_dir: Path) -> None:
+def test_layer4_humanized_status_bar_and_battery_pill(stridit_data_dir: Path) -> None:
     _ensure_app()
     win = MainWindow(hardware_report=_make_hw(), show_error_dialogs=False, enable_prewarm=False)
     try:

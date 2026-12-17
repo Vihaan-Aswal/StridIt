@@ -14,7 +14,7 @@ import os
 import sys
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
-from vmt.app.main_window import MainWindow, apply_dark_palette
+from stridit.app.main_window import MainWindow, apply_dark_palette
 
 QApplication.setHighDpiScaleFactorRoundingPolicy(
     Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
@@ -65,7 +65,7 @@ def test_tu07_hidpi_layout_no_clipping_or_overlap(tmp_path: Path, scale_factor: 
     env = os.environ.copy()
     env["QT_QPA_PLATFORM"] = "offscreen"
     env["QT_SCALE_FACTOR"] = scale_factor
-    env["VMT_DATA_DIR"] = str(data_dir)
+    env["STRIDIT_DATA_DIR"] = str(data_dir)
 
     res = subprocess.run(
         [sys.executable, "-c", _PROBE_SCRIPT],

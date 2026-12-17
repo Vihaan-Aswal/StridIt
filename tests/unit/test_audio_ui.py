@@ -27,24 +27,29 @@ from numpy.typing import NDArray
 from PySide6.QtMultimedia import QAudio
 from PySide6.QtWidgets import QApplication
 
-from vmt.app import audio_player as audio_mod
-from vmt.app import playback as playback_mod
-from vmt.app.audio_player import MAX_RING_BYTES, AudioPlayer, _PcmRingBuffer, compute_audio_time_s
-from vmt.app.playback import PlaybackController
-from vmt.app.timeline import TimelineWidget
-from vmt.core.config import (
+from stridit.app import audio_player as audio_mod
+from stridit.app import playback as playback_mod
+from stridit.app.audio_player import (
+    MAX_RING_BYTES,
+    AudioPlayer,
+    _PcmRingBuffer,
+    compute_audio_time_s,
+)
+from stridit.app.playback import PlaybackController
+from stridit.app.timeline import TimelineWidget
+from stridit.core.config import (
     AppConfig,
     ConfigValidationError,
     load_config,
     validate_config_dict,
 )
-from vmt.core.errors import FfmpegError
-from vmt.core.hardware import GpuInfo, HardwareReport
-from vmt.pipeline.audio import AudioTrackReader
-from vmt.pipeline.ffmpeg_utils import find_executable, windows_creationflags
+from stridit.core.errors import FfmpegError
+from stridit.core.hardware import GpuInfo, HardwareReport
+from stridit.pipeline.audio import AudioTrackReader
+from stridit.pipeline.ffmpeg_utils import find_executable, windows_creationflags
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-APP_SRC = REPO_ROOT / "src" / "vmt" / "app"
+APP_SRC = REPO_ROOT / "src" / "stridit" / "app"
 
 
 def _ensure_app() -> QApplication:
@@ -549,9 +554,9 @@ def test_config_audio_defaults_and_validation() -> None:
             validate_config_dict(bad)
 
 
-def test_config_audio_roundtrip(vmt_data_dir: Path) -> None:
+def test_config_audio_roundtrip(stridit_data_dir: Path) -> None:
     cfg = AppConfig(audio_volume=0.42, audio_muted=True)
-    from vmt.core.config import save_config
+    from stridit.core.config import save_config
 
     save_config(cfg)
     loaded = load_config()
@@ -715,10 +720,10 @@ def test_timeline_mute_and_volume_controls() -> None:
 
 
 def test_main_window_audio_controls_persist_and_teardown(
-    vmt_data_dir: Path, tone_clip: Path
+    stridit_data_dir: Path, tone_clip: Path
 ) -> None:
     _ensure_app()
-    from vmt.app.main_window import MainWindow
+    from stridit.app.main_window import MainWindow
 
     win = MainWindow(
         config=AppConfig(audio_volume=0.4, audio_muted=True),

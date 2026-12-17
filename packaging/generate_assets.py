@@ -12,8 +12,8 @@ _SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
-from vmt.app.ui.icons import APP_ICON_SIZES, APP_ICON_SVG  # noqa: E402
-from vmt.core.identity import (  # noqa: E402
+from stridit.app.ui.icons import APP_ICON_SIZES, APP_ICON_SVG  # noqa: E402
+from stridit.core.identity import (  # noqa: E402
     APP_NAME,
     APP_VERSION,
     NON_COMMERCIAL_NOTICE,
@@ -100,7 +100,7 @@ VSVersionInfo(
           '040904B0',
           [
             StringStruct('CompanyName', '{APP_NAME} ({NON_COMMERCIAL_NOTICE})'),
-            StringStruct('FileDescription', '{APP_NAME} Offline AI Video Masking Tool'),
+            StringStruct('FileDescription', '{APP_NAME} Offline AI StridIt'),
             StringStruct('FileVersion', '{APP_VERSION}'),
             StringStruct('InternalName', '{APP_NAME}'),
             StringStruct('LegalCopyright', '{NON_COMMERCIAL_NOTICE}'),
@@ -120,14 +120,14 @@ VSVersionInfo(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate VMT icon and PE version info")
+    parser = argparse.ArgumentParser(description="Generate StridIt icon and PE version info")
     parser.add_argument(
         "--out-dir",
         type=Path,
         default=Path(r".stridit_dev\build"),
     )
     args = parser.parse_args(argv)
-    write_ico(args.out_dir / "vmt.ico")
+    write_ico(args.out_dir / "stridit.ico")
     write_version_info(args.out_dir / "version_info.txt")
     return 0
 

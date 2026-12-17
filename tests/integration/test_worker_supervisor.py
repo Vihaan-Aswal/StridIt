@@ -9,10 +9,10 @@ from collections.abc import Callable
 import psutil  # type: ignore[import-untyped]
 import pytest
 
-from vmt.core.errors import BadInputError
-from vmt.core.protocol import Message
-from vmt.core.shm import ShmSenderChannel
-from vmt.core.supervisor import (
+from stridit.core.errors import BadInputError
+from stridit.core.protocol import Message
+from stridit.core.shm import ShmSenderChannel
+from stridit.core.supervisor import (
     GpuWorkerConflictError,
     RestartLimitExceededError,
     WorkerSupervisor,
