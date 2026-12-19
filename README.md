@@ -42,17 +42,17 @@
 ## Installation
 
 ### Option 1: Windows Per-User Installer (Recommended)
-1. Download `StridIt-1.0.0-win64-Setup.exe` (`1.61 GiB`, `1,725,494,463 B`) and `StridIt-1.0.0-win64-Setup.exe.sha256` from the [Releases](https://github.com/Vihaan-Aswal/Masking-Tool/releases) page.
-2. Verify the SHA-256 checksum (`A384F933DC39F96DDE4D220277C57696820BF7176961598FEBFD20963E86EB95`):
+1. Download `StridIt-1.1.0-win64-Setup.exe` (`1.61 GiB`, `1,725,936,424 B`) and `SHA256SUMS.txt` from the [Releases](https://github.com/Vihaan-Aswal/Masking-Tool/releases) page.
+2. Verify the SHA-256 checksum (`2FE6FAAFCD5DB78894E3FCEB805D31D4B1247A02487FF6ABA4EA70DC83822D53`):
    ```powershell
-   Get-FileHash .\StridIt-1.0.0-win64-Setup.exe -Algorithm SHA256
+   Get-FileHash .\StridIt-1.1.0-win64-Setup.exe -Algorithm SHA256
    ```
 3. Run the installer (no administrator privileges required; installs under `%LOCALAPPDATA%\Programs\StridIt` by default and lets you choose custom storage folders on any drive).
 4. On first launch, confirm your **App Data**, **AI Models**, and **Default Export** folders and download the AI weights via **Model Weights...**.
 
 ### Option 2: Portable Mode (Self-Contained, Zero `C:\` Writes)
-- Because `StridIt-1.0.0-win64-portable.zip` (`2.74 GiB`, `2,946,675,298 B`, SHA-256 `3EBAA13EDD528B0B3822517F23B7365FC76B434CEFCB8FD42A36C12F6487657F`) exceeds GitHub Releases' `2.0 GiB` per-asset cap, it is not attached directly to the GitHub Release.
-- You can either install `StridIt-1.0.0-win64-Setup.exe` onto any folder/drive (no admin privileges required) or build a portable ZIP locally from source via `scripts\build_release.ps1 -CreateZip` (placing `portable.json` beside `StridIt.exe` keeps all sessions, logs, and settings inside the extracted folder).
+- Because `StridIt-1.1.0-win64-portable.zip` (`2.74 GiB`, `2,946,874,677 B`, SHA-256 `DF2A09E5984F4F8EC12101273F4A3EE89A50303D3027AEF9A9FBFC72450A0E35`) exceeds GitHub Releases' `2.0 GiB` per-asset cap, it is not attached directly to the GitHub Release.
+- You can either install `StridIt-1.1.0-win64-Setup.exe` onto any folder/drive (no admin privileges required) or build a portable ZIP locally from source via `scripts\build_release.ps1 -CreateZip` (placing `portable.json` beside `StridIt.exe` keeps all sessions, logs, and settings inside the extracted folder).
 
 > **Windows SmartScreen Note:** Because StridIt is a free, non-commercial open-source release without a commercial EV code-signing certificate, Windows SmartScreen may show *"Windows protected your PC"* on first run. Verify the SHA-256 checksum above, then click **More info -> Run anyway**.
 
