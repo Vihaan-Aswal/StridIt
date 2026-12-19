@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from vmt.pipeline.compositing import (
+from stridit.pipeline.compositing import (
     EdgeSettings,
     apply_alpha_mode_rgba,
     apply_alpha_mode_rgba16,
@@ -97,7 +97,7 @@ def test_straight_vs_premultiplied_alpha_math() -> None:
 
 
 def test_project_edge_settings_roundtrip_and_backward_compat(tmp_path: Path) -> None:
-    from vmt.pipeline.project import (
+    from stridit.pipeline.project import (
         ProjectMediaRef,
         ProjectSettings,
         VmtProject,
@@ -128,9 +128,9 @@ def test_png16_sequence_export_bit_depth(tmp_path: Path) -> None:
     import cv2
     import pytest
 
-    from vmt.core.errors import FfmpegError
-    from vmt.pipeline.exporter import ExportConfig, ExportSession
-    from vmt.pipeline.ffmpeg_utils import find_executable
+    from stridit.core.errors import FfmpegError
+    from stridit.pipeline.exporter import ExportConfig, ExportSession
+    from stridit.pipeline.ffmpeg_utils import find_executable
 
     try:
         find_executable("ffmpeg")
@@ -164,7 +164,7 @@ def test_png16_sequence_export_bit_depth(tmp_path: Path) -> None:
 def test_mask_store_multithreaded_rlock_stress(tmp_path: Path) -> None:
     import threading
 
-    from vmt.pipeline.mask_store import MaskStore
+    from stridit.pipeline.mask_store import MaskStore
 
     store = MaskStore(tmp_path, width=32, height=32, chunk_size=8)
     errors: list[BaseException] = []

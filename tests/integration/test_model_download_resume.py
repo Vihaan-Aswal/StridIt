@@ -14,10 +14,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from vmt.app.model_manager_dialog import ModelManagerDialog
-from vmt.core.config import AppConfig
-from vmt.core.errors import CancelledError, ModelMissingError
-from vmt.core.models import download_model_weights, inspect_model_status, load_model_manifest
+from stridit.app.model_manager_dialog import ModelManagerDialog
+from stridit.core.config import AppConfig
+from stridit.core.errors import CancelledError, ModelMissingError
+from stridit.core.models import download_model_weights, inspect_model_status, load_model_manifest
 
 
 def _start_range_server(

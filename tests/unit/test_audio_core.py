@@ -18,15 +18,15 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from vmt.core.errors import FfmpegError
-from vmt.pipeline.audio import (
+from stridit.core.errors import FfmpegError
+from stridit.pipeline.audio import (
     MAX_READ_FRAMES,
     AudioTrackReader,
 )
-from vmt.pipeline.ffmpeg_utils import find_executable, windows_creationflags
+from stridit.pipeline.ffmpeg_utils import find_executable, windows_creationflags
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-AUDIO_MODULE = REPO_ROOT / "src" / "vmt" / "pipeline" / "audio.py"
+AUDIO_MODULE = REPO_ROOT / "src" / "stridit" / "pipeline" / "audio.py"
 TARGET_RATE = 48000
 
 
@@ -329,7 +329,15 @@ def test_audio_module_has_no_forbidden_imports() -> None:
             imported.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.add(node.module)
-    forbidden = ("PySide6", "torch", "vmt.workers", "vmt.app", "edgetam", "sam2", "matanyone2")
+    forbidden = (
+        "PySide6",
+        "torch",
+        "stridit.workers",
+        "stridit.app",
+        "edgetam",
+        "sam2",
+        "matanyone2",
+    )
     for mod in imported:
         assert not any(mod == f or mod.startswith(f"{f}.") for f in forbidden), mod
     assert "av" in imported and "numpy" in imported

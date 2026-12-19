@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from vmt.core.shm import (
+from stridit.core.shm import (
     MAX_UNACKED_BLOCKS,
     FrameDescriptor,
     ShmBackpressureError,

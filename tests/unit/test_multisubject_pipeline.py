@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from vmt.core.errors import BadInputError
-from vmt.core.ipc_schemas import (
+from stridit.core.errors import BadInputError
+from stridit.core.ipc_schemas import (
     ExportStartCmd,
     TrackDoneEvent,
     TrackPromptCmd,
@@ -16,24 +16,28 @@ from vmt.core.ipc_schemas import (
     parse_obj_id,
     parse_obj_ids,
 )
-from vmt.pipeline.batch_queue import BatchJob, cast_layer_scope, parse_target_obj_ids
-from vmt.pipeline.compositing import (
+from stridit.pipeline.batch_queue import BatchJob, cast_layer_scope, parse_target_obj_ids
+from stridit.pipeline.compositing import (
     apply_edge_finishing_u8,
     combine_alphas,
     sanitize_layer_slug,
     separate_output_paths,
     validate_layer_scope,
 )
-from vmt.pipeline.mask_store import MaskStore
-from vmt.pipeline.memory_gate import MemoryGateState, PerObjectMemoryGate, should_admit_to_memory
-from vmt.pipeline.project import (
+from stridit.pipeline.mask_store import MaskStore
+from stridit.pipeline.memory_gate import (
+    MemoryGateState,
+    PerObjectMemoryGate,
+    should_admit_to_memory,
+)
+from stridit.pipeline.project import (
     SubjectLayer,
     default_layer_color,
     locked_layer_obj_ids,
     resolve_active_obj_id,
     visible_layer_obj_ids,
 )
-from vmt.pipeline.segments import collect_handoff_seeds, plan_segments
+from stridit.pipeline.segments import collect_handoff_seeds, plan_segments
 
 W, H = 16, 12
 
@@ -97,7 +101,7 @@ def test_track_done_and_export_cmd_obj_fields() -> None:
 
 
 def test_tracker_select_obj_channel() -> None:
-    from vmt.workers.tracker import _select_obj_channel
+    from stridit.workers.tracker import _select_obj_channel
 
     logits = np.arange(2 * 4, dtype=np.float32).reshape(2, 2, 2)
     sel = _select_obj_channel(logits, [1, 2], 2)
@@ -298,8 +302,8 @@ def test_separate_paths_multi_collision_and_windows_reserved(tmp_path: Path) -> 
 def test_batch_controller_start_matting_routes_layer_scope(tmp_path: Path) -> None:
     from types import SimpleNamespace
 
-    from vmt.app.controllers.batch_controller import BatchController
-    from vmt.pipeline.batch_queue import BatchQueueStore
+    from stridit.app.controllers.batch_controller import BatchController
+    from stridit.pipeline.batch_queue import BatchQueueStore
 
     calls: list[tuple[int | None, bool]] = []
 
@@ -335,7 +339,7 @@ def test_batch_controller_start_matting_routes_layer_scope(tmp_path: Path) -> No
 
 
 def test_viewer_lut_fill_composite_bit_exact() -> None:
-    from vmt.app.viewer import _compose_overlay_region
+    from stridit.app.viewer import _compose_overlay_region
 
     rng = np.random.default_rng(42)
     rgb = rng.integers(0, 256, size=(32, 48, 3), dtype=np.uint8)

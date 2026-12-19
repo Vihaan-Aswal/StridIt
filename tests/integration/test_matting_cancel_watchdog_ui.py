@@ -18,20 +18,20 @@ import pytest
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
+from stridit.app.main_window import MainWindow
+from stridit.core.config import AppConfig
+from stridit.core.hardware import probe_hardware
+from stridit.core.identity import shm_block_name
+from stridit.core.ipc_schemas import MatteRunChunkShmCmd, MediaCropChunkShmCmd
+from stridit.core.protocol import Message
+from stridit.core.shm import ShmChunkBuffer
+from stridit.core.supervisor import WorkerSupervisor
+from stridit.pipeline.matting import plan_matting_chunks, prepare_first_mask_crop
 from tests.conftest import UIStallWatchdog
-from vmt.app.main_window import MainWindow
-from vmt.core.config import AppConfig
-from vmt.core.hardware import probe_hardware
-from vmt.core.identity import shm_block_name
-from vmt.core.ipc_schemas import MatteRunChunkShmCmd, MediaCropChunkShmCmd
-from vmt.core.protocol import Message
-from vmt.core.shm import ShmChunkBuffer
-from vmt.core.supervisor import WorkerSupervisor
-from vmt.pipeline.matting import plan_matting_chunks, prepare_first_mask_crop
 
 pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
 
-C9_PATH = Path(r"D:\Video Masking Project Downloads\footage\clips\C9_person_1080p.mp4")
+C9_PATH = Path(r".stridit_dev\fixtures\clips\C9_person_1080p.mp4")
 
 
 def _qapp() -> QApplication:

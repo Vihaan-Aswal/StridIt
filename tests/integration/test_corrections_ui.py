@@ -11,9 +11,9 @@ from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QImage, QMouseEvent
 from PySide6.QtWidgets import QApplication
 
-from vmt.app.main_window import MainWindow
-from vmt.core.hardware import GpuInfo, HardwareReport
-from vmt.core.workspace import WorkspaceManager
+from stridit.app.main_window import MainWindow
+from stridit.core.hardware import GpuInfo, HardwareReport
+from stridit.core.workspace import WorkspaceManager
 
 
 def _ensure_offscreen_app() -> QApplication:
@@ -59,11 +59,11 @@ def _mouse_ev(
 
 
 def test_point_button_disappearing_stroke_and_undo_revert(
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = _ensure_offscreen_app()
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     win = MainWindow(workspace=ws, hardware_report=_ready_hw(), show_error_dialogs=False)
     win.viewer_panel.resize(400, 300)
     win.viewer_panel.show()
@@ -133,9 +133,9 @@ def test_point_button_disappearing_stroke_and_undo_revert(
     app.processEvents()
 
 
-def test_brush_eraser_painting_locking_and_undo_redo(vmt_data_dir: Path) -> None:
+def test_brush_eraser_painting_locking_and_undo_redo(stridit_data_dir: Path) -> None:
     app = _ensure_offscreen_app()
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     win = MainWindow(workspace=ws, hardware_report=_ready_hw(), show_error_dialogs=False)
     win.viewer_panel.resize(320, 240)
     win.viewer_panel.show()

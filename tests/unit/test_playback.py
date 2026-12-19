@@ -6,8 +6,8 @@ import os
 
 from PySide6.QtWidgets import QApplication
 
-from vmt.app import playback as playback_mod
-from vmt.app.playback import PlaybackController
+from stridit.app import playback as playback_mod
+from stridit.app.playback import PlaybackController
 
 
 def _ensure_core_app() -> QApplication:

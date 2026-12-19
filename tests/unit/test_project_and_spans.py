@@ -7,9 +7,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from vmt.core.errors import BadInputError
-from vmt.pipeline.mask_edit import BatchMaskEdit, MaskUndoStack, apply_patch, make_mask_patch_edit
-from vmt.pipeline.project import (
+from stridit.core.errors import BadInputError
+from stridit.pipeline.mask_edit import (
+    BatchMaskEdit,
+    MaskUndoStack,
+    apply_patch,
+    make_mask_patch_edit,
+)
+from stridit.pipeline.project import (
     ProjectLockedKey,
     ProjectMediaRef,
     ProjectPrompt,
@@ -25,7 +30,7 @@ from vmt.pipeline.project import (
     relink_project_media,
     save_project,
 )
-from vmt.pipeline.segments import compute_correction_span
+from stridit.pipeline.segments import compute_correction_span
 
 
 def test_compute_correction_span_stops_at_locked_keys_and_scene_cuts() -> None:
@@ -113,7 +118,7 @@ def test_project_save_load_relink_and_autosave(tmp_path: Path) -> None:
         load_project(bad_p)
 
     # Autosave helpers
-    data_root = tmp_path / "vmt_data"
+    data_root = tmp_path / "stridit_data"
     assert find_autosave(data_root) is None
     as_p = autosave_path(data_root)
     save_project(as_p, proj)
@@ -127,7 +132,7 @@ def test_mask_store_batched_put_get_and_delete_performance(tmp_path: Path) -> No
 
     from numpy.typing import NDArray
 
-    from vmt.pipeline.mask_store import KeyFlag, MaskStore
+    from stridit.pipeline.mask_store import KeyFlag, MaskStore
 
     store = MaskStore(tmp_path, width=64, height=48)
     fg = np.zeros((48, 64), dtype=np.uint8)
@@ -160,7 +165,7 @@ def test_mask_store_batched_put_get_and_delete_performance(tmp_path: Path) -> No
 
 
 def test_find_mask_gaps_left_right_multiple_and_unbounded() -> None:
-    from vmt.pipeline.segments import GapFillPlan, find_mask_gaps
+    from stridit.pipeline.segments import GapFillPlan, find_mask_gaps
 
     # Single gap [43..105] seeded from adjacent left boundary 42
     gaps = find_mask_gaps(43, 105, masked_frames=[42, 106], total_frames=200)

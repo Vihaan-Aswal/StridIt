@@ -7,8 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
-from vmt.pipeline.decoder import FrameDecoder
-from vmt.pipeline.proxy import ProxyService, compute_proxy_dimensions, resize_to_proxy
+from stridit.pipeline.decoder import FrameDecoder
+from stridit.pipeline.proxy import ProxyService, compute_proxy_dimensions, resize_to_proxy
 
 
 def test_compute_proxy_dimensions_even_and_capped() -> None:

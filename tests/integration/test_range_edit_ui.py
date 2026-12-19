@@ -9,10 +9,10 @@ import numpy as np
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from vmt.app.main_window import MainWindow
-from vmt.app.shortcuts_dialog import SHORTCUT_ENTRIES, ShortcutsDialog
-from vmt.core.hardware import GpuInfo, HardwareReport
-from vmt.core.workspace import WorkspaceManager
+from stridit.app.main_window import MainWindow
+from stridit.app.shortcuts_dialog import SHORTCUT_ENTRIES, ShortcutsDialog
+from stridit.core.hardware import GpuInfo, HardwareReport
+from stridit.core.workspace import WorkspaceManager
 
 
 def _ensure_offscreen_app() -> QApplication:
@@ -60,10 +60,10 @@ def _setup_fake_open_clip(
 
 def test_range_operations_undo_redo_and_shortcuts_dialog(
     tmp_path: Path,
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
 ) -> None:
     app = _ensure_offscreen_app()
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     win = MainWindow(workspace=ws, hardware_report=_ready_hw(), show_error_dialogs=False)
     clip = tmp_path / "dummy.mp4"
     clip.write_bytes(b"0" * 1024)
@@ -113,11 +113,11 @@ def test_range_operations_undo_redo_and_shortcuts_dialog(
 
 def test_project_save_move_relink_missing_media_and_autosave_recovery(
     tmp_path: Path,
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = _ensure_offscreen_app()
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     win = MainWindow(workspace=ws, hardware_report=_ready_hw(), show_error_dialogs=False)
 
     clip = tmp_path / "src_clip.mp4"
@@ -175,11 +175,11 @@ def test_project_save_move_relink_missing_media_and_autosave_recovery(
 
 def test_clear_frame_clear_range_fill_adjacent_and_ui_layout(
     tmp_path: Path,
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = _ensure_offscreen_app()
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     win = MainWindow(workspace=ws, hardware_report=_ready_hw(), show_error_dialogs=False)
     clip = tmp_path / "dummy2.mp4"
     clip.write_bytes(b"1" * 1024)
@@ -257,12 +257,12 @@ def test_clear_frame_clear_range_fill_adjacent_and_ui_layout(
 
 def test_range_aware_tracking_seeds_write_bounds_and_ai_gap_fill(
     tmp_path: Path,
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify strict Range 43-105 tracking, mask-only seed, adjacent frame-42 seed, and gap fill."""
     app = _ensure_offscreen_app()
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     win = MainWindow(workspace=ws, hardware_report=_ready_hw(), show_error_dialogs=False)
     clip = tmp_path / "range_clip.mp4"
     clip.write_bytes(b"2" * 1024)

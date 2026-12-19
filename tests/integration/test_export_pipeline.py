@@ -14,25 +14,25 @@ import cv2
 import numpy as np
 import pytest
 
-from vmt.core.errors import (
+from stridit.core.errors import (
     DiskFullError,
     ErrorCode,
     MessageKey,
     format_error_for_user,
     format_user_message,
 )
-from vmt.pipeline.compositing import (
+from stridit.pipeline.compositing import (
     apply_edge_finishing_f32,
     pack_gbrapf32le,
     srgb_to_linear_f32,
 )
-from vmt.pipeline.exporter import ExportConfig, ExportSession
-from vmt.pipeline.fidelity import verify_fidelity
-from vmt.pipeline.presets import MATTE_PRESETS, select_export_frame_rate
-from vmt.pipeline.sourceinfo import probe_source
+from stridit.pipeline.exporter import ExportConfig, ExportSession
+from stridit.pipeline.fidelity import verify_fidelity
+from stridit.pipeline.presets import MATTE_PRESETS, select_export_frame_rate
+from stridit.pipeline.sourceinfo import probe_source
 
-CLIPS_DIR = Path(r"D:\Video Masking Project Downloads\footage\clips")
-SAMPLES_DIR = Path(r"D:\Video Masking Project Downloads\footage\samples")
+CLIPS_DIR = Path(r".stridit_dev\fixtures\clips")
+SAMPLES_DIR = Path(r".stridit_dev\fixtures\samples")
 C1_CLIP = CLIPS_DIR / "C1_hair.mp4"
 C5_CLIP = CLIPS_DIR / "C5_vfr_rot90.mp4"
 C6_CLIP = CLIPS_DIR / "C6_hlg_10bit.mp4"

@@ -14,19 +14,19 @@ from typing import Any
 import numpy as np
 import pytest
 
-from vmt.core.errors import ErrorCode, GpuOomError
-from vmt.core.models import DEV_EDGETAM_DEFAULT
-from vmt.core.protocol import Message
-from vmt.core.shm import FrameDescriptor, ShmSenderChannel, read_shm_frame
-from vmt.core.supervisor import GpuWorkerConflictError, WorkerSupervisor
-from vmt.pipeline.mask_store import MaskStore
-from vmt.pipeline.segments import plan_segments
+from stridit.core.errors import ErrorCode, GpuOomError
+from stridit.core.models import resolve_model_path
+from stridit.core.protocol import Message
+from stridit.core.shm import FrameDescriptor, ShmSenderChannel, read_shm_frame
+from stridit.core.supervisor import GpuWorkerConflictError, WorkerSupervisor
+from stridit.pipeline.mask_store import MaskStore
+from stridit.pipeline.segments import plan_segments
 
 pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
 
 logger = logging.getLogger(__name__)
 
-CLIPS_DIR = Path(r"D:\Video Masking Project Downloads\footage\clips")
+CLIPS_DIR = Path(r".stridit_dev\fixtures\clips")
 C9_CLIP = CLIPS_DIR / "C9_person_1080p.mp4"
 C8_CLIP = CLIPS_DIR / "C8_overlap.mp4"
 
@@ -36,7 +36,7 @@ C8_PROMPT_SRC = (919.0, 496.0)
 
 
 def _require_gpu_and_clips() -> None:
-    if not DEV_EDGETAM_DEFAULT.is_file() or not C9_CLIP.exists() or not C8_CLIP.exists():
+    if resolve_model_path("edgetam") is None or not C9_CLIP.exists() or not C8_CLIP.exists():
         pytest.skip("EdgeTAM weights or C9/C8 clips not accessible")
 
 
@@ -52,7 +52,7 @@ def _mask_iou(
 
 def test_tracker_worker_c9_multisegment_c8_cancel_and_vram_guard(
     tmp_path: Path,
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
 ) -> None:
     _require_gpu_and_clips()
 
@@ -102,7 +102,7 @@ def test_tracker_worker_c9_multisegment_c8_cancel_and_vram_guard(
         assert load_res.payload["vram_bytes"] > 0
 
         # --- 1. C9 multi-segment (0..58 split into two 30-frame segments with hand-off at 29) ---
-        session_dir = vmt_data_dir / "sessions" / "m3_c9"
+        session_dir = stridit_data_dir / "sessions" / "m3_c9"
         session_dir.mkdir(parents=True, exist_ok=True)
         c9_info = (
             sup.send_command(
@@ -217,7 +217,7 @@ def test_tracker_worker_c9_multisegment_c8_cancel_and_vram_guard(
         )
 
         # --- 2. C8 overlap (30 frames) + cooperative cancel ---
-        c8_dir = vmt_data_dir / "sessions" / "m3_c8"
+        c8_dir = stridit_data_dir / "sessions" / "m3_c8"
         c8_seg = c8_dir / "track_seg_0"
         c8_info = (
             sup.send_command(

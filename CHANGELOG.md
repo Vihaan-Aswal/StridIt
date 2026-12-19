@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-17
+
+### Added
+- **Commercial UI/UX Overhaul & Swiss Cutout "S" Brand Identity:** Redesigned the workspace, inspector, timeline, and dialogs with a unified dark design system, crisp vector icons, and the Swiss Cutout "S" master SVG logo and multi-size Windows `.ico` (`16..256 px`).
+- **Self-Contained Storage Architecture (Zero `C:\` Writes):** Defaulted `default_export_dir` to `<data_root>\exports` across all tiers, added runtime writability fallback for `portable.json`, and migrated all dev caches, weights, fixtures, and build outputs strictly into `<repo>\.stridit_dev\` with `uninsneveruninstall` preservation for `{app}\data` in the Inno Setup installer.
+- **Full `stridit` Package Rename & Repo Hygiene:** Renamed `src/vmt` → `src/stridit` (with `python -m stridit` and `stridit` console script), renamed `packaging/vmt.spec` → `packaging/stridit.spec` and `vmt_launcher.py` → `stridit_launcher.py`, purged legacy `VMT` branding and `Video Masking Project Downloads` references, and added permanent anti-regression guardrails in `tests/unit/test_identity.py`.
+- **Windows Searchability, OS Integration & EXE Metadata:** Added `packaging/version_info.txt` (`1.1.0`), Start Menu `AppUserModelID: "StridIt.Desktop.App"`, per-user `HKCU` `App Paths\StridIt.exe` (`Win+R` → `stridit`), and native `.stridit` project file association (without touching `.json`).
+
 ## [1.0.0] - 2026-12-14
 
 ### Added

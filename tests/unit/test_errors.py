@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from vmt.core.errors import (
+from stridit.core.errors import (
     ERROR_CODE_TO_CLASS,
     ErrorCode,
     FfmpegError,

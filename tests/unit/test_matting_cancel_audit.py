@@ -13,21 +13,21 @@ import numpy as np
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from tests.helpers import wait_until
-from vmt.app.main_window import MainWindow
-from vmt.core.config import AppConfig
-from vmt.core.errors import CancelledError
-from vmt.core.hardware import GpuInfo, HardwareReport
-from vmt.core.protocol import Message, make_event, make_result
-from vmt.core.supervisor import WorkerSupervisor
-from vmt.core.workspace import WorkspaceManager
-from vmt.pipeline.mask_store import MaskStore
-from vmt.pipeline.matting import (
+from stridit.app.main_window import MainWindow
+from stridit.core.config import AppConfig
+from stridit.core.errors import CancelledError
+from stridit.core.hardware import GpuInfo, HardwareReport
+from stridit.core.protocol import Message, make_event, make_result
+from stridit.core.supervisor import WorkerSupervisor
+from stridit.core.workspace import WorkspaceManager
+from stridit.pipeline.mask_store import MaskStore
+from stridit.pipeline.matting import (
     CropBox,
     blend_overlap_alpha,
     compute_matting_size,
     paste_alpha_to_full_frame,
 )
+from tests.helpers import wait_until
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 

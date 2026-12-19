@@ -12,8 +12,8 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from vmt.core.identity import APP_NAME
-from vmt.pipeline.markers import (
+from stridit.core.identity import APP_NAME
+from stridit.pipeline.markers import (
     TimelineMarker,
     build_markers,
     filter_markers,
@@ -213,7 +213,7 @@ def test_atomic_write_xml_no_partial_leftovers(tmp_path: Path) -> None:
 
 
 def test_markers_module_is_pure_python() -> None:
-    source = (REPO_ROOT / "src" / "vmt" / "pipeline" / "markers.py").read_text(encoding="utf-8")
+    source = (REPO_ROOT / "src" / "stridit" / "pipeline" / "markers.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     imported: set[str] = set()
     for node in ast.walk(tree):
@@ -221,7 +221,7 @@ def test_markers_module_is_pure_python() -> None:
             imported.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.add(node.module)
-    forbidden_prefixes = ("PySide6", "torch", "vmt.workers", "vmt.app")
+    forbidden_prefixes = ("PySide6", "torch", "stridit.workers", "stridit.app")
     assert not [m for m in imported if m.startswith(forbidden_prefixes)]
 
 
@@ -239,20 +239,20 @@ def test_marker_export_dialog_counts_and_empty_guard() -> None:
     _ensure_offscreen_app()
     from PySide6.QtWidgets import QDialogButtonBox
 
-    from vmt.app.marker_export_dialog import MarkerExportDialog
+    from stridit.app.marker_export_dialog import MarkerExportDialog
 
     dialog = MarkerExportDialog(_sample_markers())
     assert dialog.selected_format() == "edl"
     assert dialog.marker_count() == 3
-    assert dialog.count_label.text() == "3 marker(s) selected"
-    assert "(1)" in dialog.scene_cuts_check.text()
-    assert "(1)" in dialog.flicker_check.text()
-    assert "(1)" in dialog.locked_check.text()
+    assert dialog.count_label.text() == "3 markers selected"
+    assert dialog.scene_cuts_pill.text() == "1"
+    assert dialog.flicker_pill.text() == "1"
+    assert dialog.locked_pill.text() == "1"
 
     dialog.flicker_check.setChecked(False)
     assert dialog.marker_count() == 2
     assert dialog.selected_kinds() == ("scene_cut", "locked")
-    assert "2 marker(s) selected" in dialog.count_label.text()
+    assert dialog.count_label.text() == "2 markers selected"
 
     dialog.format_combo.setCurrentIndex(dialog.format_combo.findData("xml"))
     assert dialog.selected_format() == "xml"

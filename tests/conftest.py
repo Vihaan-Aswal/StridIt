@@ -1,6 +1,6 @@
 """Shared pytest fixtures for VMT unit and integration tests.
 
-Satisfies M0-13 (isolated VMT_DATA_DIR, synthetic FFmpeg clip generator,
+Satisfies M0-13 (isolated STRIDIT_DATA_DIR, synthetic FFmpeg clip generator,
 subprocess kill hook, and UI-stall watchdog helper).
 """
 
@@ -20,15 +20,15 @@ from pathlib import Path
 
 import pytest
 
-from vmt.core.identity import DATA_DIR_ENV_VAR
+from stridit.core.identity import DATA_DIR_ENV_VAR
 
 logger = logging.getLogger(__name__)
 
 
 @pytest.fixture
-def vmt_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Provide an isolated runtime data root via VMT_DATA_DIR."""
-    data_dir = tmp_path / "vmt_data"
+def stridit_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Provide an isolated runtime data root via STRIDIT_DATA_DIR."""
+    data_dir = tmp_path / "stridit_data"
     data_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv(DATA_DIR_ENV_VAR, str(data_dir))
     return data_dir

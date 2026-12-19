@@ -9,20 +9,20 @@ from typing import Any
 import numpy as np
 import pytest
 
-from vmt.core.config import VALID_MATTE_PRESETS
-from vmt.core.errors import BadInputError
-from vmt.pipeline.compositing import (
+from stridit.core.config import VALID_MATTE_PRESETS
+from stridit.core.errors import BadInputError
+from stridit.pipeline.compositing import (
     estimate_foreground_rgb_f32,
     pack_gbrapf32le,
     srgb_to_linear_f32,
 )
-from vmt.pipeline.exporter import (
+from stridit.pipeline.exporter import (
     ExportConfig,
     ExportSession,
     build_ffmpeg_command,
     compute_partial_path,
 )
-from vmt.pipeline.presets import MATTE_PRESETS
+from stridit.pipeline.presets import MATTE_PRESETS
 
 
 def _srgb_eotf(c: float) -> float:
@@ -195,7 +195,7 @@ def _exr_cfg(preset: str, tmp_path: Path) -> ExportConfig:
 
 
 def test_exr_ffmpeg_argv(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr("vmt.pipeline.exporter.find_executable", lambda name: "ffmpeg")
+    monkeypatch.setattr("stridit.pipeline.exporter.find_executable", lambda name: "ffmpeg")
     for preset, pix_fmt in (("exr_sequence", "grayf32le"), ("exr_rgba_sequence", "gbrapf32le")):
         cfg = _exr_cfg(preset, tmp_path)
         cmd = build_ffmpeg_command(cfg, compute_partial_path(cfg.dest, is_sequence=True))
@@ -225,7 +225,7 @@ def _ensure_offscreen_app() -> None:
 
 
 def _make_export_dialog(tmp_path: Path) -> Any:
-    from vmt.app.export_dialog import ExportDialog
+    from stridit.app.export_dialog import ExportDialog
 
     src = tmp_path / "clip.mp4"
     src.write_bytes(b"src")

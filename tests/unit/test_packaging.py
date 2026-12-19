@@ -9,27 +9,27 @@ from pathlib import Path
 
 import pytest
 
-from vmt.core.errors import FfmpegError, ModelMissingError
-from vmt.core.identity import (
+from stridit.core.errors import FfmpegError, ModelMissingError
+from stridit.core.identity import (
     APP_NAME,
     APP_VERSION,
     DATA_DIR_ENV_VAR,
     FFMPEG_DIR_ENV_VAR,
     NON_COMMERCIAL_NOTICE,
 )
-from vmt.core.licenses import (
+from stridit.core.licenses import (
     COMPONENTS,
     build_third_party_licenses_text,
     resolve_licenses_dir,
 )
-from vmt.core.models import resolve_model_path, verify_model_weights
-from vmt.core.supervisor import build_worker_command
-from vmt.pipeline import ffmpeg_utils
+from stridit.core.models import resolve_model_path, verify_model_weights
+from stridit.core.supervisor import build_worker_command
+from stridit.pipeline import ffmpeg_utils
 
 
 def test_build_worker_command_dev_vs_frozen(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "frozen", False, raising=False)
-    assert build_worker_command("tracker") == [sys.executable, "-m", "vmt.workers", "tracker"]
+    assert build_worker_command("tracker") == [sys.executable, "-m", "stridit.workers", "tracker"]
 
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     assert build_worker_command("tracker") == [sys.executable, "--worker-role", "tracker"]
@@ -41,7 +41,7 @@ def test_find_executable_env_and_frozen_bin(
 ) -> None:
     exe_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
 
-    # 1. Explicit VMT_FFMPEG_DIR override wins
+    # 1. Explicit STRIDIT_FFMPEG_DIR override wins
     env_bin = tmp_path / "env_bin"
     env_bin.mkdir()
     env_ffmpeg = env_bin / exe_name
@@ -63,7 +63,6 @@ def test_find_executable_env_and_frozen_bin(
 
     # 3. Missing everywhere raises FfmpegError
     monkeypatch.setattr(sys, "frozen", False, raising=False)
-    monkeypatch.setattr(ffmpeg_utils, "DEV_FFMPEG_BIN_DIR", tmp_path / "nonexistent")
     with pytest.raises(FfmpegError):
         ffmpeg_utils.find_executable("ffmpeg")
 
@@ -71,14 +70,14 @@ def test_find_executable_env_and_frozen_bin(
 def test_offline_model_resolution_flat_and_corrupt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    data_dir = tmp_path / "vmt_data"
+    data_dir = tmp_path / "stridit_data"
     models_dir = data_dir / "models"
     models_dir.mkdir(parents=True)
     monkeypatch.setenv(DATA_DIR_ENV_VAR, str(data_dir))
-    monkeypatch.delenv("VMT_EDGETAM_CKPT", raising=False)
-    monkeypatch.delenv("VMT_MATANYONE2_CKPT", raising=False)
+    monkeypatch.delenv("STRIDIT_EDGETAM_CKPT", raising=False)
+    monkeypatch.delenv("STRIDIT_MATANYONE_E_CKPT", raising=False)
 
-    # Flat layout under <VMT_DATA_DIR>/models/edgetam.pt
+    # Flat layout under <STRIDIT_DATA_DIR>/models/edgetam.pt
     fake_ckpt = models_dir / "edgetam.pt"
     fake_ckpt.write_bytes(b"corrupt-weights")
     assert resolve_model_path("edgetam") == fake_ckpt
@@ -116,12 +115,12 @@ def test_third_party_licenses_complete_ti04() -> None:
 
 def test_about_dialog_and_main_window_menu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    monkeypatch.setenv(DATA_DIR_ENV_VAR, str(tmp_path / "vmt_data"))
+    monkeypatch.setenv(DATA_DIR_ENV_VAR, str(tmp_path / "stridit_data"))
 
     from PySide6.QtWidgets import QApplication
 
-    from vmt.app.about_dialog import AboutDialog
-    from vmt.app.main_window import MainWindow
+    from stridit.app.about_dialog import AboutDialog
+    from stridit.app.main_window import MainWindow
 
     app = QApplication.instance() or QApplication([])
     assert app is not None
@@ -142,3 +141,74 @@ def test_about_dialog_and_main_window_menu(tmp_path: Path, monkeypatch: pytest.M
         assert APP_NAME in win.about_action.text()
     finally:
         win.close()
+
+
+def test_generate_assets_writes_multires_swiss_cutout_ico(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+    import struct
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QByteArray
+    from PySide6.QtGui import QIcon
+    from PySide6.QtSvg import QSvgRenderer
+    from PySide6.QtWidgets import QApplication
+
+    from stridit.app.ui.icons import APP_ICON_SIZES, APP_ICON_SVG, build_app_icon
+
+    QApplication.instance() or QApplication([])
+
+    assert 'viewBox="0 0 64 64"' in APP_ICON_SVG
+    assert "M 24 13 H 49 L 41 21 H 27 L 22.5 25.5 L 34 37 H 23 L 15 29 V 22 Z" in APP_ICON_SVG
+    assert "M 40 51 H 15 L 23 43 H 37 L 41.5 38.5 L 30 27 H 41 L 49 35 V 42 Z" in APP_ICON_SVG
+    assert QSvgRenderer(QByteArray(APP_ICON_SVG.encode("utf-8"))).isValid()
+
+    app_icon = build_app_icon()
+    assert {(s.width(), s.height()) for s in app_icon.availableSizes()} >= {
+        (px, px) for px in APP_ICON_SIZES
+    }
+
+    gen_path = Path(__file__).resolve().parents[2] / "packaging" / "generate_assets.py"
+    spec = importlib.util.spec_from_file_location("vmt_generate_assets", gen_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    ico_path = tmp_path / "stridit.ico"
+    mod.write_ico(ico_path)
+    raw = ico_path.read_bytes()
+    reserved, ico_type, count = struct.unpack_from("<HHH", raw, 0)
+    assert (reserved, ico_type, count) == (0, 1, len(APP_ICON_SIZES))
+
+    for idx, expected_px in enumerate(APP_ICON_SIZES):
+        w, h, _colors, _res, planes, bpp, size, offset = struct.unpack_from(
+            "<BBBBHHII", raw, 6 + idx * 16
+        )
+        expected_dim = 0 if expected_px >= 256 else expected_px
+        assert (w, h, planes, bpp) == (expected_dim, expected_dim, 1, 32)
+        assert raw[offset : offset + 8] == b"\x89PNG\r\n\x1a\n"
+        assert size > 0
+
+    loaded = QIcon(str(ico_path))
+    assert not loaded.isNull()
+
+
+def test_release_metadata_and_installer_searchability() -> None:
+    from stridit.core.identity import APP_USER_MODEL_ID, APP_VERSION
+
+    repo_root = Path(__file__).resolve().parents[2]
+    ver_info = (repo_root / "packaging" / "version_info.txt").read_text(encoding="utf-8")
+    assert f'StringStruct("FileVersion", "{APP_VERSION}")' in ver_info
+    assert f'StringStruct("ProductVersion", "{APP_VERSION}")' in ver_info
+    assert 'StringStruct("OriginalFilename", "StridIt.exe")' in ver_info
+
+    spec_text = (repo_root / "packaging" / "stridit.spec").read_text(encoding="utf-8")
+    assert "version_info.txt" in spec_text
+
+    iss_text = (repo_root / "packaging" / "stridit_installer.iss").read_text(encoding="utf-8")
+    assert f'AppUserModelID: "{APP_USER_MODEL_ID}"' in iss_text
+    assert r"Software\Microsoft\Windows\CurrentVersion\App Paths\StridIt.exe" in iss_text
+    assert r"Software\Classes\.stridit" in iss_text
+    assert r"Software\Classes\.json" not in iss_text
+    assert 'Name: "{app}\\data"; Flags: uninsneveruninstall' in iss_text

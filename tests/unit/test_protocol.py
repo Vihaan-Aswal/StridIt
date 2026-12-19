@@ -8,8 +8,8 @@ import struct
 
 import pytest
 
-from vmt.core.errors import BadInputError, ErrorCode
-from vmt.core.protocol import (
+from stridit.core.errors import BadInputError, ErrorCode
+from stridit.core.protocol import (
     MAX_MESSAGE_BYTES,
     decode_message_bytes,
     encode_message,

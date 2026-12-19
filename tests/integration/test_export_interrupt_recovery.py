@@ -7,18 +7,18 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from stridit.core.shm import ShmSenderChannel
+from stridit.core.supervisor import WorkerSupervisor
+from stridit.core.workspace import WorkspaceManager
+from stridit.pipeline.decoder import FrameDecoder
+from stridit.pipeline.exporter import compute_partial_path
+from stridit.pipeline.fidelity import verify_fidelity
+from stridit.pipeline.metrics import compute_binary_iou
+from stridit.pipeline.presets import select_export_frame_rate
+from stridit.pipeline.sourceinfo import probe_source
 from tests.conftest import kill_process_tree
-from vmt.core.shm import ShmSenderChannel
-from vmt.core.supervisor import WorkerSupervisor
-from vmt.core.workspace import WorkspaceManager
-from vmt.pipeline.decoder import FrameDecoder
-from vmt.pipeline.exporter import compute_partial_path
-from vmt.pipeline.fidelity import verify_fidelity
-from vmt.pipeline.metrics import compute_binary_iou
-from vmt.pipeline.presets import select_export_frame_rate
-from vmt.pipeline.sourceinfo import probe_source
 
-C9_PATH = Path(r"D:\Video Masking Project Downloads\footage\clips\C9_person_1080p.mp4")
+C9_PATH = Path(r".stridit_dev\fixtures\clips\C9_person_1080p.mp4")
 
 
 def _make_soft_alpha_frames(w: int, h: int, count: int) -> list[np.ndarray]:

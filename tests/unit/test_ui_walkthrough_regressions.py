@@ -9,12 +9,12 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QKeySequence
 from PySide6.QtWidgets import QApplication
 
-from vmt.app.main_window import MainWindow
-from vmt.app.model_manager_dialog import ModelManagerDialog
-from vmt.core.config import AppConfig
-from vmt.core.workspace import WorkspaceManager
-from vmt.pipeline.mask_store import MaskStore
-from vmt.pipeline.segments import plan_segments
+from stridit.app.main_window import MainWindow
+from stridit.app.model_manager_dialog import ModelManagerDialog
+from stridit.core.config import AppConfig
+from stridit.core.workspace import WorkspaceManager
+from stridit.pipeline.mask_store import MaskStore
+from stridit.pipeline.segments import plan_segments
 
 
 def test_plan_segments_backward_only_no_redundant_forward() -> None:
@@ -138,3 +138,104 @@ def test_model_manager_shows_models_folder_label(tmp_path: Path) -> None:
         assert "custom_models" in dlg.models_folder_label.text()
     finally:
         dlg.close()
+
+
+def test_load_app_icon_returns_multi_res_vector_icon() -> None:
+    _ensure_qapp()
+    from stridit.app.main_window import load_app_icon
+
+    icon = load_app_icon()
+    assert icon is not None
+    assert not icon.isNull()
+    sizes = {(s.width(), s.height()) for s in icon.availableSizes()}
+    assert (16, 16) in sizes
+    assert (32, 32) in sizes
+    assert (48, 48) in sizes
+
+
+def test_empty_state_matches_viewer_rect_on_cold_launch() -> None:
+    app = _ensure_qapp()
+    from stridit.app.viewer import ViewerWidget
+
+    viewer = ViewerWidget()
+    try:
+        viewer.resize(960, 540)
+        viewer.show()
+        app.processEvents()
+        assert viewer.empty_state.geometry() == viewer.rect()
+        viewer.resize(1280, 720)
+        app.processEvents()
+        assert viewer.empty_state.geometry() == viewer.rect()
+    finally:
+        viewer.close()
+
+
+def test_live_track_mask_read_through_and_hint_dismissal(tmp_path: Path) -> None:
+    _ensure_qapp()
+    ws = WorkspaceManager(data_root=tmp_path)
+    win = MainWindow(
+        config=AppConfig(),
+        workspace=ws,
+        show_error_dialogs=False,
+        enable_prewarm=False,
+    )
+    try:
+        sess = ws.create_session(media_identity={"path": "dummy.mp4"})
+        win._active_session = sess
+        win._mask_store = MaskStore(sess.session_dir, width=16, height=16)
+
+        live_mask = np.full((16, 16), 255, dtype=np.uint8)
+        with win._track_buffer_lock:
+            win._track_mask_buffer[1] = {7: (live_mask, "ai")}
+        # MaskStore does not have frame 7 yet, but read-through returns it immediately.
+        assert win._mask_store.get_mask(7, obj_id=1) is None
+        fetched = win._get_mask_for_display(7, obj_id=1)
+        assert fetched is not None
+        assert int(fetched[0, 0]) == 255
+
+        # Onboarding hint auto-dismisses when a mask or prompt is applied.
+        win.viewer_panel.set_show_unmasked_hint(True)
+        assert win.viewer_panel._show_unmasked_hint is True
+        win.viewer_panel.set_mask(live_mask)
+        assert win.viewer_panel._show_unmasked_hint is False
+    finally:
+        win.shutdown_services()
+        win.close()
+
+
+def test_single_cancel_button_visible_per_job_type(tmp_path: Path) -> None:
+    _ensure_qapp()
+    ws = WorkspaceManager(data_root=tmp_path)
+    win = MainWindow(
+        config=AppConfig(),
+        workspace=ws,
+        show_error_dialogs=False,
+        enable_prewarm=False,
+    )
+    try:
+        win.job_state.begin_tracking(10)
+        assert not win.tools_panel.cancel_track_btn.isHidden()
+        assert win.cancel_job_btn.isHidden()
+
+        win.job_state.begin_cancelling()
+        assert not win.tools_panel.cancel_track_btn.isHidden()
+        assert win.cancel_job_btn.isHidden()
+        assert win.cancel_job_btn.text() == "Cancelling..."
+
+        win.job_state.finish("JOBS: idle")
+        assert win.tools_panel.cancel_track_btn.isHidden()
+        assert win.cancel_job_btn.isHidden()
+
+        win.job_state.begin_matting(10)
+        assert not win.tools_panel.cancel_matte_btn.isHidden()
+        assert win.cancel_job_btn.isHidden()
+        win.job_state.finish("JOBS: idle")
+
+        win.job_state.begin_exporting(10, "JOBS: Exporting...")
+        assert win.tools_panel.cancel_track_btn.isHidden()
+        assert win.tools_panel.cancel_matte_btn.isHidden()
+        assert not win.cancel_job_btn.isHidden()
+        win.job_state.finish("JOBS: idle")
+    finally:
+        win.shutdown_services()
+        win.close()

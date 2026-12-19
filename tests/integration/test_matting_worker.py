@@ -15,16 +15,16 @@ from typing import Any
 import numpy as np
 import pytest
 
-from vmt.core.errors import GpuOomError, ModelMissingError
-from vmt.core.identity import shm_block_name
-from vmt.core.ipc_schemas import MatteRunChunkShmCmd, MediaCropChunkShmCmd
-from vmt.core.models import DEV_EDGETAM_DEFAULT, verify_model_weights
-from vmt.core.protocol import Message
-from vmt.core.shm import FrameDescriptor, ShmChunkBuffer, ShmSenderChannel, read_shm_frame
-from vmt.core.supervisor import GpuWorkerConflictError, WorkerSupervisor
-from vmt.pipeline.fidelity import verify_fidelity
-from vmt.pipeline.mask_store import MaskStore
-from vmt.pipeline.matting import (
+from stridit.core.errors import GpuOomError, ModelMissingError
+from stridit.core.identity import shm_block_name
+from stridit.core.ipc_schemas import MatteRunChunkShmCmd, MediaCropChunkShmCmd
+from stridit.core.models import resolve_model_path, verify_model_weights
+from stridit.core.protocol import Message
+from stridit.core.shm import FrameDescriptor, ShmChunkBuffer, ShmSenderChannel, read_shm_frame
+from stridit.core.supervisor import GpuWorkerConflictError, WorkerSupervisor
+from stridit.pipeline.fidelity import verify_fidelity
+from stridit.pipeline.mask_store import MaskStore
+from stridit.pipeline.matting import (
     paste_alpha_to_full_frame,
     plan_matting_chunks,
     prepare_first_mask_crop,
@@ -32,13 +32,13 @@ from vmt.pipeline.matting import (
 
 pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
 
-CLIPS_DIR = Path(r"D:\Video Masking Project Downloads\footage\clips")
+CLIPS_DIR = Path(r".stridit_dev\fixtures\clips")
 C1_CLIP = CLIPS_DIR / "C1_hair.mp4"
 C1_PROMPT_SRC = (1051.0, 543.0)  # catalog.json frame-0 prompt on 1920x1080
 
 
 def _require_gpu_and_c1() -> None:
-    if not DEV_EDGETAM_DEFAULT.is_file() or not C1_CLIP.is_file():
+    if resolve_model_path("edgetam") is None or not C1_CLIP.is_file():
         pytest.skip("EdgeTAM weights or C1_hair.mp4 not accessible")
     try:
         verify_model_weights("matanyone_e")
@@ -48,12 +48,12 @@ def _require_gpu_and_c1() -> None:
 
 def test_sequential_pipeline_c1_hair_vram_seams_cancel_and_oom(
     tmp_path: Path,
-    vmt_data_dir: Path,
+    stridit_data_dir: Path,
 ) -> None:
     _require_gpu_and_c1()
 
     num_frames = 24
-    session_dir = vmt_data_dir / "sessions" / "m4_c1_it"
+    session_dir = stridit_data_dir / "sessions" / "m4_c1_it"
     session_dir.mkdir(parents=True, exist_ok=True)
 
     track_done = threading.Event()

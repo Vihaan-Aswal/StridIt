@@ -5,8 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from vmt.core.jobs import ThermalSlowdownMonitor
-from vmt.pipeline.metrics import (
+from stridit.core.jobs import ThermalSlowdownMonitor
+from stridit.pipeline.metrics import (
     compute_binary_iou,
     compute_flicker_flags,
     compute_lost_track_frames,

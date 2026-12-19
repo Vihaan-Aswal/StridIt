@@ -54,3 +54,13 @@ Press **`?`** or **`F1`** in StridIt anytime to view the full cheat sheet (`Spac
 - **GPU / Driver Warning:** Ensure an NVIDIA GPU with `>= 4 GB` VRAM and driver `>= 560.94` is active.
 - **Diagnostics:** Use **Help → Copy Diagnostics** to copy sanitized system/GPU/log details when filing a bug report.
 - **Legacy Projects:** StridIt `1.0.0` opens legacy `.vmt.json` projects seamlessly and saves in `.stridit.json` v2 format.
+
+---
+
+## v1.1 Workspace & Shortcut Additions
+
+- **Tool Rail & Contextual Options Bar:** `P` (Point), `R` (Box), `B` (Brush), `E` (Eraser), `H` (Pan — plus Middle-drag or `Alt+Left-drag` pan anytime).
+- **Matte QC Backdrops & Peek:** Switch directly from the Top Canvas Bar between `Overlay`, `Outline`, `Alpha`, `Checker`, `Green`, **`Magenta`** (ideal for foliage/green-screen spill), and `Orig`, or **hold `\`** for an instant Original frame peek.
+- **2-Row Zoomable Timeline:** `Ctrl+Wheel` zooms the unified timeline track horizontally; use the directional Flagged Flicker (`Ctrl+Left`/`Ctrl+Right`) and Locked Key (`Shift+Down`/`Shift+Up`) buttons to jump between review points.
+- **Layer & Mask Shortcuts:** `Ctrl+Shift+N` (Add Subject Layer), `F2` (Rename Active Layer), `V` (Toggle Visibility), `Shift+L` (Toggle Lock), `Delete` (Clear Frame Mask).
+- **Workspace Layout:** Drag panel splitters or collapse Clip Metadata as needed; restore defaults anytime via **View → Reset Workspace Layout**.

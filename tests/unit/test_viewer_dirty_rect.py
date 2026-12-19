@@ -9,13 +9,13 @@ import numpy as np
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
-from vmt.app.viewer import (
+from stridit.app.viewer import (
     DISPLAY_MODES,
     ViewerWidget,
     _compose_overlay_image,
     _qimage_to_rgb_array,
 )
-from vmt.pipeline.mask_edit import apply_brush_segment, make_brush_stamp
+from stridit.pipeline.mask_edit import apply_brush_segment, make_brush_stamp
 
 
 def _ensure_app() -> QApplication:

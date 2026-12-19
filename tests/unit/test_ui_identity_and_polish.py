@@ -7,14 +7,14 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QApplication
 
-from vmt.app.main_window import MainWindow
-from vmt.app.model_manager_dialog import ModelManagerDialog
-from vmt.app.settings_dialog import SettingsDialog
-from vmt.core.config import AppConfig
-from vmt.core.hardware import HardwareReport
-from vmt.core.identity import APP_VERSION
-from vmt.core.workspace import WorkspaceManager
-from vmt.pipeline.metrics import detect_area_jump_frames
+from stridit.app.main_window import MainWindow
+from stridit.app.model_manager_dialog import ModelManagerDialog
+from stridit.app.settings_dialog import SettingsDialog
+from stridit.core.config import AppConfig
+from stridit.core.hardware import HardwareReport
+from stridit.core.identity import APP_VERSION
+from stridit.core.workspace import WorkspaceManager
+from stridit.pipeline.metrics import detect_area_jump_frames
 
 
 def _ensure_app() -> QApplication:
@@ -31,7 +31,7 @@ def test_detect_area_jump_frames_flags_over_20_percent() -> None:
     assert flagged == [2, 4]
 
 
-def test_settings_dialog_preserves_ultra_207_mp(vmt_data_dir: Path) -> None:
+def test_settings_dialog_preserves_ultra_207_mp(stridit_data_dir: Path) -> None:
     _ensure_app()
     hw = HardwareReport(
         gpus=(),
@@ -42,17 +42,19 @@ def test_settings_dialog_preserves_ultra_207_mp(vmt_data_dir: Path) -> None:
         power_source="ac",
     )
     cfg = AppConfig(matting_engine="matanyone_e", matting_budget_mp=2.07)
-    dlg = SettingsDialog(config=cfg, hardware=hw, data_root=vmt_data_dir)
+    dlg = SettingsDialog(config=cfg, hardware=hw, data_root=stridit_data_dir)
     assert dlg.detail_combo.currentIndex() == 2
     res = dlg.result_config()
     assert res.matting_engine == "matanyone_e"
     assert res.matting_budget_mp == 2.07
 
 
-def test_mainwindow_flagged_navigation_and_model_manager_open_folder(vmt_data_dir: Path) -> None:
+def test_mainwindow_flagged_navigation_and_model_manager_open_folder(
+    stridit_data_dir: Path,
+) -> None:
     app = _ensure_app()
-    assert APP_VERSION == "1.0.0"
-    ws = WorkspaceManager(data_root=vmt_data_dir)
+    assert APP_VERSION == "1.1.0"
+    ws = WorkspaceManager(data_root=stridit_data_dir)
     win = MainWindow(workspace=ws, show_error_dialogs=False, enable_prewarm=False)
     try:
         win.playback.configure(100, 24.0)

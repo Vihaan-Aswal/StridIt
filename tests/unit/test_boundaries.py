@@ -6,13 +6,13 @@ import ast
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SRC_ROOT = REPO_ROOT / "src" / "vmt"
+SRC_ROOT = REPO_ROOT / "src" / "stridit"
 APP_ROOT = SRC_ROOT / "app"
 IDENTITY_FILE = SRC_ROOT / "core" / "identity.py"
 
 FORBIDDEN_APP_IMPORTS = frozenset(
     {
-        "vmt.workers",
+        "stridit.workers",
         "torch",
         "sam2",
         "edgetam",
@@ -23,16 +23,14 @@ FORBIDDEN_APP_IMPORTS = frozenset(
 IDENTITY_ONLY_LITERALS = frozenset(
     {
         "STRIDIT_DATA_DIR",
-        "VMT_DATA_DIR",
         "stridit.log",
-        "vmt.log",
         "session.lock",
         "manifest.json",
         "config.json",
         "VMT_SHM_",
         "StridIt.exe",
         "stridit-worker.exe",
-        "vmt.exe",
+        "stridit.exe",
         "vmt-worker.exe",
     }
 )
@@ -50,7 +48,7 @@ def _iter_imported_modules(tree: ast.AST) -> set[str]:
 
 
 def test_app_never_imports_workers_or_ai_libraries() -> None:
-    """Fail if src/vmt/app/ imports vmt.workers, torch, sam2, edgetam, or matanyone2."""
+    """Fail if src/stridit/app/ imports stridit.workers, torch, sam2, edgetam, or matanyone2."""
     violations: list[str] = []
     for py_file in sorted(APP_ROOT.rglob("*.py")):
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))

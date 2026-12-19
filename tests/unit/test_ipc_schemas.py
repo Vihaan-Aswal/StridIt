@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from vmt.core.errors import BadInputError
-from vmt.core.ipc_schemas import (
+from stridit.core.errors import BadInputError
+from stridit.core.ipc_schemas import (
     ExportStartCmd,
     MatteDoneEvent,
     MatteLoadCmd,
@@ -116,7 +116,7 @@ def test_ipc_schema_validation_rejects_bad_inputs() -> None:
 
 
 def test_proxy_and_track_segment_shm_schemas_roundtrip() -> None:
-    from vmt.core.ipc_schemas import MediaProxySegmentShmCmd, TrackOpenSegmentShmCmd
+    from stridit.core.ipc_schemas import MediaProxySegmentShmCmd, TrackOpenSegmentShmCmd
 
     m_cmd = MediaProxySegmentShmCmd(start=10, count=32, shm_name="vmt_seg", frame_offset=0)
     assert MediaProxySegmentShmCmd.from_dict(m_cmd.to_dict()) == m_cmd

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from vmt.core.hardware import (
+from stridit.core.hardware import (
     driver_meets_minimum,
     parse_driver_version,
     probe_hardware,
@@ -50,13 +50,13 @@ def test_worker_gpu_env_pins_pci_bus_order() -> None:
 
 
 def test_probe_hardware_handles_missing_nvml(
-    vmt_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+    stridit_data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def fail_init() -> None:
         raise RuntimeError("NVML not found")
 
-    monkeypatch.setattr("vmt.core.hardware.pynvml.nvmlInit", fail_init)
-    report = probe_hardware(vmt_data_dir)
+    monkeypatch.setattr("stridit.core.hardware.pynvml.nvmlInit", fail_init)
+    report = probe_hardware(stridit_data_dir)
     assert report.gpus == ()
     assert report.selected_gpu is None
     assert report.driver_meets_minimum is False
@@ -66,9 +66,9 @@ def test_probe_hardware_handles_missing_nvml(
     assert report.power_source in {"ac", "battery", "unknown"}
 
 
-def test_probe_hardware_live_reference_pc(vmt_data_dir: Path) -> None:
+def test_probe_hardware_live_reference_pc(stridit_data_dir: Path) -> None:
     """Verify NVML sees the reference PC's NVIDIA GPU, VRAM, and driver >= 560.94."""
-    report = probe_hardware(vmt_data_dir)
+    report = probe_hardware(stridit_data_dir)
     if report.nvml_error and "Not Found" in report.nvml_error:
         pytest.skip(f"No NVIDIA GPU / NVML on runner: {report.nvml_error}")
     assert report.nvml_error is None
