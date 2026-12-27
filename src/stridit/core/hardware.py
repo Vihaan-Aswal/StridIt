@@ -16,12 +16,10 @@ import contextlib
 import ctypes
 import logging
 import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-
-import psutil  # type: ignore[import-untyped]
-import pynvml  # type: ignore[import-untyped]
 
 from stridit.core.paths import get_data_root
 
@@ -119,6 +117,8 @@ def probe_power_source() -> PowerSource:
     except Exception:
         logger.debug("Win32 GetSystemPowerStatus failed; falling back to psutil", exc_info=True)
 
+    import psutil  # type: ignore[import-untyped]
+
     battery = psutil.sensors_battery()
     if battery is None:
         return "ac"
@@ -131,7 +131,7 @@ def probe_free_disk_gb(path: Path | None = None) -> float:
     probe_dir = target
     while not probe_dir.exists() and probe_dir.parent != probe_dir:
         probe_dir = probe_dir.parent
-    usage = psutil.disk_usage(str(probe_dir))
+    usage = shutil.disk_usage(str(probe_dir))
     free_bytes = float(usage.free)
     return round(free_bytes / (1024**3), 2)
 
@@ -159,6 +159,8 @@ def probe_hardware(data_root: Path | None = None) -> HardwareReport:
 
     initialized = False
     try:
+        import pynvml  # type: ignore[import-untyped]
+
         pynvml.nvmlInit()
         initialized = True
         driver_str = _decode_nvml_str(pynvml.nvmlSystemGetDriverVersion())

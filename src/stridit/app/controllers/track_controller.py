@@ -431,12 +431,19 @@ class TrackController:
             m = store.get_mask(fidx, obj_id=active_obj_id)
             return m is not None and int(np.count_nonzero(m)) > 0
 
+        def _seed_candidates(lo: int, hi: int) -> list[int]:
+            cands = set(store.list_nonzero_mask_frames(lo, hi, obj_id=active_obj_id))
+            for fidx in self._win._frame_prompts:
+                if lo <= fidx <= hi and _has_seed(fidx):
+                    cands.add(fidx)
+            return sorted(cands)
+
         anchor_f: int | None = None
         if write_lo <= cur <= write_hi:
             if _has_seed(cur):
                 anchor_f = cur
             else:
-                candidates = [f for f in range(target_lo, target_hi + 1) if _has_seed(f)]
+                candidates = _seed_candidates(target_lo, target_hi)
                 if candidates:
                     anchor_f = min(candidates, key=lambda f: abs(f - cur))
                 else:
@@ -457,7 +464,7 @@ class TrackController:
             if (cur == write_lo - 1 or cur == write_hi + 1) and _has_seed(cur):
                 anchor_f = cur
             else:
-                candidates = [f for f in range(target_lo, target_hi + 1) if _has_seed(f)]
+                candidates = _seed_candidates(target_lo, target_hi)
                 if candidates:
                     anchor_f = min(candidates, key=lambda f: abs(f - cur))
                 elif has_io_range:
@@ -586,8 +593,19 @@ class TrackController:
                             else anchor_f
                         )
 
+                        seed_cache: dict[int, NDArray[np.uint8] | None] = {}
+
+                        def _get_seed_mask(
+                            oid: int,
+                            fidx: int,
+                            _cache: dict[int, NDArray[np.uint8] | None] = seed_cache,
+                        ) -> NDArray[np.uint8] | None:
+                            if oid not in _cache:
+                                _cache[oid] = store.get_mask(fidx, obj_id=oid)
+                            return _cache[oid]
+
                         def _seed_present(oid: int, fidx: int) -> bool:
-                            m = store.get_mask(fidx, obj_id=oid)
+                            m = _get_seed_mask(oid, fidx)
                             return m is not None and int(np.count_nonzero(m)) > 0
 
                         # Stage 3B: seed ALL tracked obj_ids present on the
@@ -599,7 +617,7 @@ class TrackController:
                         p_res: Any = None
                         for oid in trackable:
                             if oid in seeds:
-                                ho_mask = store.get_mask(seed_frame, obj_id=oid)
+                                ho_mask = _get_seed_mask(oid, seed_frame)
                                 assert ho_mask is not None
                                 in_desc = ho_chan.send_frame(
                                     ho_mask.tobytes(), w=store.width, h=store.height, fmt="gray8"

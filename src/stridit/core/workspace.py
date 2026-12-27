@@ -218,7 +218,6 @@ class WorkspaceManager:
         try:
             fh.write(lock_payload)
             fh.flush()
-            os.fsync(fh.fileno())
             fh.seek(0)
             msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
         except BaseException:
@@ -277,17 +276,31 @@ class WorkspaceManager:
                 shutil.rmtree(entry, ignore_errors=True)
                 removed_sessions.append(entry)
 
-        # Also delete *.partial files inside the workspace older than max_age_hours
-        if self._data_root.is_dir():
-            for partial_file in self._data_root.rglob(f"*{PARTIAL_SUFFIX}"):
-                if not partial_file.is_file():
+        # Also delete *.partial files inside sessions/ and models/ older than max_age_hours
+        for scan_root in (self._sessions_dir, self._data_root / "models"):
+            if not scan_root.is_dir():
+                continue
+            stack = [scan_root]
+            while stack:
+                cur_dir = stack.pop()
+                try:
+                    with os.scandir(cur_dir) as it:
+                        for de in it:
+                            if de.is_dir(follow_symlinks=False):
+                                stack.append(Path(de.path))
+                            elif (
+                                de.name.endswith(PARTIAL_SUFFIX)
+                                and de.is_file(follow_symlinks=False)
+                                and (now - de.stat(follow_symlinks=False).st_mtime) > max_age_sec
+                            ):
+                                p = Path(de.path)
+                                try:
+                                    p.unlink()
+                                    removed_partials.append(p)
+                                except OSError as exc:
+                                    logger.warning("Failed to remove stale partial %s: %s", p, exc)
+                except OSError:
                     continue
-                if (now - partial_file.stat().st_mtime) > max_age_sec:
-                    try:
-                        partial_file.unlink()
-                        removed_partials.append(partial_file)
-                    except OSError as exc:
-                        logger.warning("Failed to remove stale partial %s: %s", partial_file, exc)
 
         return SweepReport(
             removed_sessions=removed_sessions,

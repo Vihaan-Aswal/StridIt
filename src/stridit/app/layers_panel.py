@@ -150,8 +150,8 @@ class _ColorSwatchPopover(QFrame):
 class _DoubleClickFilter(QObject):
     """Forward double-click on a layer name button to rename."""
 
-    def __init__(self, obj_id: int, panel: LayersPanel) -> None:
-        super().__init__(panel)
+    def __init__(self, obj_id: int, panel: LayersPanel, parent: QObject | None = None) -> None:
+        super().__init__(parent if parent is not None else panel)
         self._obj_id = obj_id
         self._panel = panel
 
@@ -243,6 +243,8 @@ class LayersPanel(QFrame):
         self._active_rename_edit: _InlineRenameEdit | None = None
         self._rename_obj_id: int | None = None
         self._color_popover: _ColorSwatchPopover | None = None
+        self._row_ids: tuple[int, ...] = ()
+        self._row_frames: dict[int, QFrame] = {}
         self._row_layouts: dict[int, QHBoxLayout] = {}
         self.name_buttons: dict[int, QPushButton] = {}
         self.visibility_buttons: dict[int, QPushButton] = {}
@@ -450,6 +452,65 @@ class LayersPanel(QFrame):
     def _rebuild_rows(self) -> None:
         self._active_rename_edit = None
         self._rename_obj_id = None
+        new_ids = tuple(layer.obj_id for layer in self._layers)
+        if self._row_ids == new_ids and set(self._row_frames.keys()) == set(new_ids):
+            for layer in self._layers:
+                oid = layer.obj_id
+                is_active = oid == self._active_obj_id
+                row = self._row_frames[oid]
+                if is_active:
+                    row.setStyleSheet(
+                        f"QFrame {{ background-color: {ACCENT_SUBTLE}; "
+                        f"border: none; border-left: 2px solid {ACCENT_PRIMARY}; "
+                        f"border-radius: {RADIUS_SM}px; }}"
+                    )
+                else:
+                    row.setStyleSheet(
+                        f"QFrame {{ background-color: transparent; border: none; "
+                        f"border-radius: {RADIUS_SM}px; }}\n"
+                        f"QFrame:hover {{ background-color: {BG_HOVER}; }}"
+                    )
+                swatch = self.swatch_buttons[oid]
+                swatch.setToolTip(f"Layer color for {layer.name}")
+                swatch.setAccessibleName(f"Layer color for {layer.name}")
+                swatch.setStyleSheet(
+                    f"QPushButton {{ background-color: {_color_hex(layer.color_rgb)}; "
+                    f"border: 1px solid {BORDER_DEFAULT}; border-radius: 7px; padding: 0px; }}"
+                )
+                name_btn = self.name_buttons[oid]
+                name_btn.setText(layer.name)
+                name_btn.setToolTip(f"{layer.name} (double-click to rename)")
+                name_btn.setAccessibleName(f"Make {layer.name} active")
+                name_btn.setChecked(is_active)
+                stale_dot = self.stale_dots[oid]
+                stale_cnt = self._stale_counts.get(oid, 0)
+                stale_dot.setVisible(stale_cnt > 0)
+                stale_dot.setToolTip(
+                    f"{stale_cnt} stale matte frame(s) — run Refine Matte" if stale_cnt > 0 else ""
+                )
+                vis_btn = self.visibility_buttons[oid]
+                vis_btn.setAccessibleName(f"Toggle visibility for {layer.name}")
+                vis_btn.setChecked(layer.visible)
+                vis_btn.setIcon(
+                    make_icon(
+                        "eye" if layer.visible else "eye-off",
+                        13,
+                        TEXT_PRIMARY if layer.visible else TEXT_MUTED,
+                    )
+                )
+                lock_btn = self.lock_buttons[oid]
+                lock_btn.setAccessibleName(f"Toggle lock for {layer.name}")
+                lock_btn.setChecked(layer.locked)
+                lock_btn.setIcon(
+                    make_icon(
+                        "lock" if layer.locked else "unlock",
+                        13,
+                        SEMANTIC_WARNING if layer.locked else TEXT_MUTED,
+                    )
+                )
+            self.delete_btn.setEnabled(len(self._layers) > 1)
+            return
+
         while self._rows_layout.count() > 1:
             item = self._rows_layout.takeAt(0)
             if item is None:
@@ -457,6 +518,8 @@ class LayersPanel(QFrame):
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
+        self._row_ids = new_ids
+        self._row_frames = {}
         self._row_layouts = {}
         self.name_buttons = {}
         self.visibility_buttons = {}
@@ -508,10 +571,11 @@ class LayersPanel(QFrame):
             name_btn.setFixedHeight(24)
             name_btn.setStyleSheet(_NAME_BTN_STYLE)
             name_btn.clicked.connect(lambda _c=False, oid=layer.obj_id: self.set_active_layer(oid))
-            dbl_filter = _DoubleClickFilter(layer.obj_id, self)
+            dbl_filter = _DoubleClickFilter(layer.obj_id, self, name_btn)
             name_btn.installEventFilter(dbl_filter)
             row_layout.addWidget(name_btn, stretch=1)
             self.name_buttons[layer.obj_id] = name_btn
+            self._row_frames[layer.obj_id] = row
 
             stale_dot = QLabel("●", row)
             stale_cnt = self._stale_counts.get(layer.obj_id, 0)

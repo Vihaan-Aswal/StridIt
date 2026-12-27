@@ -1006,6 +1006,14 @@ class MaskStore:
                 frame_idx,
             ) in self._crop_alpha_frames
 
+    def list_alpha_frames(self, *, obj_id: int = 1) -> list[int]:
+        """Return sorted frame indices that have proxy or crop alpha stored for ``obj_id``."""
+        _validate_obj_id(obj_id)
+        with self._lock:
+            frames = {f for oid, f in self._alpha_frames if oid == obj_id}
+            frames.update(f for oid, f in self._crop_alpha_frames if oid == obj_id)
+            return sorted(frames)
+
     @staticmethod
     def _encode_crop_alpha_raw(entry: CropAlphaEntry) -> bytes:
         arr = np.ascontiguousarray(entry.alpha_u8, dtype=np.uint8)

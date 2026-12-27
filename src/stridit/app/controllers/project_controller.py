@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -50,6 +51,77 @@ class ProjectController:
 
     def __init__(self, win: MainWindow) -> None:
         self._win = win
+        self._b64_cache: dict[tuple[int, int, int], str] = {}
+        self._save_lock = threading.Lock()
+        self._save_cond = threading.Condition(self._save_lock)
+        self._pending_save: tuple[Path, VmtProject, int] | None = None
+        self._save_epoch = 0
+        self._save_in_flight = False
+        self._save_stop = False
+        self._save_thread: threading.Thread | None = None
+
+    def invalidate_mask_cache(
+        self, obj_id: int | None = None, frame_idx: int | None = None
+    ) -> None:
+        if obj_id is None and frame_idx is None:
+            self._b64_cache.clear()
+            return
+        keys = [
+            k
+            for k in self._b64_cache
+            if (obj_id is None or k[0] == obj_id) and (frame_idx is None or k[1] == frame_idx)
+        ]
+        for k in keys:
+            self._b64_cache.pop(k, None)
+
+    def _ensure_save_worker(self) -> None:
+        with self._save_lock:
+            if self._save_thread is not None and self._save_thread.is_alive():
+                return
+            self._save_stop = False
+            t = threading.Thread(
+                target=self._autosave_worker_loop,
+                name="vmt-autosave",
+                daemon=True,
+            )
+            self._save_thread = t
+            t.start()
+
+    def _autosave_worker_loop(self) -> None:
+        while True:
+            with self._save_cond:
+                while self._pending_save is None and not self._save_stop:
+                    self._save_cond.wait()
+                if self._pending_save is None and self._save_stop:
+                    return
+                item = self._pending_save
+                self._pending_save = None
+                self._save_in_flight = True
+            assert item is not None
+            path, proj, epoch = item
+            try:
+                save_project(path, proj)
+                with self._save_lock:
+                    if epoch == self._save_epoch:
+                        self._win._project_dirty = False
+            except Exception:
+                logger.warning("Autosave failed", exc_info=True)
+            finally:
+                with self._save_cond:
+                    self._save_in_flight = False
+                    self._save_cond.notify_all()
+
+    def cancel_and_drain(self, timeout: float = 2.0) -> None:
+        """Invalidate queued autosaves and wait for any in-flight write to finish."""
+        with self._save_cond:
+            self._save_epoch += 1
+            self._pending_save = None
+            deadline = time.monotonic() + timeout
+            while self._save_in_flight:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    break
+                self._save_cond.wait(timeout=remaining)
 
     def build_project(self) -> VmtProject:
         """Build a ``VmtProject`` snapshot from the active clip, prompts, and locked keys."""
@@ -87,12 +159,24 @@ class ProjectController:
                     mask_u8 = self._win._mask_store.get_mask(fidx, obj_id=oid)
                     if mask_u8 is None:
                         continue
+                    cache_key = (oid, fidx, int(mask_u8.size))
+                    # Key by object/frame/hash to avoid re-encoding unchanged locked masks.
+                    digest_key = (oid, fidx, hash(mask_u8.tobytes()))
+                    b64 = self._b64_cache.get(digest_key)
+                    if b64 is None:
+                        b64 = encode_mask_b64(mask_u8)
+                        # Drop stale entries for the same (oid, fidx) before inserting.
+                        stale = [k for k in self._b64_cache if k[0] == oid and k[1] == fidx]
+                        for sk in stale:
+                            self._b64_cache.pop(sk, None)
+                        self._b64_cache[digest_key] = b64
+                    del cache_key
                     locked_keys.append(
                         ProjectLockedKey(
                             frame=fidx,
                             width=self._win._mask_store.width,
                             height=self._win._mask_store.height,
-                            mask_rle_zlib_base64=encode_mask_b64(mask_u8),
+                            mask_rle_zlib_base64=b64,
                             obj_id=oid,
                         )
                     )
@@ -159,11 +243,16 @@ class ProjectController:
                         ),
                         dtype=np.uint8,
                     )
-                batch_by_obj.setdefault(lk.obj_id, {})[lk.frame] = (mask_u8, "locked")
+                obj_batch = batch_by_obj.setdefault(lk.obj_id, {})
+                obj_batch[lk.frame] = (mask_u8, "locked")
                 if lk.obj_id == active_obj_id:
                     self._win._strip_states[lk.frame] = "locked"
+                if len(obj_batch) >= 64:
+                    self._win._mask_store.put_masks_batch(obj_batch, force=True, obj_id=lk.obj_id)
+                    obj_batch.clear()
             for oid, batch_put in batch_by_obj.items():
-                self._win._mask_store.put_masks_batch(batch_put, force=True, obj_id=oid)
+                if batch_put:
+                    self._win._mask_store.put_masks_batch(batch_put, force=True, obj_id=oid)
             self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
 
         self._win.in_frame = proj.settings.in_frame
@@ -271,7 +360,14 @@ class ProjectController:
     def _on_autosave_timer(self) -> None:
         if self._win._project_dirty and self._win.current_source_info is not None:
             try:
-                self._win.write_autosave()
+                p = autosave_path(self._win.workspace.data_root)
+                proj = self._win.build_project()
+                self._ensure_save_worker()
+                with self._save_cond:
+                    self._save_epoch += 1
+                    epoch = self._save_epoch
+                    self._pending_save = (p, proj, epoch)
+                    self._save_cond.notify()
             except Exception:
                 logger.warning("Autosave failed", exc_info=True)
 

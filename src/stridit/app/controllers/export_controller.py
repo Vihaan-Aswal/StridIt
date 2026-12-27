@@ -117,12 +117,10 @@ class ExportController:
                 oid for oid in visible_layer_obj_ids(self._win_layers()) if oid != active_oid
             )
             for oid in check_oids:
-                for fidx in mask_store.list_states(obj_id=oid):
-                    m = mask_store.get_mask(fidx, obj_id=oid)
-                    if m is not None and int(np.count_nonzero(m)) > 0:
-                        has_mattes = True
-                        break
-                if has_mattes:
+                if mask_store.has_any_mask(
+                    0, max(0, self._win.playback.frame_count - 1), obj_id=oid
+                ):
+                    has_mattes = True
                     break
         dlg = ExportDialog(
             self._win.current_source_info,
@@ -456,20 +454,11 @@ class ExportController:
                 ):
                     store_ref = self._win._mask_store
                     for oid in matte_obj_ids:
-                        missing_alpha = [
-                            f
-                            for f in range(request.start_frame, end_f + 1)
-                            if not store_ref.has_alpha(f, obj_id=oid)
-                        ]
-                        if not missing_alpha:
-                            continue
-                        masks_map = store_ref.get_masks_in_range(
-                            missing_alpha[0], missing_alpha[-1], obj_id=oid
+                        alpha_set = set(store_ref.list_alpha_frames(obj_id=oid))
+                        nonzero_frames = store_ref.list_nonzero_mask_frames(
+                            request.start_frame, end_f, obj_id=oid
                         )
-                        if any(
-                            (m := masks_map.get(f)) is not None and int(np.count_nonzero(m)) > 0
-                            for f in missing_alpha
-                        ):
+                        if any(f not in alpha_set for f in nonzero_frames):
                             needs_matte = True
                             break
 

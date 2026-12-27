@@ -3,7 +3,17 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent, QPen, QPolygonF, QWheelEvent
+from PySide6.QtGui import (
+    QColor,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
+    QPen,
+    QPixmap,
+    QPolygonF,
+    QResizeEvent,
+    QWheelEvent,
+)
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -121,13 +131,17 @@ class TimelineTrackWidget(QWidget):
         self._in_frame: int | None = None
         self._out_frame: int | None = None
         self._states: dict[int, str] = {}
+        self._state_runs: list[tuple[int, int, str]] = []
         self._dirty_frames: set[int] = set()
+        self._dirty_runs: list[tuple[int, int]] = []
         self._scene_cuts: list[int] = []
         self._flagged_frames: list[int] = []
         self._zoom: float = 1.0
         self._view_start_norm: float = 0.0
         self._dragging: bool = False
         self._hover_frame: int | None = None
+        self._track_cache: QPixmap | None = None
+        self._cache_dirty: bool = True
         self._ruler_font = make_mono_font(7)
 
     def set_total_frames(self, total: int) -> None:
@@ -136,6 +150,7 @@ class TimelineTrackWidget(QWidget):
         self._max_val = max(0, self._total_frames - 1)
         self._zoom = 1.0
         self._view_start_norm = 0.0
+        self._cache_dirty = True
         self.update()
 
     # Lightweight QSlider-compatible API so timeline_bar.slider aliases self.strip directly.
@@ -169,26 +184,91 @@ class TimelineTrackWidget(QWidget):
         self._current_frame = max(0, idx)
         self.update()
 
+    @staticmethod
+    def _build_state_runs(states: dict[int, str]) -> list[tuple[int, int, str]]:
+        if not states:
+            return []
+        runs: list[tuple[int, int, str]] = []
+        it = iter(sorted(states.items()))
+        start, cur_state = next(it)
+        end = start
+        for idx, state in it:
+            if idx == end + 1 and state == cur_state:
+                end = idx
+            else:
+                runs.append((start, end, cur_state))
+                start = end = idx
+                cur_state = state
+        runs.append((start, end, cur_state))
+        return runs
+
+    @staticmethod
+    def _build_frame_runs(frames: set[int]) -> list[tuple[int, int]]:
+        if not frames:
+            return []
+        runs: list[tuple[int, int]] = []
+        it = iter(sorted(frames))
+        start = end = next(it)
+        for idx in it:
+            if idx == end + 1:
+                end = idx
+            else:
+                runs.append((start, end))
+                start = end = idx
+        runs.append((start, end))
+        return runs
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        self._cache_dirty = True
+        super().resizeEvent(event)
+
     def set_range(self, in_frame: int | None, out_frame: int | None) -> None:
         self._in_frame = in_frame
         self._out_frame = out_frame
+        self._cache_dirty = True
         self.update()
 
     def set_frame_states(self, states: dict[int, str]) -> None:
         self._states = dict(states)
+        self._state_runs = self._build_state_runs(self._states)
+        self._cache_dirty = True
+        self.update()
+
+    def set_frame_state(self, idx: int, state: str | None) -> None:
+        if state is None:
+            if self._states.pop(idx, None) is None:
+                return
+        elif self._states.get(idx) == state:
+            return
+        else:
+            self._states[idx] = state
+        self._state_runs = self._build_state_runs(self._states)
+        self._cache_dirty = True
+        self.update()
+
+    def update_frame_states(self, delta: dict[int, str]) -> None:
+        if not delta:
+            return
+        self._states.update(delta)
+        self._state_runs = self._build_state_runs(self._states)
+        self._cache_dirty = True
         self.update()
 
     def set_dirty_matte_frames(self, frames: set[int] | list[int]) -> None:
         self._dirty_frames = set(frames)
+        self._dirty_runs = self._build_frame_runs(self._dirty_frames)
+        self._cache_dirty = True
         self.update()
 
     def set_scene_cuts(self, cuts: list[int]) -> None:
         self._scene_cuts = list(cuts)
+        self._cache_dirty = True
         self.update()
 
     def set_flagged_frames(self, frames: list[int]) -> None:
         """Mark frames with >20% mask-area jumps as amber warning ticks (T-Q02, v0.2-C)."""
         self._flagged_frames = sorted(set(frames))
+        self._cache_dirty = True
         self.update()
 
     def _frame_to_x(self, frame_idx: float, width: float) -> float:
@@ -225,6 +305,7 @@ class TimelineTrackWidget(QWidget):
             self._view_start_norm = max(
                 0.0, min(1.0 - new_span, anchor_norm - cursor_frac * new_span)
             )
+            self._cache_dirty = True
             self.update()
             event.accept()
             return
@@ -232,6 +313,7 @@ class TimelineTrackWidget(QWidget):
             step = (0.15 / self._zoom) * (-1.0 if delta > 0 else 1.0)
             max_start = 1.0 - (1.0 / self._zoom)
             self._view_start_norm = max(0.0, min(max_start, self._view_start_norm + step))
+            self._cache_dirty = True
             self.update()
             event.accept()
             return
@@ -261,12 +343,12 @@ class TimelineTrackWidget(QWidget):
             if idx != self._hover_frame:
                 self._hover_frame = idx
                 self.update()
-            tc = _format_timecode(idx, self._fps)
-            QToolTip.showText(
-                event.globalPosition().toPoint(),
-                f"Frame {idx:04d} · {tc}",
-                self,
-            )
+                tc = _format_timecode(idx, self._fps)
+                QToolTip.showText(
+                    event.globalPosition().toPoint(),
+                    f"Frame {idx:04d} · {tc}",
+                    self,
+                )
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event: QEvent) -> None:
@@ -282,39 +364,38 @@ class TimelineTrackWidget(QWidget):
             return
         super().mouseReleaseEvent(event)
 
-    def paintEvent(self, event: QPaintEvent) -> None:
-        painter = QPainter(self)
+    def _render_static_cache(self, w: float, h: float) -> QPixmap:
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        pix = QPixmap(max(1, int(round(w * dpr))), max(1, int(round(h * dpr))))
+        pix.setDevicePixelRatio(dpr)
+        pix.fill(QColor(BG_CANVAS))
+        p = QPainter(pix)
         try:
-            w = float(self.width())
-            h = float(self.height())
-            painter.fillRect(QRectF(0.0, 0.0, w, h), QColor(BG_CANVAS))
-            painter.setPen(QPen(QColor(BORDER_SUBTLE), 1.0))
-            painter.drawRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0))
+            p.setPen(QPen(QColor(BORDER_SUBTLE), 1.0))
+            p.drawRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0))
 
             if self._total_frames <= 0:
-                return
+                return pix
 
             ruler_h = 14.0
             band_y = ruler_h + 2.0
             band_h = max(10.0, h - band_y - 3.0)
 
-            # Dynamic numbered ruler ticks (zero overlap at any zoom level)
-            painter.setFont(self._ruler_font)
+            p.setFont(self._ruler_font)
             ticks = _compute_ruler_ticks(
                 self._total_frames, w, self._zoom, self._view_start_norm, min_px_spacing=64.0
             )
             for f_idx, tx in ticks:
-                painter.setPen(QPen(QColor(BORDER_DEFAULT), 1.0))
-                painter.drawLine(QPoint(int(tx), 1), QPoint(int(tx), int(ruler_h)))
+                p.setPen(QPen(QColor(BORDER_DEFAULT), 1.0))
+                p.drawLine(QPoint(int(tx), 1), QPoint(int(tx), int(ruler_h)))
                 if tx <= w - 28.0:
-                    painter.setPen(QColor(TEXT_MUTED))
-                    painter.drawText(
+                    p.setPen(QColor(TEXT_MUTED))
+                    p.drawText(
                         QRectF(tx + 3.0, 1.0, 56.0, ruler_h),
                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                         str(f_idx),
                     )
 
-            # In/Out range tint + crisp bracket handles
             if self._in_frame is not None or self._out_frame is not None:
                 lo = 0 if self._in_frame is None else max(0, self._in_frame)
                 hi = (
@@ -326,23 +407,24 @@ class TimelineTrackWidget(QWidget):
                     lo, hi = hi, lo
                 x0 = self._frame_to_x(float(lo), w)
                 x1 = self._frame_to_x(float(hi + 1), w)
-                painter.fillRect(
+                p.fillRect(
                     QRectF(x0, band_y, max(2.0, x1 - x0), band_h),
                     QColor(59, 130, 246, 45),
                 )
-                painter.fillRect(QRectF(x0, band_y, 2.0, band_h), QColor(ACCENT_PRIMARY))
-                painter.fillRect(
-                    QRectF(max(x0, x1 - 2.0), band_y, 2.0, band_h), QColor(ACCENT_PRIMARY)
-                )
+                p.fillRect(QRectF(x0, band_y, 2.0, band_h), QColor(ACCENT_PRIMARY))
+                p.fillRect(QRectF(max(x0, x1 - 2.0), band_y, 2.0, band_h), QColor(ACCENT_PRIMARY))
 
-            # Per-frame mask/matte state bands
             frame_w = max(1.5, (w * self._zoom) / float(self._total_frames))
-            for idx, state in self._states.items():
-                if idx < 0 or idx >= self._total_frames:
+            for r_start, r_end, state in self._state_runs:
+                if r_end < 0 or r_start >= self._total_frames:
                     continue
-                x = self._frame_to_x(float(idx), w)
-                if x + frame_w < 0.0 or x > w:
+                cs = max(0, r_start)
+                ce = min(self._total_frames - 1, r_end)
+                x0 = self._frame_to_x(float(cs), w)
+                x1 = self._frame_to_x(float(ce + 1), w)
+                if x1 < 0.0 or x0 > w:
                     continue
+                rw = max(frame_w, x1 - x0)
                 color = (
                     _COLOR_REFINED
                     if state == "refined"
@@ -354,41 +436,56 @@ class TimelineTrackWidget(QWidget):
                     if state == "lost"
                     else _COLOR_DEFAULT
                 )
-                painter.fillRect(QRectF(x, band_y, frame_w, band_h), color)
+                p.fillRect(QRectF(x0, band_y, rw, band_h), color)
 
-            # Dirty-matte amber overlay stripe clamped strictly inside track border
-            if self._dirty_frames:
+            if self._dirty_runs:
                 dirty_color = QColor(SEMANTIC_WARNING)
                 stripe_h = 2.0
                 stripe_y = min(h - 3.5, band_y + max(0.0, band_h - stripe_h))
-                for idx in self._dirty_frames:
-                    if 0 <= idx < self._total_frames:
-                        x = self._frame_to_x(float(idx), w)
-                        if x + frame_w >= 0.0 and x <= w:
-                            clamped_x = max(1.0, x)
-                            clamped_w = min(w - 1.0 - clamped_x, max(2.0, frame_w))
-                            if clamped_w > 0.0:
-                                painter.fillRect(
-                                    QRectF(clamped_x, stripe_y, clamped_w, stripe_h),
-                                    dirty_color,
-                                )
+                for r_start, r_end in self._dirty_runs:
+                    if r_end < 0 or r_start >= self._total_frames:
+                        continue
+                    cs = max(0, r_start)
+                    ce = min(self._total_frames - 1, r_end)
+                    x0 = self._frame_to_x(float(cs), w)
+                    x1 = self._frame_to_x(float(ce + 1), w)
+                    if x1 < 0.0 or x0 > w:
+                        continue
+                    clamped_x = max(1.0, x0)
+                    clamped_w = min(w - 1.0 - clamped_x, max(2.0, x1 - x0, frame_w))
+                    if clamped_w > 0.0:
+                        p.fillRect(QRectF(clamped_x, stripe_y, clamped_w, stripe_h), dirty_color)
 
-            # Scene cuts
             for cut_idx in self._scene_cuts:
                 if 0 <= cut_idx < self._total_frames:
                     cx = self._frame_to_x(float(cut_idx), w)
                     if 0.0 <= cx <= w:
-                        painter.fillRect(QRectF(cx, 1.0, 1.5, h - 2.0), QColor(SEMANTIC_LOCKED))
+                        p.fillRect(QRectF(cx, 1.0, 1.5, h - 2.0), QColor(SEMANTIC_LOCKED))
 
-            # Flagged flicker ticks
             for flag_idx in self._flagged_frames:
                 if 0 <= flag_idx < self._total_frames:
                     fx = self._frame_to_x(float(flag_idx), w)
                     if 0.0 <= fx <= w:
-                        painter.fillRect(
+                        p.fillRect(
                             QRectF(fx, band_y, max(2.0, frame_w), band_h * 0.45),
                             QColor(SEMANTIC_WARNING),
                         )
+        finally:
+            p.end()
+        return pix
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        try:
+            w = float(self.width())
+            h = float(self.height())
+            if self._cache_dirty or self._track_cache is None:
+                self._track_cache = self._render_static_cache(w, h)
+                self._cache_dirty = False
+            painter.drawPixmap(0, 0, self._track_cache)
+
+            if self._total_frames <= 0:
+                return
 
             # Subtle hover ghost playhead line
             if self._hover_frame is not None and not self._dragging:
@@ -661,7 +758,8 @@ class TimelineWidget(QFrame):
         self.slider.blockSignals(True)
         self.slider.setValue(clamped)
         self.slider.blockSignals(False)
-        self.strip.set_current_frame(clamped)
+        if self.slider is not self.strip:
+            self.strip.set_current_frame(clamped)
         self._update_readout(clamped)
 
     def set_playing(self, playing: bool) -> None:

@@ -753,6 +753,7 @@ def test_main_window_audio_controls_persist_and_teardown(
 
         win._on_audio_volume_changed(25)
         assert win.config.audio_volume == pytest.approx(0.25)
+        win._flush_audio_config()
         assert load_config().audio_volume == pytest.approx(0.25)
         assert win.audio_player.volume == pytest.approx(0.25)
 
