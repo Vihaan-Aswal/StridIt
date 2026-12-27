@@ -33,11 +33,15 @@ def test_export_dialog_disables_alpha_and_defringe_for_grayscale_presets(tmp_pat
         "frame_count": 24,
         "r_frame_rate": "24/1",
     }
-    dlg = ExportDialog(info, default_dir=tmp_path / "exports", reserve_bytes=0)
+    dlg = ExportDialog(
+        info, default_mode="matte", default_dir=tmp_path / "exports", reserve_bytes=0
+    )
     try:
-        # Default preset is prores422hq_gray (grayscale matte) -> disabled
+        # Matte mode with prores422hq_gray (grayscale matte) -> disabled & hidden
         assert not dlg.alpha_mode_combo.isEnabled()
+        assert dlg.alpha_mode_combo.isHidden()
         assert not dlg.defringe_check.isEnabled()
+        assert dlg.defringe_check.isHidden()
 
         # Switch to exr_rgba_sequence -> enabled
         rgba_idx = dlg.preset_combo.findData("exr_rgba_sequence")
@@ -47,6 +51,22 @@ def test_export_dialog_disables_alpha_and_defringe_for_grayscale_presets(tmp_pat
         assert dlg.defringe_check.isEnabled()
     finally:
         dlg.close()
+
+    # Default composite mode hides alpha_mode_combo and enables defringe_check
+    dlg_default = ExportDialog(info, default_dir=tmp_path / "exports", reserve_bytes=0)
+    try:
+        assert dlg_default.windowTitle() == "Export"
+        assert dlg_default.selected_mode() == "composite"
+        assert dlg_default.advanced_container.isHidden()
+        assert dlg_default.preset_combo.isHidden()
+        assert dlg_default.alpha_mode_combo.isHidden()
+        assert dlg_default.defringe_check.isEnabled()
+        assert dlg_default.add_to_queue_btn.isHidden()
+        assert dlg_default.refine_all_layers_btn.isHidden()
+        dlg_default.advanced_header.toggle()
+        assert not dlg_default.advanced_container.isHidden()
+    finally:
+        dlg_default.close()
 
 
 def test_export_dialog_try_accept_multiplies_disk_check_by_layer_mult(
@@ -172,13 +192,21 @@ def test_layer5_export_dialog_segmented_mode_and_tokens(tmp_path: Path) -> None:
         "frame_count": 48,
         "r_frame_rate": "24/1",
     }
-    dlg = ExportDialog(info, default_dir=tmp_path / "exports", reserve_bytes=0)
+    dlg = ExportDialog(
+        info,
+        default_dir=tmp_path / "exports",
+        reserve_bytes=0,
+        has_mattes=True,
+        refine_all_layers_handler=lambda: None,
+    )
     try:
-        assert dlg.mode_segmented.current_key() == "matte"
-        comp_btn = dlg.mode_segmented.button("composite")
-        assert comp_btn is not None
-        comp_btn.click()
-        assert dlg.selected_mode() == "composite"
+        assert dlg.mode_segmented.current_key() == "composite"
+        assert dlg.refine_all_layers_btn.isHidden()
+        matte_btn = dlg.mode_segmented.button("matte")
+        assert matte_btn is not None
+        matte_btn.click()
+        assert dlg.selected_mode() == "matte"
+        assert not dlg.preset_combo.isHidden()
         assert "#4a1e1e" not in dlg.space_banner.styleSheet()
         assert "#b0b5be" not in dlg.preset_desc_label.styleSheet()
     finally:

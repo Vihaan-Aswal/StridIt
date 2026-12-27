@@ -352,6 +352,9 @@ def test_export_dialog_add_to_queue_matte_and_export_default(tmp_path: Path) -> 
     assert dlg.queue_mode_combo.currentData() == "matte_and_export"
     assert dlg.add_to_queue_btn.isEnabled() is True
 
+    matte_btn = dlg.mode_segmented.button("matte")
+    assert matte_btn is not None
+    matte_btn.click()
     dlg.preset_combo.setCurrentIndex(dlg.preset_combo.findData("png16_sequence"))
     dlg.alpha_mode_combo.setCurrentIndex(dlg.alpha_mode_combo.findData("straight"))
     dlg.defringe_check.setChecked(True)

@@ -48,6 +48,11 @@ _MODEL_DISPLAY_NAMES: dict[str, str] = {
     "matanyone_e": "Hair & Edge Refiner (MatAnyone-E)",
 }
 
+
+def _model_display_name(model_name: str) -> str:
+    return _MODEL_DISPLAY_NAMES.get(model_name, model_name.replace("_", " ").title())
+
+
 _STATE_PILL: dict[str, tuple[str, str]] = {
     "verified": ("Ready", "ready"),
     "missing": ("Missing", "warning"),
@@ -83,8 +88,8 @@ class ModelManagerDialog(StyledDialog):
         self._meta_labels: dict[str, QLabel] = {}
 
         self.setWindowTitle(f"{APP_NAME} AI Models")
-        self.setMinimumSize(600, 340)
-        self.resize(660, 380)
+        self.setMinimumSize(620, 420)
+        self.resize(680, 460)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 14, 20, 14)
@@ -133,6 +138,8 @@ class ModelManagerDialog(StyledDialog):
         dl_prog_row = QHBoxLayout()
         self.download_progress = QProgressBar(self)
         self.download_progress.setRange(0, 100)
+        self.download_progress.setTextVisible(False)
+        self.download_progress.setFixedHeight(8)
         self.download_progress.setVisible(False)
         self.cancel_download_btn = QPushButton("Cancel Download", self)
         self.cancel_download_btn.setProperty("variant", "danger")
@@ -183,9 +190,7 @@ class ModelManagerDialog(StyledDialog):
         mono = make_mono_font(8)
         for status in self.statuses:
             spec = MODEL_SPECS.get(status.name)
-            display_name = _MODEL_DISPLAY_NAMES.get(
-                status.name, status.name.replace("_", " ").title()
-            )
+            display_name = _model_display_name(status.name)
             pill_text, pill_variant = _STATE_PILL.get(status.state, (status.state, "neutral"))
             size_mb = (
                 f"{status.size_bytes / (1024**2):.1f} MB"
@@ -216,13 +221,13 @@ class ModelManagerDialog(StyledDialog):
                 c_layout.setContentsMargins(14, 12, 14, 10)
                 c_layout.setSpacing(6)
 
-                top_row = QHBoxLayout()
-                top_row.setContentsMargins(0, 0, 0, 0)
-                top_row.setSpacing(8)
+                card_row = QHBoxLayout()
+                card_row.setContentsMargins(0, 0, 0, 0)
+                card_row.setSpacing(10)
 
-                title_col = QVBoxLayout()
-                title_col.setContentsMargins(0, 0, 0, 0)
-                title_col.setSpacing(2)
+                left_col = QVBoxLayout()
+                left_col.setContentsMargins(0, 0, 0, 0)
+                left_col.setSpacing(2)
                 title_lbl = QLabel(display_name, card)
                 title_lbl.setStyleSheet(
                     f"color: {TEXT_PRIMARY}; font-size: 13px; font-weight: 600; "
@@ -233,21 +238,6 @@ class ModelManagerDialog(StyledDialog):
                     f"color: {TEXT_SECONDARY}; font-size: 11px; "
                     "background: transparent; border: none;"
                 )
-                title_col.addWidget(title_lbl)
-                title_col.addWidget(meta_lbl)
-                top_row.addLayout(title_col, stretch=1)
-
-                pill = StatusPill(pill_text, variant=pill_variant, show_dot=True, parent=card)
-                pill.setFixedHeight(26)
-                top_row.addWidget(pill, 0, Qt.AlignmentFlag.AlignVCenter)
-
-                dl_btn = QPushButton("Download / Resume", card)
-                dl_btn.setProperty("variant", "primary")
-                dl_btn.setFixedHeight(28)
-                dl_btn.clicked.connect(lambda _chk=False, n=status.name: self.start_download(n))
-                top_row.addWidget(dl_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-                c_layout.addLayout(top_row)
-
                 details_btn = QPushButton("Technical Details ▸", card)
                 details_btn.setProperty("variant", "ghost")
                 details_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -255,7 +245,21 @@ class ModelManagerDialog(StyledDialog):
                 details_btn.clicked.connect(
                     lambda _chk=False, n=status.name: self._toggle_details(n)
                 )
-                c_layout.addWidget(details_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+                left_col.addWidget(title_lbl)
+                left_col.addWidget(meta_lbl)
+                left_col.addWidget(details_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+                card_row.addLayout(left_col, stretch=1)
+
+                pill = StatusPill(pill_text, variant=pill_variant, show_dot=True, parent=card)
+                pill.setFixedHeight(26)
+                card_row.addWidget(pill, 0, Qt.AlignmentFlag.AlignVCenter)
+
+                dl_btn = QPushButton("Download / Resume", card)
+                dl_btn.setProperty("variant", "primary")
+                dl_btn.setFixedHeight(28)
+                dl_btn.clicked.connect(lambda _chk=False, n=status.name: self.start_download(n))
+                card_row.addWidget(dl_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+                c_layout.addLayout(card_row)
 
                 details_lbl = QLabel(tech_str, card)
                 details_lbl.setFont(mono)
@@ -306,7 +310,8 @@ class ModelManagerDialog(StyledDialog):
         self.download_progress.setVisible(True)
         self.cancel_download_btn.setEnabled(True)
         self.cancel_download_btn.setVisible(True)
-        self.download_status_label.setText(f"Connecting to download {model_name}...")
+        display = _model_display_name(model_name)
+        self.download_status_label.setText(f"Connecting to download {display}…")
         self.download_status_label.setVisible(True)
 
         dest_dir = self._config.resolved_models_dir()
@@ -340,6 +345,7 @@ class ModelManagerDialog(StyledDialog):
             self.cancel_download_btn.setEnabled(False)
 
     def _on_download_progress(self, model_name: str, done: int, total: int) -> None:
+        display = _model_display_name(model_name)
         if total > 0 and done > 0:
             if self.download_progress.maximum() == 0:
                 self.download_progress.setRange(0, 100)
@@ -348,18 +354,20 @@ class ModelManagerDialog(StyledDialog):
             done_mb = done / (1024**2)
             total_mb = total / (1024**2)
             self.download_status_label.setText(
-                f"Downloading {model_name}: {done_mb:.1f} / {total_mb:.1f} MB ({pct}%)"
+                f"Downloading {display} — {done_mb:.1f} / {total_mb:.1f} MB ({pct}%)"
             )
         else:
             self.download_progress.setRange(0, 0)
-            self.download_status_label.setText(f"Connecting to download {model_name}...")
+            self.download_status_label.setText(f"Connecting to download {display}…")
 
     def _on_download_done(self, model_name: str, path_str: str) -> None:
         self._download_thread = None
         self._cancel_event = None
         self.download_progress.setVisible(False)
         self.cancel_download_btn.setVisible(False)
-        self.download_status_label.setText(f"Verified {model_name} at {path_str}")
+        self.download_status_label.setText(
+            f"Verified {_model_display_name(model_name)} at {path_str}"
+        )
         self.refresh_status(verify_hash=True)
 
     def _on_download_error(self, model_name: str, detail: str) -> None:
@@ -367,7 +375,7 @@ class ModelManagerDialog(StyledDialog):
         self._cancel_event = None
         self.download_progress.setVisible(False)
         self.cancel_download_btn.setVisible(False)
-        self.download_status_label.setText(f"⚠ {model_name}: {detail}")
+        self.download_status_label.setText(f"⚠ {_model_display_name(model_name)}: {detail}")
         self.refresh_status(verify_hash=True)
 
     def _on_open_models_folder(self) -> None:

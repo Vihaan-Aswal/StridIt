@@ -18,7 +18,9 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QImage,
+    QInputDevice,
     QMouseEvent,
+    QNativeGestureEvent,
     QPainter,
     QPaintEvent,
     QPen,
@@ -950,26 +952,80 @@ class ViewerWidget(QWidget):
         finally:
             painter.restore()
 
-    def wheelEvent(self, event: QWheelEvent) -> None:
-        delta = event.angleDelta().y()
-        if delta == 0:
+    def _zoom_at(self, factor: float, anchor: QPointF) -> None:
+        if factor <= 0.0:
             return
-        factor = 1.15 if delta > 0 else (1.0 / 1.15)
         if self.has_frame:
             old_zoom = self.effective_zoom
             new_zoom = max(MIN_ZOOM, min(MAX_ZOOM, old_zoom * factor))
-            cursor = event.position()
             center = QPointF(self.width() * 0.5, self.height() * 0.5)
-            rel = cursor - center - self._pan_offset
+            rel = anchor - center - self._pan_offset
             scale_ratio = new_zoom / max(1e-6, old_zoom)
             self._fit_mode = False
             self._zoom = new_zoom
-            self._pan_offset = cursor - center - rel * scale_ratio
+            self._pan_offset = anchor - center - rel * scale_ratio
             self.zoom_changed.emit(self._zoom)
-            self.zoom_state_changed.emit(self._zoom, False)
+            self._emit_zoom_state_if_changed()
             self.update()
         else:
             self.zoom_by(factor)
+
+    def _pan_by(self, dx: float, dy: float) -> None:
+        if dx == 0.0 and dy == 0.0:
+            return
+        if self._fit_mode:
+            self._zoom = self.effective_zoom
+            self._fit_mode = False
+            self._emit_zoom_state_if_changed()
+        self._pan_offset += QPointF(dx, dy)
+        self.update()
+
+    def event(self, event: QEvent) -> bool:
+        if (
+            event.type() == QEvent.Type.NativeGesture
+            and isinstance(event, QNativeGestureEvent)
+            and event.gestureType() == Qt.NativeGestureType.ZoomNativeGesture
+        ):
+            # Outward pinch (value > 0) zooms out; inward pinch (value < 0) zooms in.
+            val = max(-0.5, min(0.5, float(event.value())))
+            factor = math.exp(-val)
+            self._zoom_at(factor, event.position())
+            event.accept()
+            return True
+        return super().event(event)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        angle = event.angleDelta()
+        pixel = event.pixelDelta()
+        ctrl_held = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        is_touchpad = (
+            event.deviceType() == QInputDevice.DeviceType.TouchPad
+            or not pixel.isNull()
+            or event.phase() != Qt.ScrollPhase.NoScrollPhase
+            or (angle.y() != 0 and abs(angle.y()) < 120)
+        )
+
+        if ctrl_held:
+            delta = angle.y()
+            if delta == 0:
+                return
+            if is_touchpad:
+                # Synthesized Precision Touchpad pinch: outward (+delta) zooms out,
+                # inward (-delta) zooms in.
+                factor = math.exp(-max(-240, min(240, delta)) / 240.0)
+            else:
+                factor = 1.15 if delta > 0 else (1.0 / 1.15)
+            self._zoom_at(factor, event.position())
+            event.accept()
+            return
+
+        if not pixel.isNull():
+            dx, dy = float(pixel.x()), float(pixel.y())
+        else:
+            dx, dy = float(angle.x()) * 0.4, float(angle.y()) * 0.4
+        if bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier) and dx == 0.0 and dy != 0.0:
+            dx, dy = dy, 0.0
+        self._pan_by(dx, dy)
         event.accept()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:

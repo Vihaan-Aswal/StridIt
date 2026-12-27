@@ -34,6 +34,7 @@ from stridit.app.ui.dialogs_base import (
 )
 from stridit.app.ui.primitives import (
     SectionDivider,
+    SectionHeader,
     SegmentedControl,
     install_wheel_guard,
     make_mono_font,
@@ -43,14 +44,8 @@ from stridit.app.ui.tokens import (
     BG_ELEVATED,
     BORDER_SUBTLE,
     RADIUS_MD,
-    SEMANTIC_DANGER,
-    SEMANTIC_DANGER_BG,
-    SEMANTIC_WARNING,
-    SEMANTIC_WARNING_BG,
-    TEXT_DANGER,
     TEXT_PRIMARY,
     TEXT_SECONDARY,
-    TEXT_WARNING,
 )
 from stridit.core.errors import DiskFullError
 from stridit.pipeline.compositing import AlphaMode, LayerScope
@@ -117,7 +112,7 @@ _GRAYSCALE_MATTE_PRESETS = frozenset(
 
 
 class ExportDialog(StyledDialog):
-    """Modal dialog for configuring matte or video-with-matte exports."""
+    """Modal dialog for configuring video, transparent video, or matte exports."""
 
     def __init__(
         self,
@@ -125,6 +120,7 @@ class ExportDialog(StyledDialog):
         *,
         in_frame: int | None = None,
         out_frame: int | None = None,
+        default_mode: str = "composite",
         default_preset: str = "prores422hq_gray",
         default_quality: str = "final",
         default_budget_mp: float = 0.42,
@@ -142,7 +138,7 @@ class ExportDialog(StyledDialog):
         refine_all_layers_handler: Callable[[], Any] | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Export Matte")
+        self.setWindowTitle("Export")
         self.setMinimumWidth(560)
 
         self._source_info = source_info
@@ -170,45 +166,52 @@ class ExportDialog(StyledDialog):
         layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(10)
 
+        fps_str = (
+            f"{round(self._fps)} fps"
+            if abs(self._fps - round(self._fps)) < 1e-3
+            else f"{self._fps:.2f} fps"
+        )
+        has_audio = bool(source_info.get("audio"))
+        audio_suffix = " · Audio preserved" if has_audio else ""
         layout.addWidget(
             DialogHeader(
                 "Export",
                 subtitle=(
                     f"{self._source_path.name} · {self._display_w}×{self._display_h} · "
-                    f"{self._total_frames} frames"
+                    f"{fps_str} · {self._total_frames} frames{audio_suffix}"
                 ),
                 icon_name="export",
                 parent=self,
             )
         )
 
-        # Section 1: Output Format
-        layout.addWidget(SectionDivider("Output Format", top_hairline=False, parent=self))
-        fmt_form = QFormLayout()
-        fmt_form.setContentsMargins(0, 0, 0, 0)
-        fmt_form.setSpacing(6)
+        # Primary (Beginner-First) Section
+        self._fmt_form = QFormLayout()
+        self._fmt_form.setContentsMargins(0, 0, 0, 0)
+        self._fmt_form.setSpacing(8)
 
         self.mode_combo = QComboBox(self)
-        self.mode_combo.addItem("Matte only", "matte")
-        self.mode_combo.addItem("Video with matte (Composite)", "composite")
-        self.mode_combo.addItem("Video with alpha (ProRes 4444)", "alpha_video")
+        self.mode_combo.addItem("Video (Matches Source)", "composite")
+        self.mode_combo.addItem("Transparent Video (ProRes 4444)", "alpha_video")
+        self.mode_combo.addItem("Matte Only", "matte")
+        init_mode_idx = self.mode_combo.findData(default_mode)
+        self.mode_combo.setCurrentIndex(init_mode_idx if init_mode_idx >= 0 else 0)
         self.mode_combo.setVisible(False)
+        initial_mode = str(self.mode_combo.currentData())
 
         self.mode_segmented = SegmentedControl(
-            [("matte", "Matte"), ("composite", "Composite"), ("alpha_video", "Alpha Video")],
-            default_key="matte",
-            button_height=24,
+            [
+                ("composite", "Video"),
+                ("alpha_video", "Transparent Video"),
+                ("matte", "Matte Only"),
+            ],
+            default_key=initial_mode,
+            button_height=26,
             accent_active=True,
             parent=self,
         )
         self.mode_segmented.changed.connect(self._on_mode_segmented_changed)
-        fmt_form.addRow("Output mode:", self.mode_segmented)
-
-        self.quality_combo = QComboBox(self)
-        self.quality_combo.addItem("Final Quality (Soft Matte)", "final")
-        self.quality_combo.addItem("Draft Quality (Fast Binary)", "draft")
-        self.quality_combo.setCurrentIndex(1 if default_quality == "draft" else 0)
-        fmt_form.addRow("Mask quality:", self.quality_combo)
+        self._fmt_form.addRow("Output:", self.mode_segmented)
 
         self.preset_combo = QComboBox(self)
         default_idx = 0
@@ -217,31 +220,12 @@ class ExportDialog(StyledDialog):
             if spec.preset_id == default_preset:
                 default_idx = idx
         self.preset_combo.setCurrentIndex(default_idx)
-        fmt_form.addRow("Matte preset:", self.preset_combo)
+        self._fmt_form.addRow("Format:", self.preset_combo)
 
         self.preset_desc_label = QLabel("", self)
         self.preset_desc_label.setWordWrap(True)
         self.preset_desc_label.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
-        fmt_form.addRow("", self.preset_desc_label)
-
-        self.alpha_mode_combo = QComboBox(self)
-        self.alpha_mode_combo.addItem("Premultiplied (DaVinci Resolve default)", "premultiplied")
-        self.alpha_mode_combo.addItem("Straight (Un-multiplied)", "straight")
-        fmt_form.addRow("Alpha mode:", self.alpha_mode_combo)
-
-        self.defringe_check = QCheckBox("Foreground Color Decontamination (De-fringe)", self)
-        self.defringe_check.setChecked(bool(default_defringe))
-        self.defringe_check.setToolTip(
-            "Removes background halo/color bleed on semi-transparent hair and edges (CPU-only)."
-        )
-        fmt_form.addRow("Color cleanup:", self.defringe_check)
-        layout.addLayout(fmt_form)
-
-        # Section 2: Range & Destination
-        layout.addWidget(SectionDivider("Range & Destination", top_hairline=True, parent=self))
-        dest_form = QFormLayout()
-        dest_form.setContentsMargins(0, 0, 0, 0)
-        dest_form.setSpacing(6)
+        self._fmt_form.addRow("", self.preset_desc_label)
 
         self.range_combo = QComboBox(self)
         self.range_combo.addItem(f"Full clip (0–{self._total_frames - 1})", "full")
@@ -256,48 +240,32 @@ class ExportDialog(StyledDialog):
                 lo, hi = hi, lo
             self.range_combo.addItem(f"In/Out range ({lo}–{hi})", "range")
             self.range_combo.setCurrentIndex(1)
-        dest_form.addRow("Frame range:", self.range_combo)
-
-        self.layer_scope_combo = QComboBox(self)
-        self.layer_scope_combo.addItem("Active Layer", "active")
-        self.layer_scope_combo.addItem("Combined (Visible)", "combined")
-        self.layer_scope_combo.addItem("Separate per Visible Layer", "separate")
-        scope_default_idx = self.layer_scope_combo.findData(default_layer_scope)
-        if scope_default_idx >= 0:
-            self.layer_scope_combo.setCurrentIndex(scope_default_idx)
-        dest_form.addRow("Layers:", self.layer_scope_combo)
+        self._fmt_form.addRow("Frame range:", self.range_combo)
+        self._fmt_form.setRowVisible(self.range_combo, self.range_combo.count() > 1)
 
         dest_row = QHBoxLayout()
         base_dir = (
             default_dir if default_dir is not None else (self._source_path.parent / "exports")
         )
-        init_name = default_output_name(self._source_path, self.selected_preset(), mode="matte")
+        init_name = default_output_name(
+            self._source_path, self.selected_preset(), mode=initial_mode
+        )
         self.dest_edit = QLineEdit(str(base_dir / init_name), self)
         self.browse_btn = QPushButton("Browse…", self)
         self.browse_btn.clicked.connect(self._on_browse)
         dest_row.addWidget(self.dest_edit, stretch=1)
         dest_row.addWidget(self.browse_btn)
-        dest_form.addRow("Destination:", dest_row)
+        self._fmt_form.addRow("Save to:", dest_row)
+        layout.addLayout(self._fmt_form)
 
-        self.queue_mode_combo = QComboBox(self)
-        self.queue_mode_combo.addItem("Matte + Export", "matte_and_export")
-        self.queue_mode_combo.addItem("Export Only", "export_only")
-        queue_default_idx = self.queue_mode_combo.findData(
-            "export_only" if has_mattes else "matte_and_export"
-        )
-        if queue_default_idx >= 0:
-            self.queue_mode_combo.setCurrentIndex(queue_default_idx)
-        dest_form.addRow("Queue mode:", self.queue_mode_combo)
-        layout.addLayout(dest_form)
-
-        # Inline unmatted/refine callout
+        # Inline unmatted callout (shown only when frames are unmatted and handler exists)
         self.refine_all_layers_btn = QPushButton("Refine All Layers", self)
         self.refine_all_layers_btn.setToolTip(
             "Refine Final Quality mattes for all visible, unlocked layers"
         )
         self.refine_all_layers_btn.setEnabled(refine_all_layers_handler is not None)
         self.refine_all_layers_btn.clicked.connect(self._on_refine_all_layers)
-        if refine_all_layers_handler is not None:
+        if refine_all_layers_handler is not None and not has_mattes:
             callout = QFrame(self)
             callout.setObjectName("exportRefineCallout")
             callout.setStyleSheet(
@@ -308,20 +276,67 @@ class ExportDialog(StyledDialog):
             c_row.setContentsMargins(10, 6, 10, 6)
             c_row.setSpacing(8)
             c_lbl = QLabel(
-                "Some frames are unmatted — refine before exporting for soft hair edges."
-                if not has_mattes
-                else "Re-refine all visible layers before exporting.",
+                "Some frames are unmatted — refine before exporting for soft hair edges.",
                 callout,
             )
             c_lbl.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
             c_lbl.setWordWrap(True)
             c_row.addWidget(c_lbl, stretch=1)
-            if not has_mattes:
-                self.refine_all_layers_btn.setProperty("stale", True)
+            self.refine_all_layers_btn.setProperty("stale", True)
             c_row.addWidget(self.refine_all_layers_btn)
             layout.addWidget(callout)
         else:
             self.refine_all_layers_btn.setVisible(False)
+
+        # Collapsible Advanced Options (Veteran Controls)
+        layout.addWidget(SectionDivider("Options", top_hairline=True, parent=self))
+        self.advanced_header = SectionHeader("Advanced Options", collapsed=True, parent=self)
+        self.advanced_container = QWidget(self)
+        self._adv_form = QFormLayout(self.advanced_container)
+        self._adv_form.setContentsMargins(0, 4, 0, 2)
+        self._adv_form.setSpacing(8)
+
+        self.quality_combo = QComboBox(self)
+        self.quality_combo.addItem("Soft Matte (Final Quality)", "final")
+        self.quality_combo.addItem("Fast Binary (Draft)", "draft")
+        self.quality_combo.setCurrentIndex(1 if default_quality == "draft" else 0)
+        self._adv_form.addRow("Mask quality:", self.quality_combo)
+
+        self.alpha_mode_combo = QComboBox(self)
+        self.alpha_mode_combo.addItem("Premultiplied (DaVinci Resolve default)", "premultiplied")
+        self.alpha_mode_combo.addItem("Straight (Un-multiplied)", "straight")
+        self._adv_form.addRow("Alpha mode:", self.alpha_mode_combo)
+
+        self.defringe_check = QCheckBox("Remove edge color spill (De-fringe)", self)
+        self.defringe_check.setChecked(bool(default_defringe))
+        self.defringe_check.setToolTip(
+            "Removes background halo/color bleed on semi-transparent hair and edges (CPU-only)."
+        )
+        self._adv_form.addRow("Color cleanup:", self.defringe_check)
+
+        self.layer_scope_combo = QComboBox(self)
+        self.layer_scope_combo.addItem("Active Layer", "active")
+        self.layer_scope_combo.addItem("Combined (Visible)", "combined")
+        self.layer_scope_combo.addItem("Separate per Visible Layer", "separate")
+        scope_default_idx = self.layer_scope_combo.findData(default_layer_scope)
+        if scope_default_idx >= 0:
+            self.layer_scope_combo.setCurrentIndex(scope_default_idx)
+        self._adv_form.addRow("Layers:", self.layer_scope_combo)
+
+        self.queue_mode_combo = QComboBox(self)
+        self.queue_mode_combo.addItem("Matte + Export", "matte_and_export")
+        self.queue_mode_combo.addItem("Export Only", "export_only")
+        queue_default_idx = self.queue_mode_combo.findData(
+            "export_only" if has_mattes else "matte_and_export"
+        )
+        if queue_default_idx >= 0:
+            self.queue_mode_combo.setCurrentIndex(queue_default_idx)
+        self._adv_form.addRow("Queue mode:", self.queue_mode_combo)
+
+        self.advanced_container.setVisible(False)
+        self.advanced_header.toggled.connect(self._on_advanced_toggled)
+        layout.addWidget(self.advanced_header)
+        layout.addWidget(self.advanced_container)
 
         # Estimate Summary Bar
         est_frame = QFrame(self)
@@ -348,10 +363,7 @@ class ExportDialog(StyledDialog):
         self.add_to_queue_btn = QPushButton("Add to Queue…", self)
         queue_enabled = add_to_queue_handler is not None and project_path is not None
         self.add_to_queue_btn.setEnabled(queue_enabled)
-        if not queue_enabled:
-            self.add_to_queue_btn.setToolTip(
-                "Save the project first to enable adding this export to the render queue."
-            )
+        self.add_to_queue_btn.setVisible(queue_enabled)
         self.add_to_queue_btn.clicked.connect(self._on_add_to_queue)
 
         self.footer = DialogFooter(
@@ -377,11 +389,7 @@ class ExportDialog(StyledDialog):
             self.layer_scope_combo,
             self.range_combo,
         )
-        if not queue_enabled:
-            self.queue_mode_combo.setVisible(False)
-            lbl = dest_form.labelForField(self.queue_mode_combo)
-            if lbl is not None:
-                lbl.setVisible(False)
+        self._adv_form.setRowVisible(self.queue_mode_combo, queue_enabled)
 
         self.dest_edit.setCursorPosition(0)
 
@@ -392,6 +400,10 @@ class ExportDialog(StyledDialog):
         self.dest_edit.textChanged.connect(self._refresh_estimates)
 
         self._on_format_changed()
+
+    def _on_advanced_toggled(self, expanded: bool) -> None:
+        self.advanced_container.setVisible(expanded)
+        self.adjustSize()
 
     def _on_mode_segmented_changed(self, mode_key: str) -> None:
         idx = self.mode_combo.findData(mode_key)
@@ -426,15 +438,16 @@ class ExportDialog(StyledDialog):
         mode = self.selected_mode()
         self.mode_segmented.set_current(mode, emit=False)
         self.preset_combo.setEnabled(mode == "matte")
+        self._fmt_form.setRowVisible(self.preset_combo, mode == "matte")
         if mode == "matte":
             self.preset_desc_label.setText(MATTE_PRESETS[self.selected_preset()].description)
         elif mode == "composite":
             self.preset_desc_label.setText(
-                "H.264 composite over solid color with source audio stream-copied."
+                "Matches source resolution, frame rate, color, and audio at maximum quality (.mp4)."
             )
         else:
             self.preset_desc_label.setText(
-                "ProRes 4444 RGBA with embedded alpha and source audio stream-copied."
+                "ProRes 4444 with transparent background and original audio (.mov)."
             )
 
         preset = self.selected_preset()
@@ -445,15 +458,16 @@ class ExportDialog(StyledDialog):
             premult_idx = self.alpha_mode_combo.findData("premultiplied")
             if premult_idx >= 0:
                 self.alpha_mode_combo.setCurrentIndex(premult_idx)
-            self.alpha_mode_combo.setEnabled(True)
-            self.defringe_check.setEnabled(True)
-        elif mode == "matte" and preset in _GRAYSCALE_MATTE_PRESETS:
-            # Grayscale matte presets have no RGB alpha mode or foreground to decontaminate.
-            self.alpha_mode_combo.setEnabled(False)
-            self.defringe_check.setEnabled(False)
-        else:
-            self.alpha_mode_combo.setEnabled(True)
-            self.defringe_check.setEnabled(True)
+
+        alpha_ok = (mode == "alpha_video") or (
+            mode == "matte" and preset not in _GRAYSCALE_MATTE_PRESETS
+        )
+        defringe_ok = (mode != "matte") or (preset not in _GRAYSCALE_MATTE_PRESETS)
+
+        self.alpha_mode_combo.setEnabled(alpha_ok)
+        self._adv_form.setRowVisible(self.alpha_mode_combo, alpha_ok)
+        self.defringe_check.setEnabled(defringe_ok)
+        self._adv_form.setRowVisible(self.defringe_check, defringe_ok)
 
         cur_dest = Path(self.dest_edit.text().strip() or ".")
         parent = (
@@ -505,6 +519,15 @@ class ExportDialog(StyledDialog):
             f"Estimated time: ~{total_seconds:.1f} s ({count} frames{layer_note})"
         )
 
+        def _set_space_callout(variant: str) -> None:
+            self.space_banner.setProperty("callout", variant)
+            if variant:
+                self.space_banner.setStyleSheet("")
+            else:
+                self.space_banner.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
+            self.space_banner.style().unpolish(self.space_banner)
+            self.space_banner.style().polish(self.space_banner)
+
         dest_path = Path(self.dest_edit.text().strip() or ".")
         try:
             space = check_free_space(
@@ -512,28 +535,22 @@ class ExportDialog(StyledDialog):
             )
         except DiskFullError as exc:
             self.space_banner.setText(f"⚠ {exc.detail}")
-            self.space_banner.setStyleSheet(
-                f"background-color: {SEMANTIC_DANGER_BG}; color: {TEXT_DANGER}; "
-                f"border: 1px solid {SEMANTIC_DANGER}; border-radius: 4px; padding: 6px;"
-            )
+            _set_space_callout("danger")
             self.export_btn.setEnabled(False)
             return
         except Exception as exc:
             self.space_banner.setText(f"⚠ {exc}")
-            self.space_banner.setStyleSheet(f"color: {TEXT_WARNING};")
+            _set_space_callout("warning")
             self.export_btn.setEnabled(False)
             return
 
         self.export_btn.setEnabled(True)
         if space.warning:
             self.space_banner.setText(f"⚠ {space.warning}")
-            self.space_banner.setStyleSheet(
-                f"background-color: {SEMANTIC_WARNING_BG}; color: {TEXT_WARNING}; "
-                f"border: 1px solid {SEMANTIC_WARNING}; border-radius: 4px; padding: 6px;"
-            )
+            _set_space_callout("warning")
         else:
             self.space_banner.setText(f"Free space: {_format_size(space.free_bytes)}")
-            self.space_banner.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
+            _set_space_callout("")
 
     def selected_queue_mode(self) -> str:
         return str(self.queue_mode_combo.currentData())

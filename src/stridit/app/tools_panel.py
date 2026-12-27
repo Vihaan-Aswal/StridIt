@@ -41,7 +41,7 @@ _QC_MODES: tuple[tuple[str, str], ...] = (
     ("checkerboard", "Checker"),
     ("green", "Green"),
     ("magenta", "Magenta"),
-    ("source", "Orig"),
+    ("source", "Original"),
 )
 
 

@@ -50,8 +50,9 @@ def test_export_dialog_presets_range_disk_preflight_and_overwrite(
         "avg_frame_rate": "24/1",
     }
 
-    # 1. Default preset + In/Out range
+    # 1. Default mode (composite) + In/Out range
     dlg = ExportDialog(info, in_frame=10, out_frame=29, default_dir=tmp_path / "exports")
+    assert dlg.selected_mode() == "composite"
     assert dlg.selected_preset() == "prores422hq_gray"
     assert dlg.selected_range() == (10, 20)
     assert dlg.export_btn.isEnabled() is True
@@ -69,7 +70,7 @@ def test_export_dialog_presets_range_disk_preflight_and_overwrite(
             self.used = self.total - free
             self.free = free
 
-    monkeypatch.setattr(shutil, "disk_usage", lambda _p: _Usage(6 * 1024**2))  # type: ignore[attr-defined]
+    monkeypatch.setattr(shutil, "disk_usage", lambda _p: _Usage(1 * 1024**2))  # type: ignore[attr-defined]
     dlg_warn = ExportDialog(info, default_dir=tmp_path / "exports", reserve_bytes=0)
     assert "80%" in dlg_warn.space_banner.text()
 
@@ -77,7 +78,7 @@ def test_export_dialog_presets_range_disk_preflight_and_overwrite(
     monkeypatch.undo()  # type: ignore[attr-defined]
     out_dir = tmp_path / "exports"
     out_dir.mkdir(parents=True, exist_ok=True)
-    existing = out_dir / "clip_matte_prores422hq_gray.mov"
+    existing = out_dir / "clip_composite.mp4"
     existing.write_bytes(b"existing")
 
     dlg_decline = ExportDialog(info, default_dir=out_dir, confirm_overwrite=lambda _p: False)

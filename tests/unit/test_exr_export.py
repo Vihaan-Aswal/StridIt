@@ -237,7 +237,7 @@ def _make_export_dialog(tmp_path: Path) -> Any:
         "r_frame_rate": "24/1",
         "avg_frame_rate": "24/1",
     }
-    return ExportDialog(info, default_dir=tmp_path / "exports")
+    return ExportDialog(info, default_mode="matte", default_dir=tmp_path / "exports")
 
 
 def _select_preset(dlg: Any, preset_id: str) -> None:

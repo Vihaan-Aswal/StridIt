@@ -132,6 +132,12 @@ def test_model_manager_disables_button_for_verified_weights(
         assert not dlg.download_buttons["edgetam"].isEnabled()
         assert dlg.download_buttons["matanyone_e"].text() == "Download / Resume"
         assert dlg.download_buttons["matanyone_e"].isEnabled()
+        assert dlg.download_progress.isTextVisible() is False
+        dlg._on_download_progress("edgetam", 15 * 1024**2, 100 * 1024**2)
+        status_txt = dlg.download_status_label.text()
+        assert "Subject Tracker (EdgeTAM)" in status_txt
+        assert "Downloading edgetam" not in status_txt
+        assert "15%" in status_txt
     finally:
         dlg.close()
 

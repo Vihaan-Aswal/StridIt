@@ -282,7 +282,7 @@ def build_ffmpeg_command(
                     "-rc",
                     "vbr",
                     "-cq",
-                    "19",
+                    "16",
                     "-b:v",
                     "0",
                     "-pix_fmt",
@@ -291,9 +291,12 @@ def build_ffmpeg_command(
             )
         else:
             cmd.extend(
-                ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]
+                ["-c:v", "libx264", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p"]
             )
         cmd.extend(_color_tag_args(cfg.color_tags))
+        safe_tc = _safe_timecode(cfg.timecode)
+        if safe_tc:
+            cmd.extend(["-timecode", safe_tc])
         cmd.append(ffmpeg_path_arg(partial_path))
         return cmd
 
