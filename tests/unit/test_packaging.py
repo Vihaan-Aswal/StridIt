@@ -235,3 +235,8 @@ def test_release_metadata_and_installer_searchability() -> None:
     assert 'ValueName: "ModelsDir"' not in iss_text
     assert "False,\n    'data'" in iss_text or "'data'\n  );" in iss_text
     assert 'Name: "{code:GetDataDir}"; Flags: uninsneveruninstall' in iss_text
+    code_idx = iss_text.index("[Code]")
+    code_section = iss_text[code_idx:]
+    assert "{app}" not in code_section.lower()
+    assert "WizardDirValue" in code_section
+    assert "CurPageChanged" in code_section

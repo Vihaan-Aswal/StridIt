@@ -99,7 +99,7 @@ var
   HasExplicitDataDir: Boolean;
   LastAutoDataDir: string;
 
-function InitialDataDir(): string;
+function ExplicitDataDir(): string;
 var
   ParamVal: string;
   RegVal: string;
@@ -118,7 +118,7 @@ begin
     Result := RemoveBackslashUnlessRoot(Trim(RegVal));
     exit;
   end;
-  Result := RemoveBackslashUnlessRoot(AddBackslash(ExpandConstant('{app}')) + 'data');
+  Result := '';
 end;
 
 procedure InitializeWizard;
@@ -137,8 +137,8 @@ begin
   );
   StoragePage.Add('App Data && Temp Sessions Folder:');
 
-  InitDir := InitialDataDir();
-  LastAutoDataDir := InitDir;
+  InitDir := ExplicitDataDir();
+  LastAutoDataDir := '';
   StoragePage.Values[0] := InitDir;
 end;
 
@@ -160,11 +160,19 @@ begin
 end;
 
 function GetDataDir(Param: string): string;
+var
+  Explicit: string;
 begin
-  if StoragePage <> nil then
-    Result := RemoveBackslashUnlessRoot(Trim(StoragePage.Values[0]))
+  if (StoragePage <> nil) and (Trim(StoragePage.Values[0]) <> '') then
+  begin
+    Result := RemoveBackslashUnlessRoot(Trim(StoragePage.Values[0]));
+    exit;
+  end;
+  Explicit := ExplicitDataDir();
+  if Explicit <> '' then
+    Result := Explicit
   else
-    Result := InitialDataDir();
+    Result := RemoveBackslashUnlessRoot(AddBackslash(WizardDirValue) + 'data');
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
