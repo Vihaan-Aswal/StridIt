@@ -1,10 +1,10 @@
-; Per-user Inno Setup 7 installer for StridIt 1.0.0 (Wave 4, P-11, P-17).
+; Per-user Inno Setup 7 installer for StridIt (Wave 4, P-11, P-17, v1.1.1).
 ; No administrator privileges required (PrivilegesRequired=lowest).
 ;
 ; Build with:
 ;   ISCC.exe /DSourceDir="..\.stridit_dev\build\dist\StridIt" packaging\stridit_installer.iss
 
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "1.1.1"
 
 #ifndef SourceDir
   #define SourceDir "..\.stridit_dev\build\dist\StridIt"
@@ -12,6 +12,14 @@
 
 #ifndef IconFile
   #define IconFile "..\.stridit_dev\build\stridit.ico"
+#endif
+
+#ifndef WizardImage
+  #define WizardImage "..\.stridit_dev\build\wizard_sidebar.bmp"
+#endif
+
+#ifndef WizardSmallImage
+  #define WizardSmallImage "..\.stridit_dev\build\wizard_small.bmp"
 #endif
 
 [Setup]
@@ -26,7 +34,16 @@ DefaultDirName={localappdata}\Programs\StridIt
 DefaultGroupName=StridIt
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-WizardStyle=modern dynamic
+DisableWelcomePage=no
+WizardStyle=modern dark hidebevels
+WizardBackColor=#181818
+WizardImageStretch=yes
+#if FileExists(WizardImage)
+WizardImageFile={#WizardImage}
+#endif
+#if FileExists(WizardSmallImage)
+WizardSmallImageFile={#WizardSmallImage}
+#endif
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\.stridit_dev\build
@@ -46,13 +63,13 @@ ChangesAssociations=yes
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
 
 [Dirs]
-Name: "{app}\data"; Flags: uninsneveruninstall
-Name: "{app}\data\models"; Flags: uninsneveruninstall
-Name: "{app}\data\exports"; Flags: uninsneveruninstall
+Name: "{code:GetDataDir}"; Flags: uninsneveruninstall
+Name: "{code:GetDataDir}\models"; Flags: uninsneveruninstall
+Name: "{code:GetDataDir}\exports"; Flags: uninsneveruninstall
 
 [Files]
+; Exclude portable.json so installed builds always honor HKCU\Software\StridIt\DataDir
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "portable.json,data\*"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#SourceDir}\portable.json"; DestDir: "{app}"; Flags: onlyifdoesntexist uninsneveruninstall
 
 [Icons]
 Name: "{autoprograms}\StridIt\StridIt"; Filename: "{app}\StridIt.exe"; AppUserModelID: "StridIt.Desktop.App"
@@ -60,10 +77,8 @@ Name: "{group}\Uninstall StridIt"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\StridIt"; Filename: "{app}\StridIt.exe"; AppUserModelID: "StridIt.Desktop.App"; Tasks: desktopicon
 
 [Registry]
-; 3-tier user storage paths read by src/stridit/core/paths.py (Installed mode)
+; Installed-mode app data path read by src/stridit/core/paths.py (models live in DataDir\models)
 Root: HKCU; Subkey: "Software\StridIt"; ValueType: string; ValueName: "DataDir"; ValueData: "{code:GetDataDir}"
-Root: HKCU; Subkey: "Software\StridIt"; ValueType: string; ValueName: "ModelsDir"; ValueData: "{code:GetModelsDir}"
-Root: HKCU; Subkey: "Software\StridIt"; ValueType: string; ValueName: "DefaultExportDir"; ValueData: "{code:GetExportDir}"
 
 ; Per-user Windows App Paths (Win+R -> stridit & Windows Search indexing; zero admin required)
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\StridIt.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\StridIt.exe"; Flags: uninsdeletekey
@@ -81,44 +96,67 @@ Filename: "{app}\StridIt.exe"; Description: "Launch StridIt"; Flags: nowait post
 [Code]
 var
   StoragePage: TInputDirWizardPage;
+  HasExplicitDataDir: Boolean;
+  LastAutoDataDir: string;
 
-function DefaultOrParam(const ParamName, RegName, FallbackDir: string): string;
+function InitialDataDir(): string;
 var
   ParamVal: string;
   RegVal: string;
 begin
-  ParamVal := ExpandConstant('{param:' + ParamName + '|}');
+  HasExplicitDataDir := False;
+  ParamVal := ExpandConstant('{param:DATADIR|}');
   if Trim(ParamVal) <> '' then
   begin
+    HasExplicitDataDir := True;
     Result := RemoveBackslashUnlessRoot(Trim(ParamVal));
     exit;
   end;
-  if RegQueryStringValue(HKEY_CURRENT_USER, 'Software\StridIt', RegName, RegVal) and (Trim(RegVal) <> '') then
+  if RegQueryStringValue(HKEY_CURRENT_USER, 'Software\StridIt', 'DataDir', RegVal) and (Trim(RegVal) <> '') then
   begin
+    HasExplicitDataDir := True;
     Result := RemoveBackslashUnlessRoot(Trim(RegVal));
     exit;
   end;
-  Result := RemoveBackslashUnlessRoot(ExpandConstant(FallbackDir));
+  Result := RemoveBackslashUnlessRoot(AddBackslash(ExpandConstant('{app}')) + 'data');
 end;
 
 procedure InitializeWizard;
+var
+  InitDir: string;
 begin
   StoragePage := CreateInputDirPage(
     wpSelectDir,
-    'Select Storage Folders',
-    'Choose where StridIt stores app data, AI model weights, and default exports.',
-    'You can keep the defaults or point any folder to a secondary drive (e.g. D:\). ' +
-    'Existing custom paths from previous installations are preserved automatically.',
+    'Select App Data Folder',
+    'Choose where StridIt stores app data, AI models, temp sessions, and default exports.',
+    'By default this follows your chosen install folder so everything stays neatly in one place. ' +
+    'You can also choose a different drive or click Make New Folder when browsing. ' +
+    'Default video export folder can still be changed anytime inside StridIt Settings.',
     False,
-    ''
+    'data'
   );
   StoragePage.Add('App Data && Temp Sessions Folder:');
-  StoragePage.Add('AI Models Folder (EdgeTAM && MatAnyone-E weights):');
-  StoragePage.Add('Default Export Folder:');
 
-  StoragePage.Values[0] := DefaultOrParam('DATADIR', 'DataDir', '{localappdata}\StridIt');
-  StoragePage.Values[1] := DefaultOrParam('MODELSDIR', 'ModelsDir', '{localappdata}\StridIt\models');
-  StoragePage.Values[2] := DefaultOrParam('EXPORTDIR', 'DefaultExportDir', '{userdocs}\StridIt Exports');
+  InitDir := InitialDataDir();
+  LastAutoDataDir := InitDir;
+  StoragePage.Values[0] := InitDir;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+var
+  AutoDir: string;
+  CurVal: string;
+begin
+  if (StoragePage <> nil) and (CurPageID = StoragePage.ID) and (not HasExplicitDataDir) then
+  begin
+    AutoDir := RemoveBackslashUnlessRoot(AddBackslash(WizardDirValue) + 'data');
+    CurVal := RemoveBackslashUnlessRoot(Trim(StoragePage.Values[0]));
+    if (CurVal = '') or (CompareText(CurVal, LastAutoDataDir) = 0) then
+    begin
+      StoragePage.Values[0] := AutoDir;
+      LastAutoDataDir := AutoDir;
+    end;
+  end;
 end;
 
 function GetDataDir(Param: string): string;
@@ -126,23 +164,7 @@ begin
   if StoragePage <> nil then
     Result := RemoveBackslashUnlessRoot(Trim(StoragePage.Values[0]))
   else
-    Result := DefaultOrParam('DATADIR', 'DataDir', '{localappdata}\StridIt');
-end;
-
-function GetModelsDir(Param: string): string;
-begin
-  if StoragePage <> nil then
-    Result := RemoveBackslashUnlessRoot(Trim(StoragePage.Values[1]))
-  else
-    Result := DefaultOrParam('MODELSDIR', 'ModelsDir', '{localappdata}\StridIt\models');
-end;
-
-function GetExportDir(Param: string): string;
-begin
-  if StoragePage <> nil then
-    Result := RemoveBackslashUnlessRoot(Trim(StoragePage.Values[2]))
-  else
-    Result := DefaultOrParam('EXPORTDIR', 'DefaultExportDir', '{userdocs}\StridIt Exports');
+    Result := InitialDataDir();
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

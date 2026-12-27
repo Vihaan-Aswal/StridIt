@@ -296,6 +296,13 @@ class ExportDialog(StyledDialog):
         self._adv_form.setContentsMargins(0, 4, 0, 2)
         self._adv_form.setSpacing(8)
 
+        self.alpha_format_combo = QComboBox(self)
+        self.alpha_format_combo.addItem("ProRes 4444 (10-bit RGBA .mov)", "alpha_video")
+        self.alpha_format_combo.addItem(
+            "OpenEXR Sequence (32-bit Float Linear RGBA)", "exr_rgba_sequence"
+        )
+        self._adv_form.addRow("RGBA format:", self.alpha_format_combo)
+
         self.quality_combo = QComboBox(self)
         self.quality_combo.addItem("Soft Matte (Final Quality)", "final")
         self.quality_combo.addItem("Fast Binary (Draft)", "draft")
@@ -383,6 +390,7 @@ class ExportDialog(StyledDialog):
         install_wheel_guard(
             self.mode_combo,
             self.preset_combo,
+            self.alpha_format_combo,
             self.quality_combo,
             self.alpha_mode_combo,
             self.queue_mode_combo,
@@ -395,6 +403,7 @@ class ExportDialog(StyledDialog):
 
         self.mode_combo.currentIndexChanged.connect(self._on_format_changed)
         self.preset_combo.currentIndexChanged.connect(self._on_format_changed)
+        self.alpha_format_combo.currentIndexChanged.connect(self._on_format_changed)
         self.range_combo.currentIndexChanged.connect(self._refresh_estimates)
         self.layer_scope_combo.currentIndexChanged.connect(self._refresh_estimates)
         self.dest_edit.textChanged.connect(self._refresh_estimates)
@@ -410,13 +419,27 @@ class ExportDialog(StyledDialog):
         if idx >= 0 and self.mode_combo.currentIndex() != idx:
             self.mode_combo.setCurrentIndex(idx)
 
-    def selected_mode(self) -> str:
+    def _ui_mode(self) -> str:
         return str(self.mode_combo.currentData())
+
+    def selected_mode(self) -> str:
+        ui_mode = self._ui_mode()
+        if (
+            ui_mode == "alpha_video"
+            and self.alpha_format_combo.currentData() == "exr_rgba_sequence"
+        ):
+            return "matte"
+        return ui_mode
 
     def selected_quality(self) -> str:
         return str(self.quality_combo.currentData())
 
     def selected_preset(self) -> str:
+        if (
+            self._ui_mode() == "alpha_video"
+            and self.alpha_format_combo.currentData() == "exr_rgba_sequence"
+        ):
+            return "exr_rgba_sequence"
         return str(self.preset_combo.currentData())
 
     def selected_range(self) -> tuple[int, int]:
@@ -435,13 +458,16 @@ class ExportDialog(StyledDialog):
         return 0, self._total_frames
 
     def _on_format_changed(self) -> None:
+        ui_mode = self._ui_mode()
         mode = self.selected_mode()
-        self.mode_segmented.set_current(mode, emit=False)
-        self.preset_combo.setEnabled(mode == "matte")
-        self._fmt_form.setRowVisible(self.preset_combo, mode == "matte")
-        if mode == "matte":
-            self.preset_desc_label.setText(MATTE_PRESETS[self.selected_preset()].description)
-        elif mode == "composite":
+        preset = self.selected_preset()
+        self.mode_segmented.set_current(ui_mode, emit=False)
+        self.preset_combo.setEnabled(ui_mode == "matte")
+        self._fmt_form.setRowVisible(self.preset_combo, ui_mode == "matte")
+        self._adv_form.setRowVisible(self.alpha_format_combo, ui_mode == "alpha_video")
+        if ui_mode == "matte" or (ui_mode == "alpha_video" and preset == "exr_rgba_sequence"):
+            self.preset_desc_label.setText(MATTE_PRESETS[preset].description)
+        elif ui_mode == "composite":
             self.preset_desc_label.setText(
                 "Matches source resolution, frame rate, color, and audio at maximum quality (.mp4)."
             )
@@ -450,7 +476,6 @@ class ExportDialog(StyledDialog):
                 "ProRes 4444 with transparent background and original audio (.mov)."
             )
 
-        preset = self.selected_preset()
         if mode == "matte" and preset == "exr_rgba_sequence":
             # EXR stores associated alpha (ffmpeg premultiplies on encode):
             # default to Premultiplied on every entry to this preset, but let

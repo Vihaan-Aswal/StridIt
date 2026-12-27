@@ -68,7 +68,6 @@ class FirstRunDialog(StyledDialog):
         self._base_config = config
         self._on_download_models = on_download_models
         self._prefs = resolve_storage_preferences(
-            configured_models_dir=config.models_dir,
             configured_export_dir=config.default_export_dir,
         )
 
@@ -93,8 +92,9 @@ class FirstRunDialog(StyledDialog):
         title_col.addWidget(title_lbl)
 
         intro = QLabel(
-            f"Choose where {APP_NAME} stores temporary sessions, AI models, and "
-            "default exports. You can change these anytime in File → Settings.",
+            f"Choose where {APP_NAME} stores temporary sessions and default exports. "
+            "AI models are stored automatically inside the app data folder. "
+            "You can change these anytime in File → Settings.",
             self,
         )
         intro.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 12px;")
@@ -126,21 +126,6 @@ class FirstRunDialog(StyledDialog):
         data_row.addWidget(self.browse_data_btn)
         data_row.addWidget(self.data_space_label)
         form.addRow("App Data & Sessions:", data_row)
-
-        # Models Dir
-        models_row = QHBoxLayout()
-        self.models_dir_edit = QLineEdit(config.models_dir or str(self._prefs.models_dir), self)
-        self.browse_models_btn = QPushButton("Browse…", self)
-        self.browse_models_btn.clicked.connect(
-            lambda: self._browse(self.models_dir_edit, "Select AI Models Folder")
-        )
-        self.models_space_label = QLabel("", self)
-        self.models_space_label.setFont(mono)
-        self.models_space_label.setStyleSheet(f"color: {TEXT_MUTED};")
-        models_row.addWidget(self.models_dir_edit, stretch=1)
-        models_row.addWidget(self.browse_models_btn)
-        models_row.addWidget(self.models_space_label)
-        form.addRow("AI Models Folder:", models_row)
 
         # Default Export Dir
         export_row = QHBoxLayout()
@@ -181,7 +166,6 @@ class FirstRunDialog(StyledDialog):
         root.addWidget(self.footer)
 
         self.data_dir_edit.textChanged.connect(self._refresh_space_labels)
-        self.models_dir_edit.textChanged.connect(self._refresh_space_labels)
         self.export_dir_edit.textChanged.connect(self._refresh_space_labels)
         self._refresh_space_labels()
 
@@ -195,9 +179,6 @@ class FirstRunDialog(StyledDialog):
         self.data_space_label.setText(
             _format_free_space(self.data_dir_edit.text(), self._prefs.data_dir)
         )
-        self.models_space_label.setText(
-            _format_free_space(self.models_dir_edit.text(), self._prefs.models_dir)
-        )
         self.export_space_label.setText(
             _format_free_space(self.export_dir_edit.text(), self._prefs.default_export_dir)
         )
@@ -205,7 +186,6 @@ class FirstRunDialog(StyledDialog):
     def _on_use_defaults(self) -> None:
         if self._prefs.tier == "installed":
             self.data_dir_edit.setText(str(self._prefs.data_dir))
-        self.models_dir_edit.setText(str(self._prefs.models_dir))
         self.export_dir_edit.setText(str(self._prefs.default_export_dir))
 
     def _on_download_clicked(self) -> None:
@@ -221,11 +201,10 @@ class FirstRunDialog(StyledDialog):
 
     def result_config(self) -> AppConfig:
         """Return updated ``AppConfig`` with ``first_run_completed=True``."""
-        raw_models = self.models_dir_edit.text().strip()
         raw_export = self.export_dir_edit.text().strip()
         return replace(
             self._base_config,
-            models_dir=raw_models if raw_models else None,
+            models_dir=None,
             default_export_dir=raw_export if raw_export else None,
             first_run_completed=True,
         )

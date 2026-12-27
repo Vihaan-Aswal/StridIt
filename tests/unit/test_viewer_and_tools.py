@@ -246,12 +246,12 @@ def test_viewer_touchpad_pan_pinch_and_mouse_ctrl_wheel() -> None:
     pinch_out = QNativeGestureEvent(
         Qt.NativeGestureType.ZoomNativeGesture,
         dev,
+        2,
         pos,
         pos,
         pos,
         0.2,
-        0,
-        0,
+        QPointF(0.0, 0.0),
     )
     assert viewer.event(pinch_out) is True
     assert viewer.effective_zoom < z0
@@ -260,12 +260,12 @@ def test_viewer_touchpad_pan_pinch_and_mouse_ctrl_wheel() -> None:
     pinch_in = QNativeGestureEvent(
         Qt.NativeGestureType.ZoomNativeGesture,
         dev,
+        2,
         pos,
         pos,
         pos,
         -0.2,
-        0,
-        0,
+        QPointF(0.0, 0.0),
     )
     assert viewer.event(pinch_in) is True
     assert viewer.effective_zoom > z1

@@ -10,13 +10,23 @@ from pathlib import Path
 
 from stridit.core.config import AppConfig, save_config
 from stridit.core.identity import APP_NAME
+from stridit.core.paths import write_registry_storage_prefs
 from stridit.core.workspace import WorkspaceManager
+
+
+def _reg_key_exists() -> bool:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, f"Software\\{APP_NAME}"):
+            return True
+    except FileNotFoundError:
+        return False
 
 
 def test_ti01_portable_clean_removal_leaves_zero_artifacts(tmp_path: Path) -> None:
     """T-I01 (P-11): Removing portable folder + data leaves 0 files, 0 LOCALAPPDATA, 0 reg keys."""
     local_app = Path(os.environ.get("LOCALAPPDATA", "")) / APP_NAME
     local_app_existed_before = local_app.exists()
+    reg_existed_before = _reg_key_exists()
 
     portable_dir = tmp_path / "VMT_portable_test"
     data_dir = portable_dir / "data"
@@ -29,20 +39,18 @@ def test_ti01_portable_clean_removal_leaves_zero_artifacts(tmp_path: Path) -> No
     sess = ws.create_session()
     sess.close(keep_session_for_resume=False)
     assert (data_dir / "config.json").is_file()
+    # Registry writes are strictly no-op in dev/env/portable mode.
+    assert write_registry_storage_prefs(data_dir=str(data_dir)) is False
 
     # Remove portable folder (portable uninstall)
     shutil.rmtree(portable_dir)
     assert not portable_dir.exists()
     assert not data_dir.exists()
 
-    # %LOCALAPPDATA%\VMT must not have been created
+    # %LOCALAPPDATA%\StridIt must not have been created
     if not local_app_existed_before:
         assert not local_app.exists()
 
-    # No HKCU\Software\VMT registry key created
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, f"Software\\{APP_NAME}"):
-            reg_exists = True
-    except FileNotFoundError:
-        reg_exists = False
-    assert not reg_exists
+    # No HKCU\Software\StridIt registry key created by this test
+    if not reg_existed_before:
+        assert not _reg_key_exists()

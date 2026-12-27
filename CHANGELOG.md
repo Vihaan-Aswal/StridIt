@@ -5,6 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-28
+
+### Fixed
+- **UI/UX Studio Polish Pass:** Desaturated semantic color tokens (`StatusPill`, danger/stale buttons, callouts) to a restrained studio palette; vertically centered `AI Models` card controls, sized the dialog cleanly to avoid unnecessary scrolling, replaced raw model keys with human-readable names, and hid duplicate progress bar text; reserved active semibold width in `SegmentedControl` and changed `Orig` to `Original` for zero clipping or jitter across 100%–200% DPI.
+- **Touchpad Navigation:** Separated two-finger touchpad scroll (smooth panning) from pinch gestures (`ZoomNativeGesture` and synthesized Precision Touchpad `Ctrl+Wheel`), preserving standard discrete mouse `Ctrl+Wheel` zoom.
+- **Export Dialog Redesign:** Retitled to `Export`, defaulted to source-matching `Video` (`-cq 16` / `-crf 16`, audio & timecode preserved), moved pro controls (`RGBA format`, `Mask quality`, `Alpha mode`, `Color cleanup`, `Layers`, `Queue mode`) inside collapsible `Advanced Options`, and hid inapplicable rows instead of leaving them disabled.
+- **Reveal in Explorer:** Fixed Windows `explorer.exe /select,` argument splitting so paths containing spaces select the exact exported file (or open the sequence folder) instead of falling back to `Documents` / `This PC`, including from the Render Queue.
+- **Storage Simplification & Branded Modern Installer:** Removed the custom AI Models folder pickers from Setup, First Run, Settings, and AI Models (weights always live in `<data_root>\models`); removed `portable.json` from installed builds so `HKCU\Software\StridIt\DataDir` is authoritative and dynamically defaults to `<install_dir>\data`; upgraded `stridit.ico` to native 32-bit DIB frames below 256 px for instant shell rendering; enabled folder creation (`ANewFolderName='data'`) in Setup; and upgraded Setup to a branded dark Swiss Cutout "S" Inno Setup 7 wizard.
+
 ## [1.1.0] - 2026-12-17
 
 ### Added

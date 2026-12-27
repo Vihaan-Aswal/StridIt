@@ -13,6 +13,7 @@ import contextlib
 import json
 import logging
 import os
+import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -156,7 +157,6 @@ def read_registry_storage_prefs(
 def write_registry_storage_prefs(
     *,
     data_dir: str | None = None,
-    models_dir: str | None = None,
     default_export_dir: str | None = None,
     writer: RegistryWriter | None = None,
 ) -> bool:
@@ -173,7 +173,6 @@ def write_registry_storage_prefs(
         REGISTRY_KEY_PATH,
         {
             "DataDir": data_dir,
-            "ModelsDir": models_dir,
             "DefaultExportDir": default_export_dir,
         },
     )
@@ -205,14 +204,14 @@ def resolve_storage_preferences(
     exe_dir: Path | None = None,
     registry_reader: RegistryReader | None = None,
 ) -> StoragePreferences:
-    """Resolve all 3 storage folders and active tier deterministically."""
+    """Resolve storage folders and active tier deterministically.
+
+    AI model weights always live inside ``<data_root>\\models`` regardless of
+    any legacy ``configured_models_dir`` / ``portable.json`` / registry value.
+    """
+    del configured_models_dir
     env_root = _env_data_root()
     if env_root is not None:
-        models = (
-            Path(configured_models_dir).expanduser().resolve()
-            if configured_models_dir
-            else (env_root / "models")
-        )
         exports = (
             Path(configured_export_dir).expanduser().resolve()
             if configured_export_dir
@@ -220,7 +219,7 @@ def resolve_storage_preferences(
         )
         return StoragePreferences(
             data_dir=env_root,
-            models_dir=models,
+            models_dir=env_root / "models",
             default_export_dir=exports,
             tier="env",
         )
@@ -229,11 +228,6 @@ def resolve_storage_preferences(
     if portable is not None:
         data_dir = portable["data_dir"]
         if _is_dir_writable(data_dir):
-            models = (
-                Path(configured_models_dir).expanduser().resolve()
-                if configured_models_dir
-                else portable.get("models_dir", data_dir / "models")
-            )
             exports = (
                 Path(configured_export_dir).expanduser().resolve()
                 if configured_export_dir
@@ -241,7 +235,7 @@ def resolve_storage_preferences(
             )
             return StoragePreferences(
                 data_dir=data_dir,
-                models_dir=models,
+                models_dir=data_dir / "models",
                 default_export_dir=exports,
                 tier="portable",
             )
@@ -256,12 +250,6 @@ def resolve_storage_preferences(
         if "DataDir" in reg
         else _default_installed_data_root()
     )
-    if configured_models_dir:
-        models = Path(configured_models_dir).expanduser().resolve()
-    elif "ModelsDir" in reg:
-        models = Path(reg["ModelsDir"]).expanduser().resolve()
-    else:
-        models = data_dir / "models"
 
     if configured_export_dir:
         exports = Path(configured_export_dir).expanduser().resolve()
@@ -272,7 +260,7 @@ def resolve_storage_preferences(
 
     return StoragePreferences(
         data_dir=data_dir,
-        models_dir=models,
+        models_dir=data_dir / "models",
         default_export_dir=exports,
         tier="installed",
     )
@@ -309,8 +297,9 @@ def get_sessions_dir() -> Path:
 
 
 def get_models_dir(configured_models_dir: str | None = None) -> Path:
-    """Return the models directory, defaulting to ``<data_root>\\models``."""
-    return resolve_storage_preferences(configured_models_dir=configured_models_dir).models_dir
+    """Return the models directory (always ``<data_root>\\models``)."""
+    del configured_models_dir
+    return get_data_root() / "models"
 
 
 def get_default_export_dir(configured_export_dir: str | None = None) -> Path:
@@ -318,3 +307,30 @@ def get_default_export_dir(configured_export_dir: str | None = None) -> Path:
     return resolve_storage_preferences(
         configured_export_dir=configured_export_dir
     ).default_export_dir
+
+
+def build_reveal_command(path: Path) -> list[str] | None:
+    """Return an ``explorer.exe`` command list that reliably opens or selects ``path``.
+
+    Passes ``"/select,"`` as a separate argument so ``subprocess.list2cmdline``
+    quotes only the path when it contains spaces, avoiding Explorer's fallback
+    to ``Documents`` / ``This PC``.
+    """
+    target = path.expanduser().resolve()
+    if target.is_dir():
+        return ["explorer.exe", os.path.normpath(str(target))]
+    if target.exists():
+        return ["explorer.exe", "/select,", os.path.normpath(str(target))]
+    if target.parent.is_dir():
+        return ["explorer.exe", os.path.normpath(str(target.parent))]
+    return None
+
+
+def reveal_in_explorer(path: Path) -> list[str] | None:
+    """Launch Windows Explorer to select ``path`` (or open its directory)."""
+    cmd = build_reveal_command(path)
+    if cmd is None:
+        return None
+    if os.name == "nt":
+        subprocess.Popen(cmd)
+    return cmd

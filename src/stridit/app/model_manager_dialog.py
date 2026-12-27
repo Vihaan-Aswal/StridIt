@@ -4,13 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import threading
-from collections.abc import Callable
-from dataclasses import replace
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QCloseEvent, QDesktopServices
 from PySide6.QtWidgets import (
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -71,13 +68,11 @@ class ModelManagerDialog(StyledDialog):
         self,
         *,
         config: AppConfig,
-        on_models_dir_changed: Callable[[str], None] | None = None,
         verify_on_open: bool = True,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._config = config
-        self._on_models_dir_changed = on_models_dir_changed
         self.statuses: list[ModelStatus] = []
         self._cancel_event: threading.Event | None = None
         self._download_thread: threading.Thread | None = None
@@ -149,8 +144,6 @@ class ModelManagerDialog(StyledDialog):
         dl_prog_row.addWidget(self.cancel_download_btn)
         layout.addLayout(dl_prog_row)
 
-        self.locate_btn = QPushButton("Locate Folder…", self)
-        self.locate_btn.clicked.connect(self._on_locate_folder)
         self.open_folder_btn = QPushButton("Open Models Folder", self)
         self.open_folder_btn.clicked.connect(self._on_open_models_folder)
         self.reverify_btn = QPushButton("Re-verify", self)
@@ -160,7 +153,7 @@ class ModelManagerDialog(StyledDialog):
             confirm_text="Close",
             cancel_text=None,
             primary=False,
-            left_widgets=[self.locate_btn, self.open_folder_btn, self.reverify_btn],
+            left_widgets=[self.open_folder_btn, self.reverify_btn],
             parent=self,
         )
         self.footer.confirmed.connect(self.accept)
@@ -383,16 +376,6 @@ class ModelManagerDialog(StyledDialog):
         with contextlib.suppress(OSError):
             models_dir.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(models_dir)))
-
-    def _on_locate_folder(self) -> None:
-        start_dir = str(self._config.resolved_models_dir())
-        chosen = QFileDialog.getExistingDirectory(self, "Locate Models Folder", start_dir)
-        if not chosen:
-            return
-        self._config = replace(self._config, models_dir=chosen)
-        if self._on_models_dir_changed is not None:
-            self._on_models_dir_changed(chosen)
-        self.refresh_status(verify_hash=True)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._cancel_event is not None:

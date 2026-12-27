@@ -11,7 +11,6 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
-import subprocess
 import sys
 import threading
 from collections.abc import Callable
@@ -103,7 +102,7 @@ from stridit.core.identity import (
     PROJECT_FILE_EXTENSION,
 )
 from stridit.core.jobs import JobContext, JobManager, ThermalSlowdownMonitor
-from stridit.core.paths import write_registry_storage_prefs
+from stridit.core.paths import reveal_in_explorer, write_registry_storage_prefs
 from stridit.core.protocol import Message
 from stridit.core.supervisor import WorkerSupervisor
 from stridit.core.workspace import SessionHandle, WorkspaceManager
@@ -749,7 +748,6 @@ class MainWindow(QMainWindow):
             if new_data_dir is not None:
                 write_registry_storage_prefs(
                     data_dir=new_data_dir,
-                    models_dir=new_cfg.models_dir,
                     default_export_dir=new_cfg.default_export_dir,
                 )
             save_config(new_cfg)
@@ -760,15 +758,8 @@ class MainWindow(QMainWindow):
 
     def show_model_manager_dialog(self, *, verify_on_open: bool = True) -> None:
         """Open the offline Model Weights dialog (M6A-02, FR-Y01)."""
-
-        def _on_dir_changed(new_dir: str) -> None:
-            updated = replace(self.config, models_dir=new_dir)
-            save_config(updated)
-            self.config = updated
-
         dlg = ModelManagerDialog(
             config=self.config,
-            on_models_dir_changed=_on_dir_changed,
             verify_on_open=verify_on_open,
             parent=self,
         )
@@ -959,11 +950,7 @@ class MainWindow(QMainWindow):
     def _on_reveal_export(self) -> None:
         if self.last_export_path is None:
             return
-        target = self.last_export_path
-        if target.is_dir():
-            subprocess.Popen(["explorer.exe", str(target)])
-        else:
-            subprocess.Popen(["explorer.exe", f"/select,{target}"])
+        reveal_in_explorer(self.last_export_path)
 
     def jump_next_flagged_frame(self) -> int | None:
         """Jump playhead to the next >20% area-jump flagged frame (T-Q02, v0.2-C)."""
