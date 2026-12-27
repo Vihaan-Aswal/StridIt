@@ -266,9 +266,15 @@ class _LazyNormalizedFrames:
     def __init__(self, count: int, h: int, w: int, img_size: int) -> None:
         self._frames: NDArray[np.uint8] = np.empty((count, h, w, 3), dtype=np.uint8)
         self._img_size = img_size
-        self._mean = torch.tensor(_SAM2_IMG_MEAN, dtype=torch.float32)[:, None, None]
-        self._std = torch.tensor(_SAM2_IMG_STD, dtype=torch.float32)[:, None, None]
+        mean = torch.tensor(_SAM2_IMG_MEAN, dtype=torch.float32)[:, None, None]
+        std = torch.tensor(_SAM2_IMG_STD, dtype=torch.float32)[:, None, None]
+        self._inv_std_255 = (1.0 / (255.0 * std)).contiguous()
+        self._neg_mean_std = (-mean / std).contiguous()
         self.dtype = torch.float32
+
+    def frame_luma_mean(self, idx: int) -> float:
+        """Fast mean luma in ``[0, 255]`` from strided raw uint8 proxy frame."""
+        return float(self._frames[idx][::4, ::4].mean())
 
     @property
     def shape(self) -> tuple[int, int, int, int]:
@@ -292,13 +298,8 @@ class _LazyNormalizedFrames:
             )
         else:
             rgb_r = rgb
-        t = (
-            torch.from_numpy(np.ascontiguousarray(rgb_r))
-            .permute(2, 0, 1)
-            .to(dtype=torch.float32)
-            .mul_(1.0 / 255.0)
-        )
-        return t.sub_(self._mean).div_(self._std)
+        t = torch.from_numpy(np.ascontiguousarray(rgb_r)).permute(2, 0, 1).to(dtype=torch.float32)
+        return t.mul_(self._inv_std_255).add_(self._neg_mean_std)
 
     def to(self, *_args: Any, **_kwargs: Any) -> _LazyNormalizedFrames:
         return self
@@ -668,7 +669,11 @@ class TrackerWorker(WorkerBase):
         sel_logits = _select_obj_channel(out_logits, ret_obj_ids, obj_id)
         mask_u8 = _logits_to_mask_u8(sel_logits, self._proxy_h, self._proxy_w)
         desc = self._shm.send_frame(
-            mask_u8.tobytes(), w=self._proxy_w, h=self._proxy_h, fmt="gray8", timeout_sec=10.0
+            memoryview(np.ascontiguousarray(mask_u8)).cast("B"),
+            w=self._proxy_w,
+            h=self._proxy_h,
+            fmt="gray8",
+            timeout_sec=10.0,
         )
         return {
             "mask": desc.to_dict(),
@@ -765,8 +770,6 @@ class TrackerWorker(WorkerBase):
                         if self._cancel_event.is_set():
                             cancelled = True
                             break
-                        if torch.cuda.is_available():
-                            torch.cuda.synchronize()
                         dt_ms = (time.perf_counter() - t_prev) * 1000.0
                         t_prev = time.perf_counter()
 
@@ -789,8 +792,11 @@ class TrackerWorker(WorkerBase):
                         if isinstance(self._state, dict):
                             imgs = self._state.get("images")
                             if imgs is not None and 0 <= int(out_local) < len(imgs):
-                                img_t = imgs[int(out_local)]
-                                frame_luma = _true_luma_mean(img_t)
+                                if hasattr(imgs, "frame_luma_mean"):
+                                    frame_luma = float(imgs.frame_luma_mean(int(out_local)))
+                                else:
+                                    img_t = imgs[int(out_local)]
+                                    frame_luma = _true_luma_mean(img_t)
 
                         frame_admits: list[bool] = []
                         per_obj: list[tuple[int, Any, int]] = []
@@ -822,7 +828,7 @@ class TrackerWorker(WorkerBase):
                         for emit_oid, m_u8, a_px in per_obj:
                             emitted_obj_ids.add(emit_oid)
                             desc = self._shm.send_frame(
-                                m_u8.tobytes(),
+                                memoryview(np.ascontiguousarray(m_u8)).cast("B"),
                                 w=self._proxy_w,
                                 h=self._proxy_h,
                                 fmt="gray8",
