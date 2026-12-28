@@ -56,6 +56,7 @@ jobs:
       QT_QPA_PLATFORM: offscreen
       QT_MEDIA_BACKEND: windows
       STRIDIT_DIRTY_RECT_P95_MS: "25.0"
+      STRIDIT_VIEWER_PAINT_MS: "250.0"
       STRIDIT_WATCHDOG_VIOLATION_MS: "200.0"
     steps:
       - uses: actions/checkout@v4
