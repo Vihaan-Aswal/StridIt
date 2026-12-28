@@ -207,6 +207,31 @@ def test_generate_assets_writes_multires_swiss_cutout_ico(
     sm_img = QIcon(str(small_bmp)).pixmap(110, 110)
     assert not sb_img.isNull() and not sm_img.isNull()
 
+    # Regression guard: verify title, subtitle, and version text bands contain real
+    # anti-aliased glyph strokes (not empty or sharp-cornered missing-glyph tofu boxes).
+    from PySide6.QtGui import QImage
+
+    sb_qimg = QImage(str(sidebar_bmp))
+    for label, y0, y1, min_bright in (
+        ("title", 322, 368, 100),
+        ("subtitle", 370, 398, 40),
+        ("version", 582, 606, 10),
+    ):
+        bright = 0
+        aa_blend = 0
+        for y in range(y0, y1):
+            for x in range(16, 312):
+                c = sb_qimg.pixelColor(x, y)
+                lum = (c.red() + c.green() + c.blue()) // 3
+                if lum >= 100:
+                    bright += 1
+                elif 36 <= lum < 100:
+                    aa_blend += 1
+        assert bright >= min_bright, (
+            f"Sidebar {label} band has too few foreground pixels ({bright})"
+        )
+        assert aa_blend > 20, f"Sidebar {label} band lacks anti-aliased glyph strokes ({aa_blend})"
+
     loaded = QIcon(str(ico_path))
     assert not loaded.isNull()
 

@@ -120,15 +120,52 @@ def write_ico(path: Path) -> None:
     path.write_bytes(header + bytes(entries) + bytes(payload))
 
 
+def _resolve_wizard_font_families() -> tuple[str, str]:
+    """Load Windows TrueType UI fonts explicitly so offscreen Qt never draws tofu boxes."""
+    from PySide6.QtGui import QFontDatabase
+
+    win_fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    regular_family = "Segoe UI"
+    semibold_family = "Segoe UI"
+
+    def _try_load(candidates: tuple[str, ...]) -> str | None:
+        for fname in candidates:
+            fp = win_fonts / fname
+            if not fp.is_file():
+                continue
+            font_id = QFontDatabase.addApplicationFont(str(fp))
+            if font_id >= 0:
+                families = QFontDatabase.applicationFontFamilies(font_id)
+                if families:
+                    return str(families[0])
+        return None
+
+    loaded_regular = _try_load(("segoeui.ttf", "arial.ttf", "calibri.ttf"))
+    if loaded_regular:
+        regular_family = loaded_regular
+    loaded_semi = _try_load(("seguisb.ttf", "segoeuib.ttf", "arialbd.ttf"))
+    if loaded_semi:
+        semibold_family = loaded_semi
+    else:
+        semibold_family = regular_family
+    return semibold_family, regular_family
+
+
 def write_wizard_images(out_dir: Path) -> tuple[Path, Path]:
     """Generate branded dark Swiss Cutout 'S' 24-bit BMP artwork for Inno Setup 7."""
     from PySide6.QtCore import QByteArray, QRectF, Qt
     from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter
     from PySide6.QtSvg import QSvgRenderer
 
+    win_fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    if win_fonts.is_dir() and "QT_QPA_FONTDIR" not in os.environ:
+        os.environ["QT_QPA_FONTDIR"] = str(win_fonts)
+
     if QGuiApplication.instance() is None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         QGuiApplication([])
+
+    title_family, body_family = _resolve_wizard_font_families()
 
     renderer = QSvgRenderer(QByteArray(APP_ICON_SVG.encode("utf-8")))
     if not renderer.isValid():
@@ -156,7 +193,7 @@ def write_wizard_images(out_dir: Path) -> tuple[Path, Path]:
         renderer.render(p, QRectF(logo_x, logo_y, logo_size, logo_size))
 
         # Wordmark
-        title_font = QFont("Segoe UI", 26, QFont.Weight.DemiBold)
+        title_font = QFont(title_family, 26, QFont.Weight.DemiBold)
         p.setFont(title_font)
         p.setPen(QColor("#F4F4F5"))
         p.drawText(
@@ -166,7 +203,7 @@ def write_wizard_images(out_dir: Path) -> tuple[Path, Path]:
         )
 
         # Subtitle
-        sub_font = QFont("Segoe UI", 11, QFont.Weight.Normal)
+        sub_font = QFont(body_family, 11, QFont.Weight.Normal)
         p.setFont(sub_font)
         p.setPen(QColor("#A3A3A3"))
         p.drawText(
@@ -176,7 +213,7 @@ def write_wizard_images(out_dir: Path) -> tuple[Path, Path]:
         )
 
         # Version caption near bottom
-        ver_font = QFont("Segoe UI", 10, QFont.Weight.Normal)
+        ver_font = QFont(body_family, 10, QFont.Weight.Normal)
         p.setFont(ver_font)
         p.setPen(QColor("#737373"))
         p.drawText(
