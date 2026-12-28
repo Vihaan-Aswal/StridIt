@@ -24,8 +24,6 @@ from stridit.core.shm import ShmSenderChannel
 from stridit.core.workspace import WorkspaceManager
 from stridit.pipeline.fidelity import probe_export_fidelity
 
-pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
-
 
 def _ensure_offscreen_app() -> QApplication:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -142,21 +140,21 @@ def test_m3_11_prompt_and_export_with_mask_store(
     fake_tracker_running = False
 
     def _is_running(role: str) -> bool:
-        if role == "tracker":
+        if role in ("tracker", "gpu"):
             return fake_tracker_running
         return orig_is_running(role)
 
     def _start_worker(role: str, **kwargs: Any) -> dict[str, Any]:
         nonlocal fake_tracker_running
-        if role == "tracker":
+        if role in ("tracker", "gpu"):
             fake_tracker_running = True
-            return {"role": "tracker", "pid": 99999, "v": 1}
+            return {"role": role, "pid": 99999, "v": 1}
         return orig_start(role, **kwargs)
 
     def _send_command(
         role: str, name: str, payload: dict[str, Any] | None = None
     ) -> Future[Message]:
-        if role == "tracker":
+        if role in ("tracker", "gpu"):
             fut: Future[Message] = Future()
             if name == "track.prompt":
                 mask = np.zeros((180, 320), dtype=np.uint8)
@@ -186,7 +184,9 @@ def test_m3_11_prompt_and_export_with_mask_store(
         win._on_point_prompted(160.0, 90.0, 1)
         assert _spin_until(app, lambda: win._strip_states.get(0) == "locked")
         assert win._mask_store is not None
-        assert win._mask_store.get_key_flag(0) == "locked"
+        assert _spin_until(
+            app, lambda: win._mask_store is not None and win._mask_store.get_key_flag(0) == "locked"
+        )
 
         # Export using real MaskStore + ExportWorker
         dest = tmp_path / "m3_ui_out.mov"
@@ -198,6 +198,7 @@ def test_m3_11_prompt_and_export_with_mask_store(
                 start_frame=0,
                 frame_count=12,
                 overwrite=False,
+                quality="draft",
             )
         )
         assert _spin_until(app, lambda: win.last_export_path is not None)
@@ -210,6 +211,8 @@ def test_m3_11_prompt_and_export_with_mask_store(
         app.processEvents()
 
 
+@pytest.mark.gpu
+@pytest.mark.xdist_group("gpu")
 def test_m3_real_gpu_cold_start_prompt_and_coalescing(stridit_data_dir: Path) -> None:
     c9_clip = Path(r".stridit_dev\fixtures\clips\C9_person_1080p.mp4")
     if resolve_model_path("edgetam") is None or not c9_clip.exists():
@@ -258,6 +261,8 @@ def test_m3_real_gpu_cold_start_prompt_and_coalescing(stridit_data_dir: Path) ->
         app.processEvents()
 
 
+@pytest.mark.gpu
+@pytest.mark.xdist_group("gpu")
 def test_m3_real_gpu_tracking_prompts_and_cancel_recovery(stridit_data_dir: Path) -> None:
     c9_clip = Path(r".stridit_dev\fixtures\clips\C9_person_1080p.mp4")
     if resolve_model_path("edgetam") is None or not c9_clip.exists():

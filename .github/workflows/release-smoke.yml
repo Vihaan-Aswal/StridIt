@@ -1,0 +1,103 @@
+name: Release Smoke & Security Advisory
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+  schedule:
+    - cron: "0 4 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  pyinstaller-smoke:
+    name: CPU PyInstaller onedir smoke build
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      QT_QPA_PLATFORM: offscreen
+      QT_MEDIA_BACKEND: windows
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.15"
+
+      - name: Clone pinned upstream vendor repos
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Path ".stridit_dev\vendor" -Force | Out-Null
+          git clone https://github.com/facebookresearch/EdgeTAM.git ".stridit_dev\vendor\EdgeTAM"
+          git -C ".stridit_dev\vendor\EdgeTAM" checkout 7711e012a30a2402c4eaab637bdb00a521302c91
+          git clone https://github.com/Shuyun-Wang/MatAnyone-E ".stridit_dev\vendor\MatAnyone-E"
+          git -C ".stridit_dev\vendor\MatAnyone-E" checkout bcd5975be148c56fbc979fe81884546c3cc9ecc7
+
+      - name: Install dependencies (CPU torch + PyInstaller)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          uv venv .venv --python 3.15
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $py = Join-Path $PWD ".venv\Scripts\python.exe"
+          $scripts = Join-Path $PWD ".venv\Scripts"
+          uv pip install --python $py hatchling editables setuptools pyinstaller
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv pip install --python $py --no-deps --no-build-isolation -e .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv pip install --python $py --no-deps --no-build-isolation -e ".stridit_dev\vendor\EdgeTAM"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv pip install --python $py --no-deps --no-build-isolation -e ".stridit_dev\vendor\MatAnyone-E"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv pip install --python $py -r requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv pip install --python $py torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_PATH -Value $scripts
+
+      - name: Generate assets and THIRD_PARTY_LICENSES.txt
+        shell: pwsh
+        run: |
+          $buildRoot = ".stridit_dev\build"
+          New-Item -ItemType Directory -Path $buildRoot -Force | Out-Null
+          python packaging/generate_assets.py --out-dir $buildRoot
+          python -c "from pathlib import Path; from stridit.core.licenses import build_third_party_licenses_text; Path('.stridit_dev/build/THIRD_PARTY_LICENSES.txt').write_text(build_third_party_licenses_text(), encoding='utf-8')"
+
+      - name: Build PyInstaller onedir bundle
+        shell: pwsh
+        run: |
+          $env:STRIDIT_LICENSES_FILE = (Resolve-Path ".stridit_dev\build\THIRD_PARTY_LICENSES.txt").Path
+          $env:STRIDIT_ICON_FILE = (Resolve-Path ".stridit_dev\build\stridit.ico").Path
+          $env:STRIDIT_VERSION_FILE = (Resolve-Path ".stridit_dev\build\version_info.txt").Path
+          pyinstaller --noconfirm --workpath ".stridit_dev\build\pyinstaller_work" --distpath ".stridit_dev\build\dist" packaging\stridit.spec
+          Test-Path ".stridit_dev\build\dist\StridIt\StridIt.exe"
+
+      - name: Verify bundle EXE metadata
+        shell: pwsh
+        run: |
+          $info = (Get-Item ".stridit_dev\build\dist\StridIt\StridIt.exe").VersionInfo
+          $info | Select-Object ProductName, ProductVersion, FileDescription, OriginalFilename | Format-List
+          if ($info.ProductName -ne "StridIt") { throw "Unexpected ProductName: $($info.ProductName)" }
+
+  pip-audit:
+    name: Dependency vulnerability audit (advisory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Run pip-audit
+        run: |
+          echo "### pip-audit Advisory Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          uvx pip-audit -r requirements-ci.txt 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"

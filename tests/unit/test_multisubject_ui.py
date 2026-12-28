@@ -467,6 +467,7 @@ def test_mainwindow_locked_layer_blocks_brush_and_point(
         if mask_before is None:
             assert win.viewer_panel._mask_u8 is None
         else:
+            assert win.viewer_panel._mask_u8 is not None
             assert np.array_equal(win.viewer_panel._mask_u8, mask_before)
 
         win._on_point_prompted(40.0, 40.0, 1)  # controller-level guard too

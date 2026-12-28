@@ -80,7 +80,8 @@ def test_viewer_all_six_display_modes_and_mask_overlay_paint() -> None:
     app.processEvents()
 
     assert set(seen) == set(DISPLAY_MODES)
-    assert viewer.last_paint_ms < 33.0
+    paint_limit = float(os.environ.get("STRIDIT_VIEWER_PAINT_MS", "33.0"))
+    assert viewer.last_paint_ms < paint_limit
     viewer.close()
 
 

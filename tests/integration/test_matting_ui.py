@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pytest
 from PySide6.QtCore import QEventLoop
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
@@ -30,8 +29,6 @@ from stridit.app.viewer import _compose_overlay_image
 from stridit.core.hardware import GpuInfo, HardwareReport
 from stridit.core.protocol import Message, make_event, make_result
 from stridit.core.workspace import WorkspaceManager
-
-pytestmark = [pytest.mark.gpu, pytest.mark.xdist_group("gpu")]
 
 
 def _ensure_offscreen_app() -> QApplication:

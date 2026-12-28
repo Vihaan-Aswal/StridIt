@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING
 
 from stridit.core.errors import CancelledError
 from stridit.core.ipc_schemas import parse_obj_id
@@ -15,8 +15,6 @@ from stridit.pipeline.project import SubjectLayer, default_subject_layer
 
 if TYPE_CHECKING:
     from stridit.app.main_window import MainWindow
-
-_T = TypeVar("_T")
 
 
 def active_obj_id(win: MainWindow) -> int:
@@ -32,15 +30,15 @@ def win_layers(win: MainWindow) -> tuple[SubjectLayer, ...]:
     return (default_subject_layer(1),)
 
 
-def await_cancellable_future(
-    fut: Future[_T],
+def await_cancellable_future[T](
+    fut: Future[T],
     *,
     timeout_s: float,
     cancel_event: threading.Event | None = None,
     on_cancel: Callable[[], None] | None = None,
     cancel_message: str = "Operation cancelled",
     timeout_message: str = "Operation timed out",
-) -> _T:
+) -> T:
     """Wait for ``fut`` while polling ``cancel_event`` every 50 ms."""
     if cancel_event is None:
         return fut.result(timeout=timeout_s)

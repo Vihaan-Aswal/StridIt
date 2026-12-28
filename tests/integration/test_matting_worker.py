@@ -43,7 +43,7 @@ def _require_gpu_and_c1() -> None:
     try:
         verify_model_weights("matanyone_e")
     except ModelMissingError:
-        pytest.skip("MatAnyone 2 cached model.safetensors not accessible")
+        pytest.skip("MatAnyone-E weights not accessible")
 
 
 def test_sequential_pipeline_c1_hair_vram_seams_cancel_and_oom(

@@ -34,6 +34,20 @@ def replace_with_retry(src: Path, dst: Path) -> None:
             delay *= 2.0
 
 
+def unlink_with_retry(path: Path) -> None:
+    """Unlink ``path``, ignoring missing files and retrying Windows PermissionError."""
+    delay = REPLACE_BACKOFF_SEC
+    for attempt in range(REPLACE_MAX_RETRIES):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if attempt == REPLACE_MAX_RETRIES - 1:
+                raise
+            time.sleep(delay)
+            delay *= 2.0
+
+
 _replace_with_retry = replace_with_retry
 
 

@@ -39,7 +39,7 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
-from stridit.core.atomic import atomic_write_bytes, atomic_write_text
+from stridit.core.atomic import atomic_write_bytes, atomic_write_text, unlink_with_retry
 from stridit.core.errors import BadInputError
 
 logger = logging.getLogger(__name__)
@@ -753,7 +753,7 @@ class MaskStore:
     ) -> None:
         logger.warning("Corrupt mask chunk %s (%s); discarding", path.name, reason)
         with self._write_lock:
-            path.unlink(missing_ok=True)
+            unlink_with_retry(path)
             with self._lock:
                 self._evict_chunk_cache(kind=kind, obj_id=obj_id, chunk_id=chunk_id)
                 self._chunk_hashes.pop(path.name, None)
@@ -904,7 +904,7 @@ class MaskStore:
             self._write_channel_chunk(kind, chunk_id, frames, save_index=False, obj_id=obj_id)
         else:
             path = self._channel_path(kind, chunk_id, obj_id)
-            path.unlink(missing_ok=True)
+            unlink_with_retry(path)
             with self._lock:
                 self._chunk_hashes.pop(path.name, None)
                 self._evict_chunk_cache(kind=kind, obj_id=obj_id, chunk_id=chunk_id)
@@ -1397,7 +1397,7 @@ class MaskStore:
         with self._write_lock:
             files = self._chunk_files_for(obj_id, kinds=kinds)
             for p in files:
-                p.unlink(missing_ok=True)
+                unlink_with_retry(p)
             with self._lock:
                 self._revision += 1
                 for p in files:
