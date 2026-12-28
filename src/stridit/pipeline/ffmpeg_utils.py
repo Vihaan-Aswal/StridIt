@@ -44,7 +44,7 @@ def ffmpeg_path_arg(path: str | Path) -> str:
 def _find_executable_cached(
     name: str, env_dir: str, path_env: str, frozen: bool, which_id: int
 ) -> str:
-    """Locate ``ffmpeg`` or ``ffprobe`` in env, frozen bundle, PATH, or D:\\ dev dir."""
+    """Locate ``ffmpeg`` or ``ffprobe`` in ``STRIDIT_FFMPEG_DIR``, frozen bundle, or PATH."""
     _ = (path_env, which_id)
     exe_name = f"{name}.exe" if os.name == "nt" and not name.lower().endswith(".exe") else name
 
@@ -71,7 +71,7 @@ def _find_executable_cached(
 
 
 def find_executable(name: str) -> str:
-    """Locate ``ffmpeg`` or ``ffprobe`` in env, frozen bundle, PATH, or D:\\ dev dir."""
+    """Locate ``ffmpeg`` or ``ffprobe`` in ``STRIDIT_FFMPEG_DIR``, frozen bundle, or PATH."""
     return _find_executable_cached(
         name,
         os.environ.get(FFMPEG_DIR_ENV_VAR, "").strip(),

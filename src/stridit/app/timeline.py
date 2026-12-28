@@ -142,7 +142,7 @@ class TimelineTrackWidget(QWidget):
         self._hover_frame: int | None = None
         self._track_cache: QPixmap | None = None
         self._cache_dirty: bool = True
-        self._ruler_font = make_mono_font(7)
+        self._ruler_font = make_mono_font(8)
 
     def set_total_frames(self, total: int) -> None:
         self._total_frames = max(0, total)

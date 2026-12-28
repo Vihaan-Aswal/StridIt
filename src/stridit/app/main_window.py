@@ -799,6 +799,18 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         dlg.exec()
+        self._refresh_disk_free_label()
+
+    def _refresh_disk_free_label(self) -> None:
+        if not hasattr(self, "disk_label"):
+            return
+        try:
+            import shutil
+
+            free_gb = shutil.disk_usage(self.workspace.data_root).free / (1024**3)
+            self.disk_label.setText(f"Disk: {free_gb:.1f} GB free")
+        except OSError:
+            pass
 
     def show_quick_start_dialog(self) -> None:
         """Open the in-app Quick Start Guide & VFX glossary."""
@@ -901,6 +913,7 @@ class MainWindow(QMainWindow):
         self.save_project_as_action.setEnabled(True)
         self.jobs_label.setText("Ready")
         self.statusBar().showMessage("Click your subject to add a prompt, then press T to track")
+        self._refresh_disk_free_label()
 
         self._frame_prompts.clear()
         self._frame_seed_masks.clear()
@@ -1476,6 +1489,7 @@ class MainWindow(QMainWindow):
             on_action=self._on_reveal_export,
             duration_ms=6000,
         )
+        self._refresh_disk_free_label()
 
     def _on_export_cancelled_ui(self) -> None:
         return self.export_ctrl._on_export_cancelled_ui()

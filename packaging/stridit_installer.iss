@@ -72,7 +72,7 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "portable.json,data\*"; Fl
 
 [Icons]
 Name: "{autoprograms}\StridIt\StridIt"; Filename: "{app}\StridIt.exe"; AppUserModelID: "StridIt.Desktop.App"
-Name: "{group}\Uninstall StridIt"; Filename: "{uninstallexe}"
+Name: "{autoprograms}\StridIt\Uninstall StridIt"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\StridIt"; Filename: "{app}\StridIt.exe"; AppUserModelID: "StridIt.Desktop.App"; Tasks: desktopicon
 
 [Registry]

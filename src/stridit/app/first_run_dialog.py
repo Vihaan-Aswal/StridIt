@@ -168,6 +168,12 @@ class FirstRunDialog(StyledDialog):
         self.data_dir_edit.textChanged.connect(self._refresh_space_labels)
         self.export_dir_edit.textChanged.connect(self._refresh_space_labels)
         self._refresh_space_labels()
+        self.setTabOrder(self.data_dir_edit, self.browse_data_btn)
+        self.setTabOrder(self.browse_data_btn, self.export_dir_edit)
+        self.setTabOrder(self.export_dir_edit, self.browse_export_btn)
+        self.setTabOrder(self.browse_export_btn, self.use_defaults_btn)
+        self.setTabOrder(self.use_defaults_btn, self.download_models_btn)
+        self.setTabOrder(self.download_models_btn, self.continue_btn)
 
     def _browse(self, target: QLineEdit, title: str) -> None:
         start_dir = target.text().strip() or str(self._prefs.data_dir)

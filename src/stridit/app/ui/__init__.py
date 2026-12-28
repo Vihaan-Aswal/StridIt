@@ -1,4 +1,4 @@
-"""Public re-exports for the v1.1 design system and UI primitives (FR-Y09)."""
+"""Public re-exports for the design system and UI primitives."""
 
 from __future__ import annotations
 

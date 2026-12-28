@@ -1,4 +1,4 @@
-"""GUI entry point: ``python -m stridit`` (M0-11, FR-Y09, v1.0.0)."""
+"""GUI entry point: ``python -m stridit``."""
 
 from __future__ import annotations
 

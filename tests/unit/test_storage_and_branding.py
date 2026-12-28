@@ -18,7 +18,6 @@ from stridit.core.identity import (
     APP_USER_MODEL_ID,
     APP_VERSION,
     DATA_DIR_ENV_VAR,
-    LEGACY_DATA_DIR_ENV_VAR,
     LEGACY_PROJECT_FILE_EXTENSION,
     PORTABLE_CONFIG_FILENAME,
     PROJECT_FILE_EXTENSION,
@@ -71,7 +70,6 @@ def test_storage_three_tier_resolution_and_registry_isolation(
 
     # Tier 2: portable.json beside exe
     monkeypatch.delenv(DATA_DIR_ENV_VAR, raising=False)
-    monkeypatch.delenv(LEGACY_DATA_DIR_ENV_VAR, raising=False)
     exe_dir = tmp_path / "portable_app"
     exe_dir.mkdir()
     (exe_dir / PORTABLE_CONFIG_FILENAME).write_text(

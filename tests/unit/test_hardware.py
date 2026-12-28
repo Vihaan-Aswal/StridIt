@@ -16,7 +16,7 @@ from stridit.core.hardware import (
 
 
 def test_hardware_module_does_not_import_torch() -> None:
-    """core/hardware.py must not pull torch into the UI process (docs/14 §4)."""
+    """core/hardware.py must not pull torch into the UI process."""
     assert "torch" not in sys.modules
 
 

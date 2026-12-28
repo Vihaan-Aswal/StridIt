@@ -1,4 +1,4 @@
-"""Typed IPC command and event payload schemas (v0.2-A, docs/04 §2).
+"""Typed IPC command and event payload schemas.
 
 Provides frozen dataclasses with ``to_dict()`` and ``from_dict()`` validation
 across ``media``, ``tracker``, ``matting``, and ``export`` worker boundaries so

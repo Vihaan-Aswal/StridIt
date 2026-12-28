@@ -21,6 +21,21 @@ from stridit.core.identity import APP_NAME, APP_VERSION, DATA_DIR_ENV_VAR
 from stridit.core.paths import resolve_portable_data_root
 
 
+def _sweep_portable_tmp(tmp_dir: Path) -> None:
+    """Best-effort cleanup of stale files/folders inside portable ``tmp/``."""
+    try:
+        for entry in list(tmp_dir.iterdir()):
+            try:
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry, ignore_errors=True)
+                else:
+                    entry.unlink(missing_ok=True)
+            except OSError:
+                continue
+    except OSError:
+        pass
+
+
 def _apply_portable_env() -> None:
     """Propagate ``portable.json`` data root and temp dir before any worker spawns."""
     if os.environ.get(DATA_DIR_ENV_VAR, "").strip():
@@ -31,6 +46,7 @@ def _apply_portable_env() -> None:
     os.environ[DATA_DIR_ENV_VAR] = str(portable)
     tmp_dir = portable / "tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
+    _sweep_portable_tmp(tmp_dir)
     os.environ["TEMP"] = str(tmp_dir)
     os.environ["TMP"] = str(tmp_dir)
 
