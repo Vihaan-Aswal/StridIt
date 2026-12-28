@@ -237,6 +237,11 @@ def test_release_metadata_and_installer_searchability() -> None:
     assert 'Name: "{code:GetDataDir}"; Flags: uninsneveruninstall' in iss_text
     code_idx = iss_text.index("[Code]")
     code_section = iss_text[code_idx:]
+    assert "PrivilegesRequired=lowest" in iss_text
+    assert "PrivilegesRequiredOverridesAllowed" not in iss_text
+    assert "DelTree(DataDir, True, True, True)" not in iss_text
+    assert "RemoveDir(DataDir)" in iss_text
+    assert "NextButtonClick" in code_section
     assert "{app}" not in code_section.lower()
     assert "WizardDirValue" in code_section
     assert "CurPageChanged" in code_section

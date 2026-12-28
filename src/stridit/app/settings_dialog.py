@@ -150,10 +150,6 @@ class SettingsDialog(StyledDialog):
         export_row.addWidget(self.export_space_label)
         storage_form.addRow("Default Export Folder:", export_row)
 
-        self.keep_session_check = QCheckBox("Keep session data for resume on close", content)
-        self.keep_session_check.setChecked(config.keep_session_for_resume)
-        storage_form.addRow("", self.keep_session_check)
-
         clean_row = QHBoxLayout()
         self.clean_sessions_btn = QPushButton("Clean Temp Sessions Now", content)
         self.clean_sessions_btn.setEnabled(on_clean_sessions is not None)
@@ -281,7 +277,7 @@ class SettingsDialog(StyledDialog):
             self._base_config,
             models_dir=None,
             default_export_dir=raw_export if raw_export else None,
-            keep_session_for_resume=self.keep_session_check.isChecked(),
+            keep_session_for_resume=self._base_config.keep_session_for_resume,
             matting_engine="matanyone_e",
             matting_budget_mp=budget_mp,
             autosave_interval_s=int(self.autosave_spin.value()),

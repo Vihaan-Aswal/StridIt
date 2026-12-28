@@ -33,7 +33,6 @@ AppSupportURL=https://github.com/Vihaan-Aswal/StridIt/issues
 DefaultDirName={localappdata}\Programs\StridIt
 DefaultGroupName=StridIt
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 DisableWelcomePage=no
 WizardStyle=modern dark hidebevels
 WizardBackColor=#181818
@@ -175,16 +174,89 @@ begin
     Result := RemoveBackslashUnlessRoot(AddBackslash(WizardDirValue) + 'data');
 end;
 
+function IsUnsafeDataDir(const DirPath: string): Boolean;
+var
+  Norm: string;
+  SysDir: string;
+begin
+  Norm := RemoveBackslashUnlessRoot(Trim(DirPath));
+  if Length(Norm) <= 3 then
+  begin
+    Result := True;
+    exit;
+  end;
+  SysDir := RemoveBackslashUnlessRoot(ExpandConstant('{win}'));
+  if CompareText(Norm, SysDir) = 0 then
+  begin
+    Result := True;
+    exit;
+  end;
+  SysDir := RemoveBackslashUnlessRoot(ExpandConstant('{commonpf}'));
+  if CompareText(Norm, SysDir) = 0 then
+  begin
+    Result := True;
+    exit;
+  end;
+  SysDir := RemoveBackslashUnlessRoot(ExpandConstant('{userpf}'));
+  if CompareText(Norm, SysDir) = 0 then
+  begin
+    Result := True;
+    exit;
+  end;
+  Result := False;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Chosen: string;
+begin
+  Result := True;
+  if (StoragePage <> nil) and (CurPageID = StoragePage.ID) then
+  begin
+    Chosen := Trim(StoragePage.Values[0]);
+    if (Chosen = '') or IsUnsafeDataDir(Chosen) then
+    begin
+      MsgBox(
+        'Please choose a dedicated subfolder for StridIt App Data ' +
+        '(drive roots and Windows/Program Files folders cannot be used).',
+        mbError,
+        MB_OK
+      );
+      Result := False;
+    end;
+  end;
+end;
+
+procedure DeleteKnownStridItData(const DataDir: string);
+var
+  Base: string;
+begin
+  Base := AddBackslash(DataDir);
+  DelTree(Base + 'sessions', True, True, True);
+  DelTree(Base + 'models', True, True, True);
+  DelTree(Base + 'logs', True, True, True);
+  DelTree(Base + 'autosave', True, True, True);
+  DelTree(Base + 'ui_cache', True, True, True);
+  DelTree(Base + 'tmp', True, True, True);
+  DeleteFile(Base + 'config.json');
+  DeleteFile(Base + 'batch_queue.json');
+  RemoveDir(DataDir);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir: string;
 begin
   { Non-destructive uninstall: preserve user data, settings, and downloaded AI models by default. }
-  if (CurUninstallStep = usPostUninstall) and (not UninstallSilent) then
+  if CurUninstallStep = usPostUninstall then
   begin
     if RegQueryStringValue(HKEY_CURRENT_USER, 'Software\StridIt', 'DataDir', DataDir) and (Trim(DataDir) <> '') then
     begin
-      if DirExists(DataDir) then
+      if not DirExists(DataDir) then
+      begin
+        RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\StridIt');
+      end
+      else if not UninstallSilent then
       begin
         if MsgBox(
           'Do you also want to delete StridIt app data, sessions, and settings in:' + #13#10 +
@@ -194,10 +266,14 @@ begin
           MB_YESNO or MB_DEFBUTTON2
         ) = IDYES then
         begin
-          DelTree(DataDir, True, True, True);
+          DeleteKnownStridItData(DataDir);
           RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\StridIt');
         end;
       end;
+    end
+    else
+    begin
+      RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\StridIt');
     end;
   end;
 end;

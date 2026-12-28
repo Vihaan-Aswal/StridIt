@@ -245,11 +245,18 @@ def resolve_storage_preferences(
         )
 
     reg = read_registry_storage_prefs(reader=registry_reader)
-    data_dir = (
-        Path(reg["DataDir"]).expanduser().resolve()
-        if "DataDir" in reg
-        else _default_installed_data_root()
-    )
+    if "DataDir" in reg:
+        candidate = Path(reg["DataDir"]).expanduser().resolve()
+        if _is_dir_writable(candidate):
+            data_dir = candidate
+        else:
+            logger.warning(
+                "Installed DataDir %s is not writable; falling back to default user storage",
+                candidate,
+            )
+            data_dir = _default_installed_data_root()
+    else:
+        data_dir = _default_installed_data_root()
 
     if configured_export_dir:
         exports = Path(configured_export_dir).expanduser().resolve()

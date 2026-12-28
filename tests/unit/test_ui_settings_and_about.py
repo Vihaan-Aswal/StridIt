@@ -172,11 +172,15 @@ def test_settings_model_manager_and_diagnostics_ui(
         data_root_free_gb=25.0,
         power_source="ac",
     )
-    dlg = SettingsDialog(config=AppConfig(), hardware=hw, data_root=tmp_path / "data")
+    dlg = SettingsDialog(
+        config=AppConfig(keep_session_for_resume=True),
+        hardware=hw,
+        data_root=tmp_path / "data",
+    )
     try:
         dlg.detail_combo.setCurrentIndex(1)
         dlg.autosave_spin.setValue(90)
-        dlg.keep_session_check.setChecked(True)
+        assert not hasattr(dlg, "keep_session_check")
         assert not hasattr(dlg, "models_dir_edit")
         updated = dlg.result_config()
         assert updated.matting_budget_mp == 0.94

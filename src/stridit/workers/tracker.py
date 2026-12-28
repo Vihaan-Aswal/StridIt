@@ -469,7 +469,8 @@ class TrackerWorker(WorkerBase):
                 f"Invalid segment start={start}, count={count} (found {len(jpegs)} JPEGs)"
             )
 
-        sample = cv2.imread(str(jpegs[0]))
+        raw_bytes = jpegs[0].read_bytes()
+        sample = cv2.imdecode(np.frombuffer(raw_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
         if sample is None:
             raise BadInputError(f"Failed to read first segment frame '{jpegs[0].name}'")
         h, w = int(sample.shape[0]), int(sample.shape[1])

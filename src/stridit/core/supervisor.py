@@ -10,6 +10,7 @@ worker (``tracker`` or ``matting``) runs at any time (D-07).
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import logging
 import os
 import subprocess
@@ -69,6 +70,127 @@ class RestartLimitExceededError(InternalError):
     """Raised when a worker exceeds its configured restart budget."""
 
 
+_JOB_OBJECT_EXTENDED_LIMIT_INFO = 9
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+
+
+class _Win32JobObject:
+    """Lightweight per-worker Win32 Job Object to terminate worker process trees.
+
+    Assigns a worker subprocess with ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`` so
+    any child processes (such as ``ffmpeg.exe``) are terminated on timeout or
+    when the parent UI process exits unexpectedly. Silently falls back to a
+    no-op on non-Windows platforms or if any Win32 call fails.
+    """
+
+    def __init__(self) -> None:
+        self._handle: int = 0
+        if os.name != "nt":
+            return
+        try:
+            k32 = ctypes.windll.kernel32
+            k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+            k32.CreateJobObjectW.restype = ctypes.c_void_p
+            k32.SetInformationJobObject.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.c_void_p,
+                ctypes.c_uint32,
+            ]
+            k32.SetInformationJobObject.restype = ctypes.c_int
+            k32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            k32.AssignProcessToJobObject.restype = ctypes.c_int
+            k32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            k32.TerminateJobObject.restype = ctypes.c_int
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            k32.CloseHandle.restype = ctypes.c_int
+
+            class _BasicLimitInfo(ctypes.Structure):
+                _fields_ = [
+                    ("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", ctypes.c_uint32),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", ctypes.c_uint32),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", ctypes.c_uint32),
+                    ("SchedulingClass", ctypes.c_uint32),
+                ]
+
+            class _IoCounters(ctypes.Structure):
+                _fields_ = [
+                    ("ReadOperationCount", ctypes.c_uint64),
+                    ("WriteOperationCount", ctypes.c_uint64),
+                    ("OtherOperationCount", ctypes.c_uint64),
+                    ("ReadTransferCount", ctypes.c_uint64),
+                    ("WriteTransferCount", ctypes.c_uint64),
+                    ("OtherTransferCount", ctypes.c_uint64),
+                ]
+
+            class _ExtendedLimitInfo(ctypes.Structure):
+                _fields_ = [
+                    ("BasicLimitInformation", _BasicLimitInfo),
+                    ("IoInfo", _IoCounters),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ]
+
+            handle = k32.CreateJobObjectW(None, None)
+            if not handle:
+                return
+            info = _ExtendedLimitInfo()
+            info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            ok = k32.SetInformationJobObject(
+                handle,
+                _JOB_OBJECT_EXTENDED_LIMIT_INFO,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+            )
+            if not ok:
+                k32.CloseHandle(handle)
+                return
+            self._handle = int(handle)
+        except Exception as exc:
+            logger.debug("Win32 Job Object unavailable: %s", exc)
+            self._handle = 0
+
+    @property
+    def active(self) -> bool:
+        return self._handle != 0
+
+    def assign(self, proc: subprocess.Popen[bytes]) -> bool:
+        if not self._handle or os.name != "nt":
+            return False
+        raw_handle = getattr(proc, "_handle", None)
+        if not isinstance(raw_handle, int) or raw_handle == 0:
+            return False
+        try:
+            k32 = ctypes.windll.kernel32
+            return bool(k32.AssignProcessToJobObject(ctypes.c_void_p(self._handle), raw_handle))
+        except Exception as exc:
+            logger.debug("AssignProcessToJobObject failed for pid=%s: %s", proc.pid, exc)
+            return False
+
+    def terminate(self, exit_code: int = 1) -> None:
+        if not self._handle or os.name != "nt":
+            return
+        with contextlib.suppress(Exception):
+            ctypes.windll.kernel32.TerminateJobObject(
+                ctypes.c_void_p(self._handle), ctypes.c_uint32(exit_code)
+            )
+
+    def close(self) -> None:
+        if not self._handle or os.name != "nt":
+            return
+        handle = self._handle
+        self._handle = 0
+        with contextlib.suppress(Exception):
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
 @dataclass
 class _WorkerHandle:
     role: str
@@ -80,6 +202,7 @@ class _WorkerHandle:
     alive: bool
     reader_thread: threading.Thread
     stderr_thread: threading.Thread
+    job: _Win32JobObject | None = None
 
 
 class WorkerSupervisor:
@@ -160,6 +283,7 @@ class WorkerSupervisor:
 
         # Build env and spawn subprocess outside global _lock to avoid stalling other workers.
         proc: subprocess.Popen[bytes] | None = None
+        job: _Win32JobObject | None = None
         try:
             env = os.environ.copy()
             env.setdefault("HF_HUB_OFFLINE", "1")
@@ -174,6 +298,10 @@ class WorkerSupervisor:
                 env=env,
                 creationflags=_windows_creationflags(),
             )
+            job = _Win32JobObject()
+            if not job.assign(proc):
+                job.close()
+                job = None
 
             stopping = threading.Event()
             pending: dict[str, Future[Message]] = {}
@@ -200,6 +328,7 @@ class WorkerSupervisor:
                     name=f"vmt-stderr-{role}",
                     daemon=True,
                 ),
+                job=job,
             )
             with self._lock:
                 self._workers[role] = handle
@@ -209,6 +338,9 @@ class WorkerSupervisor:
         except BaseException:
             with self._lock:
                 self._starting_roles.discard(role)
+            if job is not None:
+                job.terminate()
+                job.close()
             if proc is not None and proc.poll() is None:
                 with contextlib.suppress(OSError):
                     proc.kill()
@@ -286,11 +418,17 @@ class WorkerSupervisor:
         try:
             handle.proc.wait(timeout=remaining)
         except subprocess.TimeoutExpired:
+            if handle.job is not None:
+                handle.job.terminate()
             with contextlib.suppress(OSError):
                 handle.proc.kill()
             self._close_pipes(handle.proc)
             with contextlib.suppress(subprocess.TimeoutExpired):
                 handle.proc.wait(timeout=2.0)
+        finally:
+            if handle.job is not None:
+                handle.job.close()
+                handle.job = None
 
         handle.reader_thread.join(timeout=1.0)
         handle.stderr_thread.join(timeout=1.0)
