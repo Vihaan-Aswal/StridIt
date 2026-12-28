@@ -83,6 +83,11 @@ def apply_brush_segment(
     step = max(1.0, r * 0.25)
     n_steps = max(1, int(math.ceil(dist / step)))
 
+    if erase:
+        stamp_u8 = np.rint((1.0 - kernel) * 255.0).clip(0.0, 255.0).astype(np.uint8)
+    else:
+        stamp_u8 = np.rint(kernel * 255.0).clip(0.0, 255.0).astype(np.uint8)
+
     dirty: DirtyRoi | None = None
     for idx in range(n_steps + 1):
         t = idx / float(n_steps) if n_steps > 0 else 0.0
@@ -100,15 +105,13 @@ def apply_brush_segment(
         ky0 = ry0 - (cy - half)
         kx1 = kx0 + (rx1 - rx0)
         ky1 = ky0 + (ry1 - ry0)
-        k_patch = kernel[ky0:ky1, kx0:kx1]
+        s_patch = stamp_u8[ky0:ky1, kx0:kx1]
         dst = mask_u8[ry0:ry1, rx0:rx1]
 
         if erase:
-            cap = np.rint((1.0 - k_patch) * 255.0).clip(0.0, 255.0).astype(np.uint8)
-            np.minimum(dst, cap, out=dst)
+            np.minimum(dst, s_patch, out=dst)
         else:
-            val = np.rint(k_patch * 255.0).clip(0.0, 255.0).astype(np.uint8)
-            np.maximum(dst, val, out=dst)
+            np.maximum(dst, s_patch, out=dst)
 
         dirty = _union_roi(dirty, (rx0, ry0, rx1, ry1))
 

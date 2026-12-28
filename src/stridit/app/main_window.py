@@ -573,11 +573,20 @@ class MainWindow(QMainWindow):
             if active_layer is not None:
                 self.timeline_bar.set_active_layer(active_layer.name, active_layer.color_rgb)
             self.timeline_bar.strip.set_frame_states(self._strip_states)
-        if hasattr(self, "viewer_panel"):
-            self.viewer_panel.set_subject_layers(resolved_layers, resolved_active)
         if mark_dirty and self.current_source_info is not None:
             self._project_dirty = True
-        self._refresh_viewer_layers_current()
+        if hasattr(self, "viewer_panel"):
+            if self.viewer_panel.has_frame and self.viewer_panel.current_index >= 0:
+                idx = self.viewer_panel.current_index
+                active_mask = self._get_mask_for_display(idx, obj_id=self._active_obj_id)
+                inactive = self._collect_inactive_layer_masks(idx)
+                pts, box = self._frame_prompts.get(idx, ([], None))
+                self.viewer_panel.set_layer_view_state(
+                    resolved_layers, resolved_active, active_mask, inactive
+                )
+                self.viewer_panel.set_prompts(pts, box, frame_index=idx)
+            else:
+                self.viewer_panel.set_subject_layers(resolved_layers, resolved_active)
 
     def _get_mask_for_display(self, index: int, *, obj_id: int) -> NDArray[np.uint8] | None:
         """Read-through mask lookup: refined alpha -> live track buffer -> MaskStore."""
@@ -606,8 +615,9 @@ class MainWindow(QMainWindow):
         active_mask = self._get_mask_for_display(index, obj_id=self._active_obj_id)
         inactive = self._collect_inactive_layer_masks(index)
         pts, box = self._frame_prompts.get(index, ([], None))
-        self.viewer_panel.set_inactive_layer_masks(inactive)
-        self.viewer_panel.set_mask(active_mask)
+        self.viewer_panel.set_layer_view_state(
+            self._subject_layers, self._active_obj_id, active_mask, inactive
+        )
         self.viewer_panel.set_prompts(pts, box, frame_index=index)
 
     def _collect_inactive_layer_masks(self, index: int) -> dict[int, NDArray[np.uint8]]:

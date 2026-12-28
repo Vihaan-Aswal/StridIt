@@ -6,6 +6,7 @@ Satisfies M1-08, M1-10, FR-M02, NFR-P3, and NFR-P6 without importing
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import logging
 import threading
@@ -47,6 +48,11 @@ class MediaBridge(QObject):
         self._inflight = False
         self._pending_index: int | None = None
         self._pending_t0 = 0.0
+        self._frame_cache: collections.OrderedDict[tuple[int, int], QImage] = (
+            collections.OrderedDict()
+        )
+        self._max_cache_entries = 24
+        self._frame_count: int = 0
 
     @property
     def is_open(self) -> bool:
@@ -67,6 +73,8 @@ class MediaBridge(QObject):
             self._is_open = False
             self._inflight = False
             self._pending_index = None
+            self._frame_cache.clear()
+            self._frame_count = 0
             gen = self._generation
 
         def _worker_open() -> None:
@@ -101,23 +109,36 @@ class MediaBridge(QObject):
                 if gen != self._generation:
                     return
                 self._is_open = True
+                raw_fc = reply.payload.get("frame_count")
+                if isinstance(raw_fc, int) and not isinstance(raw_fc, bool) and raw_fc > 0:
+                    self._frame_count = raw_fc
             self.clip_opened.emit(dict(reply.payload))
 
         thread = threading.Thread(target=_worker_open, name="vmt-media-open", daemon=True)
         thread.start()
 
     def request_frame(self, index: int) -> None:
-        """Request proxy frame ``index`` with latest-frame-wins coalescing (NFR-P3, NFR-P6)."""
+        """Request proxy frame ``index`` with LRU hit fast-path & latest-frame-wins coalescing."""
         now = time.perf_counter()
+        cached: QImage | None = None
         with self._lock:
             if not self._is_open:
                 return
-            if self._inflight:
+            gen = self._generation
+            key = (gen, index)
+            hit = self._frame_cache.get(key)
+            if hit is not None:
+                self._frame_cache.move_to_end(key)
+                cached = hit
+            elif self._inflight:
                 self._pending_index = index
                 self._pending_t0 = now
                 return
-            self._inflight = True
-            gen = self._generation
+            else:
+                self._inflight = True
+        if cached is not None:
+            self.frame_ready.emit(index, cached, 0.0)
+            return
 
         self._dispatch_frame(index, now, gen)
 
@@ -157,6 +178,13 @@ class MediaBridge(QObject):
                     desc.stride,
                     QImage.Format.Format_RGB888,
                 ).copy()
+                with self._lock:
+                    if gen == self._generation and self._is_open:
+                        ckey = (gen, index)
+                        self._frame_cache[ckey] = qimg
+                        self._frame_cache.move_to_end(ckey)
+                        while len(self._frame_cache) > self._max_cache_entries:
+                            self._frame_cache.popitem(last=False)
                 latency_ms = (time.perf_counter() - t0) * 1000.0
                 self.frame_ready.emit(index, qimg, latency_ms)
         except Exception as exc:
@@ -186,12 +214,14 @@ class MediaBridge(QObject):
             self._generation += 1
             self._pending_index = None
             self._inflight = False
+            self._frame_cache.clear()
+            self._frame_count = 0
             was_open = self._is_open
             self._is_open = False
 
         if was_open and self._supervisor.is_running("media"):
             with contextlib.suppress(Exception):
-                self._supervisor.send_command("media", "media.close", {}).result(timeout=5.0)
+                self._supervisor.send_command("media", "media.close", {})
         if was_open:
             self.clip_closed.emit()
 
@@ -203,6 +233,8 @@ class MediaBridge(QObject):
                 self._is_open = False
                 self._inflight = False
                 self._pending_index = None
+                self._frame_cache.clear()
+                self._frame_count = 0
             payload = getattr(msg, "payload", {})
             text = str(payload.get("message", "The media process stopped unexpectedly."))
             self.worker_crashed.emit(text)

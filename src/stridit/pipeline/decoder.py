@@ -11,6 +11,7 @@ from types import TracebackType
 from typing import Any
 
 import av
+import cv2
 import numpy as np
 from numpy.typing import NDArray
 
@@ -28,11 +29,11 @@ def _apply_rotation(rgb: NDArray[np.uint8], rotation: int) -> NDArray[np.uint8]:
     if norm == 0:
         return rgb
     if norm == 90:
-        return np.ascontiguousarray(np.rot90(rgb, k=1))
+        return np.ascontiguousarray(cv2.rotate(rgb, cv2.ROTATE_90_COUNTERCLOCKWISE), dtype=np.uint8)
     if norm == 180:
-        return np.ascontiguousarray(np.rot90(rgb, k=2))
+        return np.ascontiguousarray(cv2.rotate(rgb, cv2.ROTATE_180), dtype=np.uint8)
     if norm == 270:
-        return np.ascontiguousarray(np.rot90(rgb, k=3))
+        return np.ascontiguousarray(cv2.rotate(rgb, cv2.ROTATE_90_CLOCKWISE), dtype=np.uint8)
     return rgb
 
 
@@ -139,15 +140,22 @@ class FrameDecoder:
             self.open()
         entry = self.frame_index.frame_at(index)
 
-        # Sequential fast-path: pull next frame from active decode iterator if PTS matches
+        kf = self.frame_index.nearest_preceding_keyframe(index)
+
+        # Sequential & intra-GOP forward-skip fast-path: avoid rewinding to the
+        # preceding keyframe when advancing the active decode iterator is cheaper.
         if (
             self._decode_iter is not None
             and self._last_index is not None
-            and index == self._last_index + 1
+            and self._last_index < index
+            and (index == self._last_index + 1 or (index - self._last_index) <= (index - kf.index))
         ):
+            steps = index - self._last_index
             try:
-                frame = next(self._decode_iter)
-                if entry.pts is None or frame.pts == entry.pts:
+                frame = None
+                for _ in range(steps):
+                    frame = next(self._decode_iter)
+                if frame is not None and (entry.pts is None or frame.pts == entry.pts):
                     self._last_index = index
                     rgb_seq: NDArray[np.uint8] = frame.to_ndarray(format="rgb24")
                     return _apply_rotation(rgb_seq, self.source_info.rotation)
@@ -156,19 +164,27 @@ class FrameDecoder:
             self._decode_iter = None
             self._last_index = None
 
-        kf = self.frame_index.nearest_preceding_keyframe(index)
-
         if entry.pts is not None and kf.pts is not None:
-            self._container.seek(kf.pts, stream=self._stream, backward=True, any_frame=False)
-            decode_iter = iter(self._container.decode(self._stream))
-            for frame in decode_iter:
-                if frame.pts == entry.pts:
-                    self._decode_iter = decode_iter
-                    self._last_index = index
-                    rgb: NDArray[np.uint8] = frame.to_ndarray(format="rgb24")
-                    return _apply_rotation(rgb, self.source_info.rotation)
-                if frame.pts is not None and frame.pts > entry.pts:
+            cand_kf = kf
+            for _ in range(2):
+                self._container.seek(
+                    cand_kf.pts, stream=self._stream, backward=True, any_frame=False
+                )
+                decode_iter = iter(self._container.decode(self._stream))
+                for frame in decode_iter:
+                    if frame.pts == entry.pts:
+                        self._decode_iter = decode_iter
+                        self._last_index = index
+                        rgb: NDArray[np.uint8] = frame.to_ndarray(format="rgb24")
+                        return _apply_rotation(rgb, self.source_info.rotation)
+                    if frame.pts is not None and frame.pts > entry.pts:
+                        break
+                if cand_kf.index <= 0:
                     break
+                prev_kf = self.frame_index.nearest_preceding_keyframe(cand_kf.index - 1)
+                if prev_kf.index == cand_kf.index or prev_kf.pts is None:
+                    break
+                cand_kf = prev_kf
 
         # Exact fallback: seek to stream start and count decoded frames
         self._container.seek(0, stream=self._stream, backward=True, any_frame=False)

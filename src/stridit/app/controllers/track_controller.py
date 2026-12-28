@@ -764,10 +764,11 @@ class TrackController:
         else:
             self._win._strip_states[frame_idx] = "ai"
 
-        mask_u8: NDArray[np.uint8] = mask_obj  # type: ignore[assignment]
-        self._win._live_track_preview_mask = (active_oid, frame_idx, mask_u8)
-        if self._win.playback.current_frame == frame_idx:
-            self._win.viewer_panel.set_mask(mask_u8)
+        if mask_obj is not None:
+            mask_u8: NDArray[np.uint8] = mask_obj  # type: ignore[assignment]
+            self._win._live_track_preview_mask = (active_oid, frame_idx, mask_u8)
+            if self._win.playback.current_frame == frame_idx:
+                self._win.viewer_panel.set_mask(mask_u8)
 
         now = time.perf_counter()
         if now - self._win._last_track_preview_t >= 0.11:
