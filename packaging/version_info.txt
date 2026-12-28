@@ -1,8 +1,8 @@
 # UTF-8
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 1, 1, 0),
-    prodvers=(1, 1, 1, 0),
+    filevers=(1, 2, 0, 0),
+    prodvers=(1, 2, 0, 0),
     mask=0x3F,
     flags=0x0,
     OS=0x40004,
@@ -18,11 +18,11 @@ VSVersionInfo(
           [
             StringStruct("CompanyName", "StridIt"),
             StringStruct("FileDescription", "StridIt — Offline AI Video Masking"),
-            StringStruct("FileVersion", "1.1.1"),
+            StringStruct("FileVersion", "1.2.0"),
             StringStruct("InternalName", "StridIt"),
             StringStruct("OriginalFilename", "StridIt.exe"),
             StringStruct("ProductName", "StridIt"),
-            StringStruct("ProductVersion", "1.1.1"),
+            StringStruct("ProductVersion", "1.2.0"),
           ],
         )
       ]

@@ -108,7 +108,7 @@ class FrameDecoder:
             container.close()
             raise BadInputError(f"No video stream found in '{self.path.name}'.")
         stream = container.streams.video[0]
-        stream.thread_type = "AUTO"
+        stream.codec_context.thread_type = "AUTO"
         self._container = container
         self._stream = stream
         self._decode_iter = None

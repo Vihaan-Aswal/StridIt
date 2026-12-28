@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stridit"
-version = "1.1.1"
+version = "1.2.0"
 description = "StridIt — offline Windows desktop app for AI video masking (rotoscoping) and alpha matting"
 readme = "README.md"
 requires-python = ">=3.11"

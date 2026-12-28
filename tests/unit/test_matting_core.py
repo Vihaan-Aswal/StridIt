@@ -193,6 +193,11 @@ def test_mask_store_soft_alpha_roundtrip_coexistence_and_integrity(tmp_path: Pat
     raw = bytearray(alpha_chunk.read_bytes())
     raw[-1] ^= 0xFF
     alpha_chunk.write_bytes(bytes(raw))
+    # Bump mtime past NTFS coarse tick granularity so same-size corruption bypasses stat cache.
+    import os
+
+    st = alpha_chunk.stat()
+    os.utime(alpha_chunk, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
     assert reopened.get_alpha(0) is None
     assert reopened.has_alpha(0) is False
 
