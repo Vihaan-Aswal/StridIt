@@ -20,12 +20,11 @@ from pathlib import Path
 from typing import IO, Any
 
 from stridit.core.atomic import PARTIAL_SUFFIX, atomic_write_json
-from stridit.core.identity import LOCK_FILENAME, MANIFEST_FILENAME
+from stridit.core.identity import APP_VERSION, LOCK_FILENAME, MANIFEST_FILENAME
 from stridit.core.paths import get_data_root, get_sessions_dir
 
 logger = logging.getLogger(__name__)
 
-APP_VERSION = "0.1.0"
 DEFAULT_STALE_HOURS = 24.0
 
 

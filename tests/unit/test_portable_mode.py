@@ -64,3 +64,54 @@ def test_ti01_portable_clean_removal_leaves_zero_artifacts(
     # No HKCU\Software\StridIt registry key created by this test
     if not reg_existed_before:
         assert not _reg_key_exists()
+
+
+def test_installed_mode_unwritable_datadir_falls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Installed DataDir pointing to an unwritable folder falls back to default user storage."""
+    from stridit.core import paths
+
+    bad_dir = tmp_path / "unwritable_data"
+    bad_dir.mkdir()
+    monkeypatch.delenv(DATA_DIR_ENV_VAR, raising=False)
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    monkeypatch.setattr(
+        paths,
+        "_is_dir_writable",
+        lambda p: Path(p).resolve() != bad_dir.resolve(),
+    )
+    prefs = paths.resolve_storage_preferences(
+        registry_reader=lambda _subkey: {"DataDir": str(bad_dir)},
+    )
+    assert prefs.tier == "installed"
+    assert prefs.data_dir != bad_dir.resolve()
+
+
+def test_win32_job_object_lifecycle() -> None:
+    """_Win32JobObject creates, terminates, and closes cleanly on Windows."""
+    import subprocess
+
+    from stridit.core.supervisor import _Win32JobObject
+
+    job = _Win32JobObject()
+    if os.name == "nt":
+        assert job.active
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(10)"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            assert job.assign(proc)
+            job.terminate(1)
+            rc = proc.wait(timeout=5.0)
+            assert rc != 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2.0)
+            job.close()
+            assert not job.active
+    else:
+        job.close()

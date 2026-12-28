@@ -172,6 +172,16 @@ class QueueDialog(StyledDialog):
         btn_row.addStretch(1)
         btn_row.addWidget(self.close_btn)
         layout.addLayout(btn_row)
+        self.setTabOrder(self.start_btn, self.cancel_current_btn)
+        self.setTabOrder(self.cancel_current_btn, self.cancel_queue_btn)
+        self.setTabOrder(self.cancel_queue_btn, self.clear_finished_btn)
+        self.setTabOrder(self.clear_finished_btn, self.table)
+        self.setTabOrder(self.table, self.move_up_btn)
+        self.setTabOrder(self.move_up_btn, self.move_down_btn)
+        self.setTabOrder(self.move_down_btn, self.retry_btn)
+        self.setTabOrder(self.retry_btn, self.remove_btn)
+        self.setTabOrder(self.remove_btn, self.open_output_btn)
+        self.setTabOrder(self.open_output_btn, self.close_btn)
 
         selection_model = self.table.selectionModel()
         if selection_model is not None:

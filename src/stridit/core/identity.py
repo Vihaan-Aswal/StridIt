@@ -10,12 +10,11 @@ from typing import Final
 APP_NAME: Final[str] = "StridIt"
 APP_SLUG: Final[str] = "stridit"
 APP_TITLE: Final[str] = "StridIt"
-APP_VERSION: Final[str] = "1.2.0"
+APP_VERSION: Final[str] = "1.2.1"
 NON_COMMERCIAL_NOTICE: Final[str] = "Non-commercial use only."
 
 DATA_DIR_NAME: Final[str] = "StridIt"
 DATA_DIR_ENV_VAR: Final[str] = "STRIDIT_DATA_DIR"
-LEGACY_DATA_DIR_ENV_VAR: Final[str] = "STRIDIT_DATA_DIR"
 EDGETAM_CKPT_ENV_VAR: Final[str] = "STRIDIT_EDGETAM_CKPT"
 MATANYONE_E_CKPT_ENV_VAR: Final[str] = "STRIDIT_MATANYONE_E_CKPT"
 FFMPEG_DIR_ENV_VAR: Final[str] = "STRIDIT_FFMPEG_DIR"

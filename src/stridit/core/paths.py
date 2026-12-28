@@ -24,7 +24,6 @@ from stridit.core.identity import (
     CONFIG_FILENAME,
     DATA_DIR_ENV_VAR,
     DATA_DIR_NAME,
-    LEGACY_DATA_DIR_ENV_VAR,
     LOG_FILENAME,
     PORTABLE_CONFIG_FILENAME,
     REGISTRY_KEY_PATH,
@@ -89,17 +88,13 @@ def _default_winreg_writer(subkey: str, values: dict[str, str | None]) -> bool:
 
 def is_env_storage_override() -> bool:
     """Return True when an environment data-dir override is active (dev/CI/tests)."""
-    return bool(
-        os.environ.get(DATA_DIR_ENV_VAR, "").strip()
-        or os.environ.get(LEGACY_DATA_DIR_ENV_VAR, "").strip()
-    )
+    return bool(os.environ.get(DATA_DIR_ENV_VAR, "").strip())
 
 
 def _env_data_root() -> Path | None:
-    for var in (DATA_DIR_ENV_VAR, LEGACY_DATA_DIR_ENV_VAR):
-        override = os.environ.get(var, "").strip()
-        if override:
-            return Path(override).expanduser().resolve()
+    override = os.environ.get(DATA_DIR_ENV_VAR, "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
     return None
 
 
@@ -245,11 +240,18 @@ def resolve_storage_preferences(
         )
 
     reg = read_registry_storage_prefs(reader=registry_reader)
-    data_dir = (
-        Path(reg["DataDir"]).expanduser().resolve()
-        if "DataDir" in reg
-        else _default_installed_data_root()
-    )
+    if "DataDir" in reg:
+        candidate = Path(reg["DataDir"]).expanduser().resolve()
+        if _is_dir_writable(candidate):
+            data_dir = candidate
+        else:
+            logger.warning(
+                "Installed DataDir %s is not writable; falling back to default user storage",
+                candidate,
+            )
+            data_dir = _default_installed_data_root()
+    else:
+        data_dir = _default_installed_data_root()
 
     if configured_export_dir:
         exports = Path(configured_export_dir).expanduser().resolve()

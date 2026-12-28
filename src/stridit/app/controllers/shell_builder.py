@@ -99,11 +99,13 @@ def build_menus(win: MainWindow) -> None:
     edit_menu = mb.addMenu("&Edit")
     win.undo_action = QAction("&Undo", win)
     win.undo_action.setShortcut(QKeySequence("Ctrl+Z"))
+    win.undo_action.setEnabled(False)
     win.undo_action.triggered.connect(win.undo_edit)
     edit_menu.addAction(win.undo_action)
 
     win.redo_action = QAction("&Redo", win)
     win.redo_action.setShortcuts([QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")])
+    win.redo_action.setEnabled(False)
     win.redo_action.triggered.connect(win.redo_edit)
     edit_menu.addAction(win.redo_action)
 
@@ -231,13 +233,27 @@ def build_menus(win: MainWindow) -> None:
     view_menu.addAction(win.reset_layout_action)
 
     help_menu = mb.addMenu("&Help")
+    win.quick_start_action = QAction("&Quick Start Guide...", win)
+    win.quick_start_action.triggered.connect(win.show_quick_start_dialog)
+    help_menu.addAction(win.quick_start_action)
+
     win.shortcuts_action = QAction("&Keyboard Shortcuts...", win)
+    win.shortcuts_action.setShortcut(QKeySequence("F1"))
     win.shortcuts_action.triggered.connect(win.show_shortcuts_dialog)
     help_menu.addAction(win.shortcuts_action)
 
     win.model_manager_action = QAction("&Model Weights...", win)
     win.model_manager_action.triggered.connect(win.show_model_manager_dialog)
     help_menu.addAction(win.model_manager_action)
+
+    help_menu.addSeparator()
+    win.open_logs_action = QAction("Open &Logs Folder", win)
+    win.open_logs_action.triggered.connect(win.open_logs_folder)
+    help_menu.addAction(win.open_logs_action)
+
+    win.open_data_action = QAction("Open &Data Folder", win)
+    win.open_data_action.triggered.connect(win.open_data_folder)
+    help_menu.addAction(win.open_data_action)
 
     win.copy_diagnostics_action = QAction("&Copy Diagnostics", win)
     win.copy_diagnostics_action.triggered.connect(win.copy_diagnostics_to_clipboard)
@@ -261,7 +277,7 @@ def build_menus(win: MainWindow) -> None:
     win.export_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     win.export_btn.setFixedHeight(24)
     win.export_btn.setEnabled(False)
-    win.export_btn.setToolTip("Export matte or composite (Ctrl+E)")
+    win.export_btn.setToolTip("Open a video clip first to export")
     win.export_btn.clicked.connect(win._on_export_dialog)
     corner_layout.addWidget(win.export_btn)
     mb.setCornerWidget(corner, Qt.Corner.TopRightCorner)
@@ -415,7 +431,6 @@ def wire_shortcuts(win: MainWindow) -> None:
         ("Alt+Left", win.jump_prev_flagged_frame, False),
         ("Ctrl+M", win.toggle_audio_mute, False),
         ("?", win.show_shortcuts_dialog, True),
-        ("F1", win.show_shortcuts_dialog, False),
         ("Escape", win.cancel_active_job, False),
     ]
     win._shortcuts = []

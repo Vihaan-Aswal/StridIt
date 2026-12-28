@@ -211,9 +211,24 @@ class _MessageDialog(StyledDialog):
         root.addLayout(header)
 
         if details:
+            toggle_btn = QPushButton("Show Technical Details ▸", self)
+            toggle_btn.setProperty("variant", "ghost")
+            toggle_btn.setCheckable(True)
+            toggle_btn.setChecked(False)
             box = QPlainTextEdit(details, self)
             box.setReadOnly(True)
             box.setMaximumHeight(160)
+            box.setVisible(False)
+
+            def _toggle_details(checked: bool) -> None:
+                box.setVisible(checked)
+                toggle_btn.setText(
+                    "Hide Technical Details ▾" if checked else "Show Technical Details ▸"
+                )
+                self.adjustSize()
+
+            toggle_btn.toggled.connect(_toggle_details)
+            root.addWidget(toggle_btn, alignment=Qt.AlignmentFlag.AlignLeft)
             root.addWidget(box)
 
         root.addWidget(Divider(parent=self))

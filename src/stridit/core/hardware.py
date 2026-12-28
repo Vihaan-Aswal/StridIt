@@ -1,10 +1,10 @@
-"""Hardware, GPU, disk, and power-source probe (M0-09, FR-Y02, FR-Y10, FR-Y11, P-15).
+"""Hardware, GPU, disk, and power-source probe.
 
-Deliberately does NOT import ``torch`` so the UI process stays PyTorch-free
-(docs/14 §4). Uses ``pynvml`` (nvidia-ml-py), ``psutil``, and Win32
-``GetSystemPowerStatus`` via ``ctypes``.
+Deliberately does NOT import ``torch`` so the UI process stays PyTorch-free.
+Uses ``pynvml`` (nvidia-ml-py), ``psutil``, and Win32 ``GetSystemPowerStatus``
+via ``ctypes``.
 
-Hybrid-graphics worker pinning (FR-Y10, R-25):
+Hybrid-graphics worker pinning:
 Workers spawned by the supervisor receive ``worker_gpu_env(gpu_index)``, which
 sets ``CUDA_DEVICE_ORDER=PCI_BUS_ID`` and ``CUDA_VISIBLE_DEVICES=<index>`` so
 CUDA always targets the selected discrete NVIDIA GPU rather than an iGPU.

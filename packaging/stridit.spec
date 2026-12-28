@@ -71,6 +71,8 @@ hiddenimports: list[str] = [
     "timm.models.repvit",
     "pynvml",
     "av",
+    "imageio",
+    "requests",
     "PySide6.QtMultimedia",
     "PySide6.QtSvg",
 ]

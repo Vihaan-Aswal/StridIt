@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import threading
 
 from PySide6.QtCore import Qt, QUrl, Signal
@@ -31,7 +32,7 @@ from stridit.app.ui.tokens import (
     TEXT_SECONDARY,
 )
 from stridit.core.config import AppConfig
-from stridit.core.errors import CancelledError
+from stridit.core.errors import CancelledError, VmtError, format_error_for_user
 from stridit.core.identity import APP_NAME
 from stridit.core.models import (
     MODEL_SPECS,
@@ -39,6 +40,8 @@ from stridit.core.models import (
     download_model_weights,
     inspect_all_models,
 )
+
+logger = logging.getLogger(__name__)
 
 _MODEL_DISPLAY_NAMES: dict[str, str] = {
     "edgetam": "Subject Tracker (EdgeTAM)",
@@ -233,7 +236,6 @@ class ModelManagerDialog(StyledDialog):
                 )
                 details_btn = QPushButton("Technical Details ▸", card)
                 details_btn.setProperty("variant", "ghost")
-                details_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 details_btn.setFixedHeight(20)
                 details_btn.clicked.connect(
                     lambda _chk=False, n=status.name: self._toggle_details(n)
@@ -325,7 +327,15 @@ class ModelManagerDialog(StyledDialog):
                     model_name, "Download paused/cancelled. Click Download / Resume to continue."
                 )
             except Exception as exc:
-                self._error_sig.emit(model_name, str(exc))
+                logger.warning("Model download failed for %s: %s", model_name, exc)
+                if isinstance(exc, VmtError):
+                    friendly = format_error_for_user(exc)
+                else:
+                    friendly = (
+                        "Download failed — check your internet connection and free disk space, "
+                        "then click Download / Resume."
+                    )
+                self._error_sig.emit(model_name, friendly)
 
         self._download_thread = threading.Thread(
             target=_worker, name=f"vmt-dl-{model_name}", daemon=True

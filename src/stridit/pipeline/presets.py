@@ -45,7 +45,9 @@ MATTE_PRESETS: dict[str, PresetSpec] = {
         extension=".mov",
         is_sequence=False,
         supports_timecode=True,
-        description="Default DaVinci Resolve external matte (10-bit 4:2:2, full range).",
+        description=(
+            "Best for DaVinci Resolve external matte (10-bit 4:2:2 ProRes, full-range grayscale)."
+        ),
         mb_per_min_4k=650.0,
         ms_per_frame_4k=212.7,
     ),
@@ -55,7 +57,7 @@ MATTE_PRESETS: dict[str, PresetSpec] = {
         extension="",
         is_sequence=True,
         supports_timecode=False,
-        description="Folder of 8-bit grayscale PNG frames (%05d.png).",
+        description="Lightweight numbered 8-bit grayscale PNG frames (%05d.png).",
         mb_per_min_4k=55.0,
         ms_per_frame_4k=54.9,
     ),
@@ -65,7 +67,9 @@ MATTE_PRESETS: dict[str, PresetSpec] = {
         extension="",
         is_sequence=True,
         supports_timecode=False,
-        description="Folder of 16-bit grayscale PNG frames (%05d.png) with float32 edge finishing.",
+        description=(
+            "High-precision 16-bit grayscale PNG frames (%05d.png) with smooth edge gradients."
+        ),
         mb_per_min_4k=110.0,
         ms_per_frame_4k=85.0,
     ),
@@ -76,7 +80,7 @@ MATTE_PRESETS: dict[str, PresetSpec] = {
         is_sequence=True,
         supports_timecode=False,
         description=(
-            "Folder of 32-bit float grayscale OpenEXR matte frames (frame_%06d.exr, ZIP16)."
+            "VFX-grade 32-bit float grayscale OpenEXR frames (frame_%06d.exr, ZIP16 compression)."
         ),
         # Grounded in 1080p ZIP16 matte probe scaled to 4K (varies with edge complexity).
         mb_per_min_4k=350.0,
@@ -89,8 +93,8 @@ MATTE_PRESETS: dict[str, PresetSpec] = {
         is_sequence=True,
         supports_timecode=False,
         description=(
-            "Folder of 32-bit float linear-light RGBA OpenEXR frames "
-            "(frame_%06d.exr, ZIP16, associated alpha)."
+            "VFX-grade 32-bit float linear-light RGBA OpenEXR frames "
+            "(frame_%06d.exr, ZIP16, premultiplied alpha for Nuke/Fusion)."
         ),
         # Grounded in 1080p ZIP16 float32 RGBA probe scaled to 4K for photographic footage.
         mb_per_min_4k=18000.0,

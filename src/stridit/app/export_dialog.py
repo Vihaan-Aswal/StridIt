@@ -5,6 +5,7 @@ Satisfies M2-06, M2-07, FR-E01..FR-E07, P-04, T-D05, T-D07.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
@@ -220,6 +221,9 @@ class ExportDialog(StyledDialog):
             if spec.preset_id == default_preset:
                 default_idx = idx
         self.preset_combo.setCurrentIndex(default_idx)
+        self.preset_combo.setToolTip(
+            "Choose the output container or image sequence format for your editor."
+        )
         self._fmt_form.addRow("Format:", self.preset_combo)
 
         self.preset_desc_label = QLabel("", self)
@@ -240,6 +244,7 @@ class ExportDialog(StyledDialog):
                 lo, hi = hi, lo
             self.range_combo.addItem(f"In/Out range ({lo}–{hi})", "range")
             self.range_combo.setCurrentIndex(1)
+        self.range_combo.setToolTip("Export the full clip or only the active In/Out range.")
         self._fmt_form.addRow("Frame range:", self.range_combo)
         self._fmt_form.setRowVisible(self.range_combo, self.range_combo.count() > 1)
 
@@ -301,17 +306,28 @@ class ExportDialog(StyledDialog):
         self.alpha_format_combo.addItem(
             "OpenEXR Sequence (32-bit Float Linear RGBA)", "exr_rgba_sequence"
         )
+        self.alpha_format_combo.setToolTip(
+            "ProRes 4444 is best for NLE timelines; OpenEXR is best for VFX/Nuke/Fusion."
+        )
         self._adv_form.addRow("RGBA format:", self.alpha_format_combo)
 
         self.quality_combo = QComboBox(self)
         self.quality_combo.addItem("Soft Matte (Final Quality)", "final")
         self.quality_combo.addItem("Fast Binary (Draft)", "draft")
         self.quality_combo.setCurrentIndex(1 if default_quality == "draft" else 0)
+        self.quality_combo.setToolTip(
+            "Soft Matte preserves smooth hair and semi-transparent edges; "
+            "Fast Binary exports crisp tracking masks quickly."
+        )
         self._adv_form.addRow("Mask quality:", self.quality_combo)
 
         self.alpha_mode_combo = QComboBox(self)
         self.alpha_mode_combo.addItem("Premultiplied (DaVinci Resolve default)", "premultiplied")
         self.alpha_mode_combo.addItem("Straight (Un-multiplied)", "straight")
+        self.alpha_mode_combo.setToolTip(
+            "Premultiplied is recommended for DaVinci Resolve / Fusion. "
+            "Straight is recommended for After Effects / Premiere."
+        )
         self._adv_form.addRow("Alpha mode:", self.alpha_mode_combo)
 
         self.defringe_check = QCheckBox("Remove edge color spill (De-fringe)", self)
@@ -328,6 +344,10 @@ class ExportDialog(StyledDialog):
         scope_default_idx = self.layer_scope_combo.findData(default_layer_scope)
         if scope_default_idx >= 0:
             self.layer_scope_combo.setCurrentIndex(scope_default_idx)
+        self.layer_scope_combo.setToolTip(
+            "Export only the active layer, combine all visible layers into one matte, "
+            "or render each visible layer as its own file."
+        )
         self._adv_form.addRow("Layers:", self.layer_scope_combo)
 
         self.queue_mode_combo = QComboBox(self)
@@ -338,6 +358,10 @@ class ExportDialog(StyledDialog):
         )
         if queue_default_idx >= 0:
             self.queue_mode_combo.setCurrentIndex(queue_default_idx)
+        self.queue_mode_combo.setToolTip(
+            "Matte + Export runs soft-alpha refinement before exporting in the Render Queue. "
+            "Export Only uses existing masks/mattes."
+        )
         self._adv_form.addRow("Queue mode:", self.queue_mode_combo)
 
         self.advanced_container.setVisible(False)
@@ -408,6 +432,11 @@ class ExportDialog(StyledDialog):
         self.layer_scope_combo.currentIndexChanged.connect(self._refresh_estimates)
         self.dest_edit.textChanged.connect(self._refresh_estimates)
 
+        self.setTabOrder(self.preset_combo, self.range_combo)
+        self.setTabOrder(self.range_combo, self.dest_edit)
+        self.setTabOrder(self.dest_edit, self.browse_btn)
+        self.setTabOrder(self.browse_btn, self.export_btn)
+        self.setTabOrder(self.export_btn, self.cancel_btn)
         self._on_format_changed()
 
     def _on_advanced_toggled(self, expanded: bool) -> None:
@@ -564,7 +593,10 @@ class ExportDialog(StyledDialog):
             self.export_btn.setEnabled(False)
             return
         except Exception as exc:
-            self.space_banner.setText(f"⚠ {exc}")
+            logging.getLogger(__name__).warning("Export space estimate failed: %s", exc)
+            self.space_banner.setText(
+                "⚠ Could not estimate disk space for this destination. Check folder permissions."
+            )
             _set_space_callout("warning")
             self.export_btn.setEnabled(False)
             return
@@ -622,7 +654,7 @@ class ExportDialog(StyledDialog):
         dest = Path(self.dest_edit.text().strip())
         try:
             if dest.resolve() == self._source_path.resolve():
-                self.last_error = "Destination cannot overwrite the source video (FR-M04)."
+                self.last_error = "Destination cannot overwrite the source video."
                 show_warning(self, "Invalid Destination", self.last_error)
                 return False
         except OSError:

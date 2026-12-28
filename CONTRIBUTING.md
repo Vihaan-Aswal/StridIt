@@ -18,6 +18,8 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
 # pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 
 # 3. Install StridIt + dev/test tools + timm
+#    (Includes all non-PyTorch transitive runtime deps for EdgeTAM & MatAnyone-E:
+#     omegaconf, Pillow, tqdm, imageio, requests, huggingface-hub, iopath.)
 pip install -e ".[dev]" timm
 
 # 4. (Optional — needed only for real-GPU tracking/matting or PyInstaller builds)

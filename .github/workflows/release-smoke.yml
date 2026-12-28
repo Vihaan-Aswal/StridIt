@@ -59,6 +59,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Add-Content -Path $env:GITHUB_PATH -Value $scripts
 
+      - name: Verify vendor runtime imports (EdgeTAM & MatAnyone-E)
+        run: pytest tests/unit/test_vendor_imports.py -q
+
       - name: Generate assets and THIRD_PARTY_LICENSES.txt
         shell: pwsh
         run: |

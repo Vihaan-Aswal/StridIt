@@ -191,4 +191,9 @@ def format_error_for_user(error: VmtError) -> str:
         return "Cancelled."
     if error.code is ErrorCode.E_BAD_INPUT:
         return f"Invalid input: {error.detail}"
-    return f"An unexpected error occurred: {error.detail}"
+    if "timed out" in error.detail.lower():
+        return "The operation timed out. Please try again."
+    return (
+        "An unexpected error occurred. Check Help → Open Logs Folder or "
+        "Help → Copy Diagnostics for details."
+    )

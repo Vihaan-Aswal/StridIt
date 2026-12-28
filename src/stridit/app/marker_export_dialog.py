@@ -148,6 +148,12 @@ class MarkerExportDialog(StyledDialog):
         for check in (self.scene_cuts_check, self.flicker_check, self.locked_check):
             check.toggled.connect(self._refresh_count)
         self._refresh_count()
+        self.setTabOrder(self.format_combo, self.scene_cuts_check)
+        self.setTabOrder(self.scene_cuts_check, self.flicker_check)
+        self.setTabOrder(self.flicker_check, self.locked_check)
+        self.setTabOrder(self.locked_check, self.footer.confirm_btn)
+        if self.footer.cancel_btn is not None:
+            self.setTabOrder(self.footer.confirm_btn, self.footer.cancel_btn)
 
     def selected_format(self) -> MarkerExportFormat:
         """Return ``"edl"`` or ``"xml"`` for the current combo selection."""

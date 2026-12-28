@@ -109,6 +109,8 @@ class ShortcutsDialog(StyledDialog):
         )
         self.footer.confirmed.connect(self.accept)
         layout.addWidget(self.footer)
+        self.setTabOrder(self.search_edit, self._scroll)
+        self.setTabOrder(self._scroll, self.footer.confirm_btn)
 
         self._populate_rows(SHORTCUT_ENTRIES)
 

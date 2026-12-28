@@ -103,6 +103,7 @@ class AboutDialog(StyledDialog):
         )
         self.footer.confirmed.connect(self.accept)
         layout.addWidget(self.footer)
+        self.setTabOrder(self.licenses_view, self.footer.confirm_btn)
 
     @staticmethod
     def _load_notices_text() -> str:

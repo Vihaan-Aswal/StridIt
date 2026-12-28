@@ -8,10 +8,12 @@ SHA-256 digests (E-M11 / requirements.lock) and raises ``ModelMissingError``
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import logging
 import os
+import shutil
 import sys
 import threading
 import time
@@ -25,7 +27,7 @@ from typing import Any, Literal
 
 from stridit.core.atomic import replace_with_retry
 from stridit.core.config import load_config
-from stridit.core.errors import BadInputError, CancelledError, ModelMissingError
+from stridit.core.errors import BadInputError, CancelledError, DiskFullError, ModelMissingError
 from stridit.core.identity import (
     APP_NAME,
     APP_VERSION,
@@ -313,6 +315,20 @@ def download_model_weights(
     partial_path = target_dir / f"{spec.filename}.partial"
 
     attempts = max(1, int(max_retries))
+    # Preflight free disk space for real downloads (with 64 MiB headroom).
+    if spec.size_bytes > 0 and url_override is None:
+        existing_pre = partial_path.stat().st_size if partial_path.is_file() else 0
+        needed = max(spec.size_bytes - existing_pre, 0) + 64 * 1024 * 1024
+        try:
+            free_bytes = shutil.disk_usage(target_dir).free
+        except OSError:
+            free_bytes = needed
+        if free_bytes < needed:
+            raise DiskFullError(
+                f"Not enough free disk space to download '{model_name}' "
+                f"(need ~{needed // (1024 * 1024)} MB, {free_bytes // (1024 * 1024)} MB free)."
+            )
+
     last_os_err: OSError | None = None
     stream_sha: str | None = None
     for attempt in range(1, attempts + 1):
@@ -385,6 +401,11 @@ def download_model_weights(
         except CancelledError:
             raise
         except OSError as exc:
+            if exc.errno == errno.ENOSPC:
+                raise DiskFullError(
+                    "Not enough free disk space to download AI model weights. "
+                    "Free up disk space and try again."
+                ) from exc
             last_os_err = exc
             if attempt < attempts and (cancel_event is None or not cancel_event.is_set()):
                 logger.warning(

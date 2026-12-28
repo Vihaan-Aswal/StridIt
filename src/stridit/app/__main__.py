@@ -1,4 +1,4 @@
-"""GUI entry point: ``python -m stridit`` (M0-11, FR-Y09, v1.0.0)."""
+"""GUI entry point: ``python -m stridit``."""
 
 from __future__ import annotations
 
@@ -99,12 +99,13 @@ def main(argv: list[str] | None = None) -> int:
 
     cfg = load_config()
     configure_logging(cfg)
+    will_show_first_run = should_show_first_run(cfg)
     try:
-        window = MainWindow(config=cfg)
+        window = MainWindow(config=cfg, check_models_on_startup=not will_show_first_run)
         install_gui_excepthook(window)
         window.show()
 
-        if should_show_first_run(cfg):
+        if will_show_first_run:
 
             def _save_first_run_before_download() -> None:
                 updated_pre = dlg.result_config()

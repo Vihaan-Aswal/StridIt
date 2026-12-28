@@ -39,10 +39,7 @@ def test_portable_config_resolution_and_env_precedence(
     assert resolve_portable_data_root(exe_dir) == abs_target
 
     # When frozen without env override, get_data_root() uses portable.json
-    from stridit.core.identity import LEGACY_DATA_DIR_ENV_VAR
-
     monkeypatch.delenv(DATA_DIR_ENV_VAR, raising=False)
-    monkeypatch.delenv(LEGACY_DATA_DIR_ENV_VAR, raising=False)
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(exe_dir / "app.exe"))
     assert get_data_root() == abs_target
@@ -172,11 +169,15 @@ def test_settings_model_manager_and_diagnostics_ui(
         data_root_free_gb=25.0,
         power_source="ac",
     )
-    dlg = SettingsDialog(config=AppConfig(), hardware=hw, data_root=tmp_path / "data")
+    dlg = SettingsDialog(
+        config=AppConfig(keep_session_for_resume=True),
+        hardware=hw,
+        data_root=tmp_path / "data",
+    )
     try:
         dlg.detail_combo.setCurrentIndex(1)
         dlg.autosave_spin.setValue(90)
-        dlg.keep_session_check.setChecked(True)
+        assert not hasattr(dlg, "keep_session_check")
         assert not hasattr(dlg, "models_dir_edit")
         updated = dlg.result_config()
         assert updated.matting_budget_mp == 0.94
