@@ -1,0 +1,58 @@
+name: Dependabot Auto-Merge
+
+on:
+  pull_request_target:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
+
+permissions: {}
+
+jobs:
+  auto-merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    if: >-
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]'
+    steps:
+      - name: Fetch Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@v3
+        with:
+          github-token: "${{ secrets.GITHUB_TOKEN }}"
+
+      - name: Enable auto-merge for safe patch and minor updates
+        if: >-
+          (steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
+           steps.metadata.outputs.update-type == 'version-update:semver-minor') &&
+          (steps.metadata.outputs.package-ecosystem == 'github-actions' ||
+           steps.metadata.outputs.package-ecosystem == 'pip') &&
+          steps.metadata.outputs.maintainer-changes != 'true'
+        run: gh pr merge --auto --squash "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Summarize skipped auto-merge
+        if: >-
+          !((steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
+             steps.metadata.outputs.update-type == 'version-update:semver-minor') &&
+            (steps.metadata.outputs.package-ecosystem == 'github-actions' ||
+             steps.metadata.outputs.package-ecosystem == 'pip') &&
+            steps.metadata.outputs.maintainer-changes != 'true')
+        run: |
+          {
+            echo "### Dependabot Auto-Merge Skipped"
+            echo ""
+            echo "- Ecosystem: \`${{ steps.metadata.outputs.package-ecosystem }}\`"
+            echo "- Update type: \`${{ steps.metadata.outputs.update-type }}\`"
+            echo "- Maintainer changes: \`${{ steps.metadata.outputs.maintainer-changes }}\`"
+            echo ""
+            echo "Manual review required before merging."
+          } >> "$GITHUB_STEP_SUMMARY"
