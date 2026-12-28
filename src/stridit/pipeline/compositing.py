@@ -44,8 +44,11 @@ def combine_alphas(
     for alpha in alphas:
         if alpha is None:
             continue
-        combined = alpha if combined is None else np.maximum(combined, alpha)
-    return None if combined is None else np.ascontiguousarray(combined, dtype=np.uint8)
+        if combined is None:
+            combined = np.ascontiguousarray(alpha, dtype=np.uint8).copy()
+        else:
+            np.maximum(combined, alpha, out=combined)
+    return combined
 
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
@@ -169,10 +172,14 @@ def _gamma_lut(gamma_q: int) -> NDArray[np.uint8]:
     return np.clip(np.round(y * 255.0), 0.0, 255.0).astype(np.uint8)
 
 
-def _morph_kernel(radius_px: float) -> NDArray[np.uint8]:
-    r = max(1, int(round(abs(radius_px))))
+@functools.lru_cache(maxsize=64)
+def _morph_kernel_cached(r: int) -> NDArray[np.uint8]:
     k = 2 * r + 1
     return np.asarray(cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)), dtype=np.uint8)
+
+
+def _morph_kernel(radius_px: float) -> NDArray[np.uint8]:
+    return _morph_kernel_cached(max(1, int(round(abs(radius_px)))))
 
 
 def apply_edge_finishing_f32(
@@ -183,22 +190,69 @@ def apply_edge_finishing_f32(
     gamma: float = 1.0,
 ) -> NDArray[np.float32]:
     """Apply Choke -> Feather -> Gamma in float32, returning ``[0.0, 1.0]`` ``(H, W)``."""
-    out = alpha_u8.astype(np.float32) * (1.0 / 255.0)
-    if abs(choke_px) > 1e-4:
+    src_u8 = alpha_u8
+    do_choke = abs(choke_px) > 1e-4
+    do_feather = feather_px > 1e-4
+    do_gamma = abs(gamma - 1.0) > 1e-4
+    if not do_choke and not do_feather and not do_gamma:
+        if src_u8.dtype == np.float32:
+            return np.ascontiguousarray(np.clip(src_u8, 0.0, 1.0), dtype=np.float32)
+        return np.ascontiguousarray(src_u8.astype(np.float32) * (1.0 / 255.0), dtype=np.float32)
+
+    if src_u8.dtype == np.uint8 and do_choke:
         kernel = _morph_kernel(choke_px)
-        if choke_px > 0.0:
-            out = np.asarray(cv2.dilate(out, kernel), dtype=np.float32)
-        else:
-            out = np.asarray(cv2.erode(out, kernel), dtype=np.float32)
-    if feather_px > 1e-4:
-        sigma = max(0.1, float(feather_px) * 0.5)
+        src_u8 = np.asarray(
+            cv2.dilate(src_u8, kernel) if choke_px > 0.0 else cv2.erode(src_u8, kernel),
+            dtype=np.uint8,
+        )
+        do_choke = False
+
+    h, w = src_u8.shape[:2]
+    sigma = max(0.1, float(feather_px) * 0.5) if do_feather else 0.0
+    pad = (int(round(abs(choke_px))) if do_choke else 0) + (
+        int(np.ceil(3.0 * sigma)) + 2 if do_feather else 0
+    )
+    use_roi = False
+    x0, y0, x1, y1 = 0, 0, w, h
+    if src_u8.dtype == np.uint8 and h > 32 and w > 32 and not do_choke:
+        bx, by, bw, bh = cv2.boundingRect(src_u8)
+        if bw == 0 or bh == 0:
+            return np.zeros((h, w), dtype=np.float32)
+        rx0 = max(0, bx - pad)
+        ry0 = max(0, by - pad)
+        rx1 = min(w, bx + bw + pad)
+        ry1 = min(h, by + bh + pad)
+        if (rx1 - rx0) * (ry1 - ry0) < int(0.85 * h * w):
+            x0, y0, x1, y1 = rx0, ry0, rx1, ry1
+            use_roi = True
+
+    work = src_u8[y0:y1, x0:x1] if use_roi else src_u8
+    out = work.astype(np.float32) * (1.0 / 255.0)
+    if do_choke:
+        kernel = _morph_kernel(choke_px)
+        out = np.asarray(
+            cv2.dilate(out, kernel) if choke_px > 0.0 else cv2.erode(out, kernel),
+            dtype=np.float32,
+        )
+    if do_feather:
         out = np.asarray(
             cv2.GaussianBlur(out, (0, 0), sigmaX=sigma, sigmaY=sigma), dtype=np.float32
         )
-    if abs(gamma - 1.0) > 1e-4:
+    if do_gamma:
         g = max(MATTE_GAMMA_MIN, min(MATTE_GAMMA_MAX, float(gamma)))
-        out = np.power(np.clip(out, 0.0, 1.0), 1.0 / g).astype(np.float32)
-    return np.ascontiguousarray(np.clip(out, 0.0, 1.0), dtype=np.float32)
+        inv_g = 1.0 / g
+        np.clip(out, 0.0, 1.0, out=out)
+        mid = (out > 0.0) & (out < 1.0)
+        if np.any(mid):
+            out[mid] = np.power(out[mid], inv_g, dtype=np.float32)
+    else:
+        np.clip(out, 0.0, 1.0, out=out)
+
+    if use_roi:
+        full = np.zeros((h, w), dtype=np.float32)
+        full[y0:y1, x0:x1] = out
+        return full
+    return np.ascontiguousarray(out, dtype=np.float32)
 
 
 def apply_edge_finishing_u8(
@@ -273,12 +327,15 @@ def srgb_to_linear_f32(rgb: NDArray[Any]) -> NDArray[np.float32]:
         0.0,
         1.0,
     )
-    linear = np.where(
-        c <= 0.04045,
-        c / 12.92,
-        np.power((c + 0.055) / 1.055, 2.4),
-    )
-    return np.ascontiguousarray(np.clip(linear, 0.0, 1.0), dtype=np.float32)
+    linear = np.empty_like(c, dtype=np.float32)
+    hi = c > 0.04045
+    lo = ~hi
+    if np.any(lo):
+        linear[lo] = c[lo] / np.float32(12.92)
+    if np.any(hi):
+        linear[hi] = np.power((c[hi] + np.float32(0.055)) / np.float32(1.055), np.float32(2.4))
+    np.clip(linear, 0.0, 1.0, out=linear)
+    return np.ascontiguousarray(linear, dtype=np.float32)
 
 
 def _blur_fusion_step(
@@ -287,6 +344,8 @@ def _blur_fusion_step(
     fg_f: NDArray[np.float32],
     bg_f: NDArray[np.float32],
     radius: int,
+    *,
+    compute_bg: bool = True,
 ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
     """One blur-fusion pass estimating foreground & background colors via O(1) box blur."""
     k = max(3, 2 * radius + 1)
@@ -295,15 +354,21 @@ def _blur_fusion_step(
 
     blur_a = np.asarray(cv2.blur(alpha_f, (k, k)), dtype=np.float32)[:, :, None]
     blur_fa = np.asarray(cv2.blur(fg_f * a3, (k, k)), dtype=np.float32)
-    f_blur = blur_fa / np.maximum(blur_a, 1e-4)
+    f_blur = blur_fa / np.maximum(blur_a, np.float32(1e-4))
 
-    blur_inv_a = np.asarray(cv2.blur(1.0 - alpha_f, (k, k)), dtype=np.float32)[:, :, None]
+    blur_inv_a = np.float32(1.0) - blur_a
     blur_ba = np.asarray(cv2.blur(bg_f * inv_a3, (k, k)), dtype=np.float32)
-    b_blur = blur_ba / np.maximum(blur_inv_a, 1e-4)
+    b_blur = blur_ba / np.maximum(blur_inv_a, np.float32(1e-4))
 
     residual = img_f - a3 * f_blur - inv_a3 * b_blur
-    fg_est = np.clip(f_blur + a3 * residual, 0.0, 1.0).astype(np.float32)
-    bg_est = np.clip(b_blur + inv_a3 * residual, 0.0, 1.0).astype(np.float32)
+    fg_est: NDArray[np.float32] = f_blur.astype(np.float32, copy=False)
+    fg_est += a3 * residual
+    np.clip(fg_est, 0.0, 1.0, out=fg_est)
+    if not compute_bg:
+        return fg_est, fg_est
+    bg_est: NDArray[np.float32] = b_blur.astype(np.float32, copy=False)
+    bg_est += inv_a3 * residual
+    np.clip(bg_est, 0.0, 1.0, out=bg_est)
     return fg_est, bg_est
 
 
@@ -353,7 +418,7 @@ def estimate_foreground_rgb(
         r_c = max(3, int(round(r_coarse * s)))
         r_f = max(1, int(round(r_fine * s)))
         fg_c, bg_c = _blur_fusion_step(img_s, a_s, img_s, img_s, r_c)
-        fg_s, _ = _blur_fusion_step(img_s, a_s, fg_c, bg_c, r_f)
+        fg_s, _ = _blur_fusion_step(img_s, a_s, fg_c, bg_c, r_f, compute_bg=False)
         fg_s_u8 = np.clip(np.round(fg_s * 255.0), 0.0, 255.0).astype(np.uint8)
         fg_up_u8 = np.asarray(
             cv2.resize(fg_s_u8, (w, h), interpolation=cv2.INTER_LINEAR), dtype=np.uint8
@@ -365,7 +430,7 @@ def estimate_foreground_rgb(
     img_f = rgb_u8.astype(np.float32) * (1.0 / 255.0)
     a_clamped = np.clip(a_f, 0.0, 1.0)
     fg_c, bg_c = _blur_fusion_step(img_f, a_clamped, img_f, img_f, r_coarse)
-    fg_fine, _ = _blur_fusion_step(img_f, a_clamped, fg_c, bg_c, r_fine)
+    fg_fine, _ = _blur_fusion_step(img_f, a_clamped, fg_c, bg_c, r_fine, compute_bg=False)
     out = rgb_u8.copy()
     out[semi] = np.clip(np.round(fg_fine[semi] * 255.0), 0.0, 255.0).astype(np.uint8)
     return out
@@ -419,20 +484,20 @@ def estimate_foreground_rgb_f32(
         r_c = max(3, int(round(r_coarse * s)))
         r_f = max(1, int(round(r_fine * s)))
         fg_c, bg_c = _blur_fusion_step(img_s, a_s, img_s, img_s, r_c)
-        fg_s, _ = _blur_fusion_step(img_s, a_s, fg_c, bg_c, r_f)
+        fg_s, _ = _blur_fusion_step(img_s, a_s, fg_c, bg_c, r_f, compute_bg=False)
         fg_up = np.asarray(
             cv2.resize(fg_s, (w, h), interpolation=cv2.INTER_LINEAR), dtype=np.float32
         )
-        out = img_f.copy()
-        out[semi] = fg_up[semi]
-        return np.ascontiguousarray(np.clip(out, 0.0, 1.0), dtype=np.float32)
+        img_f[semi] = fg_up[semi]
+        np.clip(img_f, 0.0, 1.0, out=img_f)
+        return np.ascontiguousarray(img_f, dtype=np.float32)
 
     a_clamped = np.clip(a_f, 0.0, 1.0)
     fg_c, bg_c = _blur_fusion_step(img_f, a_clamped, img_f, img_f, r_coarse)
-    fg_fine, _ = _blur_fusion_step(img_f, a_clamped, fg_c, bg_c, r_fine)
-    out = img_f.copy()
-    out[semi] = fg_fine[semi]
-    return np.ascontiguousarray(np.clip(out, 0.0, 1.0), dtype=np.float32)
+    fg_fine, _ = _blur_fusion_step(img_f, a_clamped, fg_c, bg_c, r_fine, compute_bg=False)
+    img_f[semi] = fg_fine[semi]
+    np.clip(img_f, 0.0, 1.0, out=img_f)
+    return np.ascontiguousarray(img_f, dtype=np.float32)
 
 
 def apply_alpha_mode_rgba(
@@ -446,11 +511,14 @@ def apply_alpha_mode_rgba(
     h, w = rgb_u8.shape[:2]
     rgba = np.empty((h, w, 4), dtype=np.uint8)
     if alpha_mode == "premultiplied":
-        rgb_pm = np.round(rgb_u8.astype(np.float32) * a[:, :, None])
-        rgba[:, :, :3] = np.clip(rgb_pm, 0.0, 255.0).astype(np.uint8)
+        tmp = rgb_u8.astype(np.float32)
+        tmp *= a[:, :, None]
+        np.rint(tmp, out=tmp)
+        np.clip(tmp, 0.0, 255.0, out=tmp)
+        rgba[:, :, :3] = tmp.astype(np.uint8)
     else:
         rgba[:, :, :3] = rgb_u8
-    rgba[:, :, 3] = np.clip(np.round(a * 255.0), 0.0, 255.0).astype(np.uint8)
+    rgba[:, :, 3] = np.clip(np.rint(a * np.float32(255.0)), 0.0, 255.0).astype(np.uint8)
     return rgba
 
 
@@ -464,12 +532,16 @@ def apply_alpha_mode_rgba16(
     a = np.clip(alpha_f32, 0.0, 1.0).astype(np.float32, copy=False)
     h, w = rgb_u8.shape[:2]
     rgba = np.empty((h, w, 4), dtype=np.uint16)
-    rgb16 = rgb_u8.astype(np.float32) * 257.0
     if alpha_mode == "premultiplied":
-        rgba[:, :, :3] = np.clip(np.round(rgb16 * a[:, :, None]), 0.0, 65535.0).astype(np.uint16)
+        tmp = rgb_u8.astype(np.float32)
+        tmp *= np.float32(257.0)
+        tmp *= a[:, :, None]
+        np.rint(tmp, out=tmp)
+        np.clip(tmp, 0.0, 65535.0, out=tmp)
+        rgba[:, :, :3] = tmp.astype(np.uint16)
     else:
-        rgba[:, :, :3] = np.clip(np.round(rgb16), 0.0, 65535.0).astype(np.uint16)
-    rgba[:, :, 3] = np.clip(np.round(a * 65535.0), 0.0, 65535.0).astype(np.uint16)
+        rgba[:, :, :3] = rgb_u8.astype(np.uint16) * np.uint16(257)
+    rgba[:, :, 3] = np.clip(np.rint(a * np.float32(65535.0)), 0.0, 65535.0).astype(np.uint16)
     return rgba
 
 
@@ -508,23 +580,36 @@ def pack_gbrapf32le(
         raise BadInputError(
             f"alpha_f32 shape {alpha.shape} must match rgb spatial shape {rgb.shape[:2]}"
         )
-    rgb_f = np.maximum(
-        np.nan_to_num(rgb.astype(np.float32, copy=False), nan=0.0, posinf=0.0, neginf=0.0),
-        np.float32(0.0),
-    )
-    a_c = np.clip(
-        np.nan_to_num(alpha.astype(np.float32, copy=False), nan=0.0, posinf=1.0, neginf=0.0),
-        0.0,
-        1.0,
-    )
+    h, w = rgb.shape[:2]
+    planes = np.empty((4, h, w), dtype="<f4")
+    # Write sanitized alpha into plane 3 first.
+    np.copyto(planes[3], alpha, casting="unsafe")
+    np.nan_to_num(planes[3], copy=False, nan=0.0, posinf=1.0, neginf=0.0)
+    np.clip(planes[3], 0.0, 1.0, out=planes[3])
+    a_c = planes[3]
+
+    # Copy sanitized RGB directly into planar G, B, R order (no np.stack / full copy).
+    for dst_idx, src_idx in ((0, 1), (1, 2), (2, 0)):
+        np.copyto(planes[dst_idx], rgb[:, :, src_idx], casting="unsafe")
+        np.nan_to_num(planes[dst_idx], copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+        np.maximum(planes[dst_idx], np.float32(0.0), out=planes[dst_idx])
+
     if alpha_mode == "premultiplied":
-        feed = np.where(a_c[:, :, None] > 0.0, rgb_f, np.float32(0.0)).astype(
-            np.float32, copy=False
-        )
+        zero_mask = a_c <= 0.0
+        if np.any(zero_mask):
+            planes[0, zero_mask] = 0.0
+            planes[1, zero_mask] = 0.0
+            planes[2, zero_mask] = 0.0
     else:
-        feed = np.zeros_like(rgb_f)
-        mask = a_c >= _STRAIGHT_EXR_ALPHA_FLOOR
-        if np.any(mask):
-            feed[mask] = rgb_f[mask] / a_c[mask][:, None]
-    planes = np.stack([feed[:, :, 1], feed[:, :, 2], feed[:, :, 0], a_c]).astype("<f4")
-    return np.ascontiguousarray(planes).tobytes()
+        valid = a_c >= _STRAIGHT_EXR_ALPHA_FLOOR
+        inv_valid = ~valid
+        if np.any(inv_valid):
+            planes[0, inv_valid] = 0.0
+            planes[1, inv_valid] = 0.0
+            planes[2, inv_valid] = 0.0
+        if np.any(valid):
+            inv_a = np.float32(1.0) / a_c[valid]
+            planes[0, valid] *= inv_a
+            planes[1, valid] *= inv_a
+            planes[2, valid] *= inv_a
+    return planes.tobytes()

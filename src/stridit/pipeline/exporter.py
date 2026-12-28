@@ -366,6 +366,7 @@ class ExportSession:
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
+            bufsize=4 * 1024 * 1024,
             creationflags=windows_creationflags(),
         )
         self._stderr_thread = threading.Thread(
