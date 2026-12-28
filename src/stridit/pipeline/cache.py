@@ -6,7 +6,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Hashable
 from dataclasses import dataclass
-from typing import Generic, TypeVar
+from typing import TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -40,7 +40,7 @@ def compute_proxy_cache_budget_bytes(
     return max(min_bytes, min(max_bytes, raw))
 
 
-class FrameCache(Generic[K]):
+class FrameCache[K: Hashable]:
     """Thread-safe, byte-budgeted LRU cache for decoded video frames (M1-06, NFR-M2).
 
     Evicts least-recently-used entries before inserting so ``used_bytes`` never

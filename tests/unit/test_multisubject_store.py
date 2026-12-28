@@ -72,8 +72,10 @@ def test_obj1_vs2_mask_alpha_lock_isolation(tmp_path: Path) -> None:
     # Locked guard is per-object: ai write to locked obj1 rejected, obj2 unaffected.
     assert store.put_mask(0, _mask(0), key_flag="ai", obj_id=1) is False
     assert store.put_mask(0, _mask(0), key_flag="ai", obj_id=2) is True
-    assert np.array_equal(store.get_mask(0, obj_id=1), _mask(255))
-    assert np.array_equal(store.get_mask(0, obj_id=2), _mask(0))
+    got1 = store.get_mask(0, obj_id=1)
+    got2 = store.get_mask(0, obj_id=2)
+    assert got1 is not None and np.array_equal(got1, _mask(255))
+    assert got2 is not None and np.array_equal(got2, _mask(0))
     assert store.get_key_flag(0) == "locked"
     assert store.get_key_flag(0, obj_id=2) == "ai"
     assert store.list_states(obj_id=1) == {0: "locked"}
@@ -162,7 +164,8 @@ def test_combined_alpha_union_math(tmp_path: Path) -> None:
     assert np.array_equal(combined, np.maximum(a1, a2))
     assert int(combined[0, 0]) == 100 and int(combined[8, 0]) == 200 and int(combined[20, 0]) == 0
     # Subset and missing frames.
-    assert np.array_equal(store.get_combined_alpha(0, [2]), a2)
+    combined_sub = store.get_combined_alpha(0, [2])
+    assert combined_sub is not None and np.array_equal(combined_sub, a2)
     assert store.get_combined_alpha(9, [1, 2]) is None
     # Binary-mask fallback when no soft alpha exists for an object.
     store.put_mask(5, _half_mask(), obj_id=3)
@@ -186,7 +189,8 @@ def test_legacy_v1_index_and_chunks_read_as_obj1(tmp_path: Path) -> None:
 
     reloaded = _store(tmp_path, "legacy")
     assert reloaded.get_key_flag(0) == "locked"
-    assert np.array_equal(reloaded.get_mask(0), _mask(255))
+    got_legacy = reloaded.get_mask(0)
+    assert got_legacy is not None and np.array_equal(got_legacy, _mask(255))
     assert reloaded.has_alpha(1) is True and int(reloaded.get_alpha(1)[0, 0]) == 120  # type: ignore[index]
     assert reloaded.list_obj_ids() == [1]
     # Saving after reload upgrades the index to v3 RLE while obj-1 chunks stay legacy-named.
@@ -365,7 +369,8 @@ def test_concurrent_multithread_rlock_stress(tmp_path: Path) -> None:
         assert store.get_mask(frame, obj_id=1) is None
     reloaded = _store(tmp_path, chunk_size=8)
     assert reloaded.list_obj_ids() == [1, 2]
-    assert np.array_equal(reloaded.get_mask(100, obj_id=2), _mask(255))
+    got_100 = reloaded.get_mask(100, obj_id=2)
+    assert got_100 is not None and np.array_equal(got_100, _mask(255))
 
 
 def test_mask_store_ignores_malformed_index_refs(tmp_path: Path) -> None:

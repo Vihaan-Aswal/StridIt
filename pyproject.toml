@@ -8,14 +8,14 @@ name = "stridit"
 version = "1.2.0"
 description = "StridIt — offline Windows desktop app for AI video masking (rotoscoping) and alpha matting"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 keywords = ["video-masking", "rotoscoping", "alpha-matting", "offline-ai", "pyside6", "vfx"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: Win32 (MS Windows)",
     "Intended Audience :: End Users/Desktop",
     "Operating System :: Microsoft :: Windows",
-    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
     "Topic :: Multimedia :: Video",
 ]
 dependencies = []
@@ -34,25 +34,69 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 norecursedirs = [".git", ".venv", ".stridit_dev", "build", "dist"]
-addopts = "-q"
+addopts = "-q -rs --strict-markers --strict-config"
+timeout = 60
+filterwarnings = [
+    "error::DeprecationWarning:stridit.*",
+    "error::RuntimeWarning:stridit.*",
+    "ignore::DeprecationWarning:torch.*",
+    "ignore::DeprecationWarning:timm.*",
+    "ignore::DeprecationWarning:hydra.*",
+    "ignore::DeprecationWarning:av.*",
+]
 markers = [
+    "unit: fast isolated unit tests",
+    "integration: integration tests across modules/workers/UI",
+    "serial_watchdog: UI stall watchdog tests (run standalone, never under xdist)",
+    "soak: concurrency and stability soak tests",
     "gpu: real-GPU integration tests (run serially)",
     "xdist_group: pytest-xdist worker grouping for serialized GPU tests",
-    "serial_watchdog: UI stall watchdog tests (run standalone, never under xdist)",
+    "requires_ffmpeg: tests requiring ffmpeg/ffprobe on PATH",
+    "requires_weights: tests requiring local AI model weights",
+    "slow: longer-running tests",
 ]
+
+[tool.coverage.run]
+source = ["stridit"]
+omit = [
+    "src/stridit/workers/tracker.py",
+    "src/stridit/workers/matting.py",
+    "src/stridit/workers/gpu.py",
+    "src/stridit/app/__main__.py",
+]
+
+[tool.coverage.report]
+skip_empty = true
+show_missing = true
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 src = ["src", "tests"]
 extend-exclude = [".stridit_dev"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
+select = [
+    "E",
+    "F",
+    "I",
+    "UP",
+    "B",
+    "SIM",
+    "S102",
+    "S105",
+    "S106",
+    "S307",
+    "S602",
+    "S605",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106"]
 
 [tool.mypy]
 strict = true
-python_version = "3.11"
+python_version = "3.12"
 mypy_path = "src"
 files = ["src", "tests"]
 exclude = ["^\\.stridit_dev/"]
