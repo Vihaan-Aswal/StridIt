@@ -1,4 +1,4 @@
-"""Shared pytest fixtures for VMT unit and integration tests.
+"""Shared pytest fixtures for StridIt unit and integration tests.
 
 Satisfies M0-13 (isolated STRIDIT_DATA_DIR, synthetic FFmpeg clip generator,
 subprocess kill hook, and UI-stall watchdog helper).
@@ -20,9 +20,25 @@ from pathlib import Path
 
 import pytest
 
+from stridit.core import paths as _stridit_paths
 from stridit.core.identity import DATA_DIR_ENV_VAR
 
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
 logger = logging.getLogger(__name__)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolate every test from the host STRIDIT_DATA_DIR and live Windows registry."""
+    isolated = tmp_path / "_isolated_data"
+    isolated.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv(DATA_DIR_ENV_VAR, str(isolated))
+
+    def _noop_reg_writer(_subkey: str, _values: dict[str, str | None]) -> bool:
+        return False
+
+    monkeypatch.setattr(_stridit_paths, "_default_winreg_writer", _noop_reg_writer)
 
 
 @pytest.fixture
@@ -32,6 +48,84 @@ def stridit_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     data_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv(DATA_DIR_ENV_VAR, str(data_dir))
     return data_dir
+
+
+def _generate_synthetic_mp4(
+    out_path: Path,
+    *,
+    width: int = 320,
+    height: int = 180,
+    fps: int = 24,
+    duration_sec: float = 1.0,
+    rotation_deg: int | None = None,
+) -> Path:
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        pytest.skip("ffmpeg not found on PATH; source scripts/dev_env.ps1")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
+    if rotation_deg is not None:
+        cmd.extend(["-display_rotation", str(rotation_deg)])
+    cmd.extend(
+        [
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc2=size={width}x{height}:rate={fps}:duration={duration_sec}",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-preset",
+            "ultrafast",
+        ]
+    )
+    if rotation_deg is not None:
+        cmd.extend(["-metadata:s:v:0", f"rotate={rotation_deg}"])
+    cmd.append(str(out_path))
+    res = subprocess.run(cmd, check=False, capture_output=True, text=True)
+    if res.returncode != 0 and rotation_deg is not None:
+        # Older FFmpeg builds reject -display_rotation on synthetic inputs; use side-data metadata.
+        fallback_cmd = [
+            ffmpeg,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc2=size={width}x{height}:rate={fps}:duration={duration_sec}",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-preset",
+            "ultrafast",
+            "-metadata:s:v:0",
+            f"rotate={rotation_deg}",
+            str(out_path),
+        ]
+        subprocess.run(fallback_cmd, check=True)
+    elif res.returncode != 0:
+        raise subprocess.CalledProcessError(res.returncode, cmd, res.stdout, res.stderr)
+    return out_path
+
+
+@pytest.fixture(scope="session")
+def synthetic_mp4_session(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Session-scoped 60-frame synthetic H.264 clip for fixture-free CI decoder tests."""
+    out = tmp_path_factory.mktemp("synth_clips") / "synth_60f.mp4"
+    return _generate_synthetic_mp4(out, width=320, height=180, fps=24, duration_sec=2.5)
+
+
+@pytest.fixture(scope="session")
+def synthetic_rot90_mp4_session(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Session-scoped 12-frame rotated (90 deg) synthetic H.264 clip for CI decoder tests."""
+    out = tmp_path_factory.mktemp("synth_rot") / "synth_rot90.mp4"
+    return _generate_synthetic_mp4(
+        out, width=320, height=180, fps=24, duration_sec=0.5, rotation_deg=90
+    )
 
 
 @pytest.fixture

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -149,7 +150,10 @@ def test_ti02_cancel_preserves_partial_for_resume(tmp_path: Path) -> None:
     try:
 
         def _on_prog(done: int, _total: int) -> None:
-            if done >= 65536:
+            if done == 0:
+                # Ensure the 50 ms progress throttle permits the first mid-stream callback.
+                time.sleep(0.06)
+            elif done >= 65536:
                 cancel_ev.set()
 
         with pytest.raises(CancelledError):

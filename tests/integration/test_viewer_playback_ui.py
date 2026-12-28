@@ -57,7 +57,8 @@ def test_ui_open_scrub_coalesce_playback_range_inspector_and_close(
     win.show()
     app.processEvents()
 
-    watchdog = UIStallWatchdog(warn_ms=50.0, violation_ms=100.0, poll_interval_sec=0.01)
+    violation_ms = float(os.environ.get("STRIDIT_WATCHDOG_VIOLATION_MS", "100.0"))
+    watchdog = UIStallWatchdog(warn_ms=50.0, violation_ms=violation_ms, poll_interval_sec=0.01)
     try:
         with watchdog:
             win.open_video(clip)

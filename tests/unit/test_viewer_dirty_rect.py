@@ -76,6 +76,7 @@ def test_dirty_rect_brush_drag_p95_under_8ms() -> None:
     viewer.set_frame(0, base_img, mask_u8=mask)
     stamp = make_brush_stamp(12.0, 0.8)
 
+    full_area = float(w * h)
     times_ms: list[float] = []
     for i in range(60):
         x0 = 200.0 + i * 8.0
@@ -90,10 +91,15 @@ def test_dirty_rect_brush_drag_p95_under_8ms() -> None:
             erase=False,
             stamp=stamp,
         )
+        assert roi is not None
+        rx0, ry0, rx1, ry1 = roi
+        roi_area = float(max(0, rx1 - rx0) * max(0, ry1 - ry0))
+        assert roi_area < 0.05 * full_area, f"Dirty ROI too large: {roi_area} >= 5% of {full_area}"
         viewer._rebuild_composite(dirty_roi=roi)
         times_ms.append((time.perf_counter() - t0) * 1000.0)
 
     p95 = float(np.percentile(times_ms, 95))
     max_ms = float(max(times_ms))
-    assert p95 < 8.0, f"Brush drag dirty-rect p95 {p95:.2f} ms >= 8.0 ms"
+    p95_limit = float(os.environ.get("STRIDIT_DIRTY_RECT_P95_MS", "8.0"))
+    assert p95 < p95_limit, f"Brush drag dirty-rect p95 {p95:.2f} ms >= {p95_limit:.2f} ms"
     assert max_ms < 100.0, f"Brush drag stall detected: {max_ms:.2f} ms"

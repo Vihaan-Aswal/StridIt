@@ -33,7 +33,7 @@ def test_ti01_portable_clean_removal_leaves_zero_artifacts(
     local_app_existed_before = local_app.exists()
     reg_existed_before = _reg_key_exists()
 
-    portable_dir = tmp_path / "VMT_portable_test"
+    portable_dir = tmp_path / "stridit_portable_test"
     data_dir = portable_dir / "data"
     portable_dir.mkdir(parents=True, exist_ok=True)
     (portable_dir / "portable.json").write_text(json.dumps({"data_dir": "data"}), encoding="utf-8")
