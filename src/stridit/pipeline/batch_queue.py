@@ -2,7 +2,7 @@
 
 Pure-Python queue model with zero PySide6/torch/worker imports so it can be
 unit-tested headlessly and driven by any executor implementation. Persistence
-reuses ``vmt.core.atomic.atomic_write_json`` (same-dir ``.partial`` + fsync +
+reuses ``stridit.core.atomic.atomic_write_json`` (same-dir ``.partial`` + fsync +
 ``os.replace`` with retry). All store mutations are thread-safe (``RLock``)
 and persisted atomically before returning.
 """

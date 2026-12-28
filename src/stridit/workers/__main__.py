@@ -37,20 +37,9 @@ def main(argv: list[str] | None = None) -> int:
         from stridit.workers.matting import MattingWorker
 
         return MattingWorker().run()
-    if role == "gpu":
-        from stridit.workers.gpu import GpuWorker
+    from stridit.workers.gpu import GpuWorker
 
-        return GpuWorker().run()
-
-    # Placeholder roles for remaining milestones that still speak handshake/heartbeat cleanly
-    from stridit.workers.base import WorkerBase
-
-    class _StubRoleWorker(WorkerBase):
-        pass
-
-    worker = _StubRoleWorker()
-    worker.role = role
-    return worker.run()
+    return GpuWorker().run()
 
 
 if __name__ == "__main__":

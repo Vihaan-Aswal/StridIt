@@ -1,1 +1,1 @@
-"""VMT performance tests (PB-01)."""
+"""StridIt performance tests."""

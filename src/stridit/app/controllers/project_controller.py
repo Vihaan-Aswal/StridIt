@@ -312,7 +312,7 @@ class ProjectController:
         *,
         relink_resolver: Callable[[VmtProject], Path | None] | None = None,
     ) -> bool:
-        """Load a ``.vmt.json`` project, relinking missing media if needed (M4-06, T-U05)."""
+        """Load a ``.stridit.json`` project, relinking missing media if needed."""
         try:
             proj = load_project(path)
         except VmtError as exc:
@@ -321,7 +321,7 @@ class ProjectController:
         return self._win._finish_load_project(proj, path, relink_resolver=relink_resolver)
 
     def load_project_file_async(self, path: Path) -> None:
-        """Parse ``.vmt.json`` off the Qt main thread before opening media (M4-06)."""
+        """Parse ``.stridit.json`` off the Qt main thread before opening media."""
         self._win.jobs_label.setText(f"Opening {path.name}…")
 
         def _bg() -> None:

@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest an improvement or workflow enhancement for StridIt
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or workflow need
+      description: Describe the editing, rotoscoping, or export workflow this would improve.
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: How should StridIt behave?
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Project constraints check
+      options:
+        - label: Works offline without telemetry or background network calls
+        - label: Fits within the 4 GB GPU VRAM budget (<= 3.2 GB NVML cap) if GPU-related

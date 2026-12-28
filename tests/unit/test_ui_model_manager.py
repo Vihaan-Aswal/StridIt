@@ -51,17 +51,17 @@ def _make_hw() -> HardwareReport:
 def test_diagnostics_redacts_d_drive_and_tracebacks() -> None:
     raw = (
         "Traceback (most recent call last):\n"
-        '  File "D:\\User-Vihaan\\Desktop\\Masking tool\\src\\vmt\\app\\main_window.py", line 10\n'
+        '  File "D:\\DevUser\\Desktop\\MyProject\\src\\stridit\\app\\main_window.py", line 10\n'
         "Opened C:\\Users\\alice\\Videos\\secret.mp4 and D:\\Clips\\raw_shot.mov\n"
         "Cache at .stridit_dev\\tmp\\work\n"
     )
     clean = sanitize_log_text(raw, include_media_paths=False)
-    assert "Vihaan" not in clean
+    assert "DevUser" not in clean
     assert "alice" not in clean
     assert "secret.mp4" not in clean
     assert "raw_shot.mov" not in clean
     assert 'File "<REDACTED_PATH>"' in clean
-    assert "D:\\Video Masking" not in clean
+    assert "MyProject" not in clean
 
 
 def test_diagnostics_pkg_version_fallback_without_dist_info(monkeypatch: Any) -> None:

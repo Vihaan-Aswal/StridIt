@@ -9,6 +9,8 @@ version = "1.2.0"
 description = "StridIt — offline Windows desktop app for AI video masking (rotoscoping) and alpha matting"
 readme = "README.md"
 requires-python = ">=3.12"
+license = { file = "LICENSE" }
+authors = [{ name = "Vihaan Aswal" }]
 keywords = ["video-masking", "rotoscoping", "alpha-matting", "offline-ai", "pyside6", "vfx"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
@@ -18,7 +20,34 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Multimedia :: Video",
 ]
-dependencies = []
+# Core non-PyTorch runtime dependencies only.
+# Install torch/torchvision (CUDA cu126 or CPU index) and timm separately
+# so `pip install -e .` never overwrites CUDA wheels with PyPI CPU torch.
+dependencies = [
+    "PySide6>=6.8,<7",
+    "numpy>=2.0,<3",
+    "opencv-python-headless>=4.10,<6",
+    "av>=14.0,<20",
+    "psutil>=6.0,<8",
+    "nvidia-ml-py>=12.0,<14",
+    "hydra-core>=1.3,<2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "ruff>=0.11,<1",
+    "mypy>=1.15,<3",
+    "pytest>=8.3,<10",
+    "pytest-xdist>=3.6,<4",
+    "pytest-timeout>=2.3,<3",
+    "pytest-cov>=6.0,<8",
+]
+build = [
+    "pyinstaller>=6.10,<7",
+    "hatchling>=1.25",
+    "editables>=0.5",
+    "setuptools>=68.0",
+]
 
 [project.urls]
 Homepage = "https://github.com/Vihaan-Aswal/StridIt"

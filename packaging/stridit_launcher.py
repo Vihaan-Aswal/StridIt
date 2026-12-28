@@ -1,7 +1,7 @@
-"""Unified PyInstaller frozen launcher for UI and worker roles (M6B-01, D-13, P-16, P-17).
+"""Unified PyInstaller frozen launcher for UI and worker roles.
 
 Lives outside ``src/stridit/app/`` so the UI package remains 100% free of
-``vmt.workers``, ``torch``, ``sam2``, and ``edgetam``.
+``stridit.workers``, ``torch``, ``sam2``, ``edgetam``, and ``matanyone_e``.
 """
 
 from __future__ import annotations

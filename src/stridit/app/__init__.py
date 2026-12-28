@@ -1,4 +1,5 @@
-"""StridIt Qt user-interface package (D-12, PB-01).
+"""StridIt Qt user-interface package.
 
-Must never import ``vmt.workers``, ``torch``, ``edgetam``, ``sam2``, or ``matanyone2``.
+Must never import ``stridit.workers``, ``torch``, ``edgetam``, ``sam2``,
+``matanyone2``, or ``matanyone_e``.
 """

@@ -15,14 +15,14 @@ dist/
 .coverage
 htmlcov/
 
-# Runtime / dev artifacts (must stay on D:\ per 14_Developer_Guide.md)
+# Runtime / dev artifacts
 logs/
 *.log
 *.log.*
 tmp/
 *.partial
 
-# Model weights & checkpoints (never commit per 14 §6)
+# Model weights & checkpoints (never commit)
 checkpoints/
 weights/
 *.pt
@@ -31,7 +31,7 @@ weights/
 *.onnx
 *.ckpt
 
-# Test footage & exported media (never commit per 14 §6)
+# Test footage & exported media (never commit)
 footage/
 *.mp4
 *.mov

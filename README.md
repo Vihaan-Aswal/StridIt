@@ -9,24 +9,26 @@
 
 **Free, offline, Windows desktop AI video rotoscoping and soft-alpha matting built for DaVinci Resolve and pro NLE workflows — engineered to run cleanly on 4 GB NVIDIA GPUs.**
 
-![StridIt 1.1.0 Workspace](docs/assets/stridit-workspace.png)
+![StridIt 1.2.0 Workspace](docs/assets/stridit-workspace.png)
 
 ---
 
 ## Features
 
 - **Multi-Subject Layers:** Track and matte multiple independent subjects in one project with per-layer colors, visibility, lock guards, cross-layer Undo/Redo, and `Active` / `Combined` / `Separate per Layer` exports.
-- **Draft Tracking + Final Soft Matting:** Powered by **EdgeTAM** (tracking with occlusion memory gating and 300-frame overlap handoff) and **MatAnyone-E** (crop-localized FP32 soft alpha matting with `Standard 0.42 MP`, `High Detail 0.94 MP`, and `Ultra 2.07 MP` tiers).
-- **Live Edge Finishing & De-fringing:** Non-destructive `Feather`, `Choke`, `Matte Gamma`, and 2-pass blur-fusion Foreground Color Decontamination with live viewer preview and full-resolution export baking.
-- **Pro NLE Exports:**
-  - **ProRes 422 HQ** (10-bit full-range grayscale external matte — DaVinci Resolve default)
-  - **ProRes 4444 RGBA** (`-alpha_bits 16`, Straight or Premultiplied)
-  - **16-bit PNG Sequence** (`gray16be`) & **8-bit PNG Sequence**
-  - **32-bit Float OpenEXR Sequence** (`ZIP16`, grayscale `grayf32le` or linear-light `gbrapf32le` RGBA)
-  - **FFV1 Lossless** & **H.264 Composite Preview** (with source audio stream-copied)
+- **Draft Tracking + Final Soft Matting:** Powered by **EdgeTAM** (tracking with occlusion memory gating and 300-frame overlap handoff) and **MatAnyone-E** (crop-localized FP32 soft alpha matting with `Fast 720p`, `Balanced 1080p`, and `Full Detail / Native` tiers).
+- **Live Edge Finishing & Matte QC:** Non-destructive `Feather`, `Choke`, `Gamma`, and 2-pass blur-fusion Foreground Color Decontamination (`De-fringe`), plus 7 QC backdrops (`Overlay`, `Outline`, `Alpha`, `Checker`, `Green`, `Magenta`, `Original`) and hold-`\` original peek.
+- **Smooth Navigation & Studio UI:** Two-finger touchpad panning and pinch-to-zoom, discrete mouse `Ctrl+Wheel` zoom, responsive 2-row zoomable timeline (`~338×` faster painting on 10k-frame clips), dark Swiss Cutout "S" installer, and `Reveal in Explorer` after export.
+- **Redesigned Export & Pro NLE Formats:**
+  - **Video** (default — matches source resolution, frame rate, color, and audio at maximum quality)
+  - **Transparent Video** (`ProRes 4444 RGBA`, 16-bit alpha, Straight or Premultiplied; 8-bit/16-bit PNG sequence; 32-bit float OpenEXR `ZIP16`)
+  - **Matte Only** (`ProRes 422 HQ` 10-bit full-range grayscale — DaVinci Resolve default; `FFV1` lossless; PNG/EXR matte sequences)
 - **Batch Render Queue:** Queue multiple `.stridit.json` (or legacy `.vmt.json`) projects for unattended overnight matting and export with crash-safe JSON persistence.
 - **Synchronized Audio Playback & Timeline Markers:** Bounded-RAM PyAV audio playback with `QAudioSink` A/V sync (`Ctrl+M` mute, volume slider) and CMX 3600 EDL / DaVinci Resolve XML marker export.
-- **100% Offline & User-Controlled Storage:** Zero telemetry, read-only source video guarantee, and 3-tier storage controls (App Data, AI Models, and Default Export folders configurable in First-Run Setup and `File -> Settings`).
+- **v1.2.0 Performance Core:** Pooled zero-copy shared-memory transfers (up to **7.6×** faster 1080p / **6.1×** faster 4K), `MaskStore v3` RLE indexing and split LRU caches (**2.0×** faster writes), **9–15×** faster `paste_alpha_to_full_frame`, concurrent worker shutdown (**2.1×** faster), and stat-cached model verification (**134×** faster repeats).
+- **100% Offline Inference & Zero Telemetry:** Only user-initiated one-time AI weight downloads connect to GitHub (HTTPS + SHA-256 verified). Read-only source video guarantee, with **App Data** and **Default Export** folders configurable in First-Run Setup and `File -> Settings` (AI weights always live inside `<data_root>\models`).
+
+![StridIt 1.2.0 Matte QC Backdrop and Edge Finishing](docs/assets/stridit-matte-qc.png)
 
 ---
 
@@ -47,14 +49,14 @@
    ```powershell
    Get-FileHash .\StridIt-1.2.0-win64-Setup.exe -Algorithm SHA256
    ```
-3. Run the installer (no administrator privileges required; installs under `%LOCALAPPDATA%\Programs\StridIt` by default and dynamically keeps App Data inside `<install_dir>\data`).
-4. On first launch, confirm your **App Data** and **Default Export** folders and download the AI weights via **AI Models...** (weights are stored automatically in `<data_root>\models`).
+3. Run the installer (no administrator privileges required; installs under `%LOCALAPPDATA%\Programs\StridIt` by default and keeps App Data inside `<install_dir>\data`).
+4. On first launch, confirm your **App Data** and **Default Export** folders and download the AI weights via **Help → Model Weights…** (weights are stored automatically in `<data_root>\models`).
 
 ### Option 2: Portable Mode (Self-Contained, Zero `C:\` Writes)
 - Because `StridIt-1.2.0-win64-portable.zip` (`2.75 GiB`, `2,947,579,746 B`, SHA-256 `287E2A1B35E0FDE1BBF115CDB9A760BF5270FA11108D510CE6969477A0028858`) exceeds GitHub Releases' `2.0 GiB` per-asset cap, it is not attached directly to the GitHub Release.
-- You can either install `StridIt-1.2.0-win64-Setup.exe` onto any folder/drive (no admin privileges required) or build a portable ZIP locally from source via `scripts\build_release.ps1 -CreateZip` (placing `portable.json` beside `StridIt.exe` keeps all sessions, logs, and settings inside the extracted folder).
+- You can either install `StridIt-1.2.0-win64-Setup.exe` onto any folder/drive (no admin privileges required) or build a portable ZIP locally from source via `packaging\build_release.ps1 -CreateZip` (placing `portable.json` beside `StridIt.exe` keeps all sessions, logs, and settings inside the extracted folder).
 
-> **Windows SmartScreen Note:** Because StridIt is a free, non-commercial open-source release without a commercial EV code-signing certificate, Windows SmartScreen may show *"Windows protected your PC"* on first run. Verify the SHA-256 checksum above, then click **More info -> Run anyway**.
+> **Windows SmartScreen Note:** Because StridIt is a free, non-commercial open-source release without a commercial EV code-signing certificate, Windows SmartScreen may show *"Windows protected your PC"* on first run. Verify the SHA-256 checksum above, then click **More info → Run anyway**.
 
 ---
 
@@ -63,32 +65,33 @@
 1. Open a video (`Ctrl+O`) or drag-and-drop it onto the window.
 2. Left-click on your subject to add a foreground prompt (right-click to exclude background), or press `R` for a bounding box.
 3. Press `T` to track across the clip (add additional subjects in the **Layers** panel if needed).
-4. Refine edges with `B` (Brush) / `E` (Eraser), adjust **Edge Finishing** in the Inspector, and click **Refine Matte (Final)** or **Refine All Layers**.
+4. Refine edges with `B` (Brush) / `E` (Eraser), adjust **Edge Finishing** in the Inspector, and click **Refine Matte** or **Refine All**.
 5. Press `Ctrl+E` to export or add the project to the **Render Queue**.
 
-See **[USER_GUIDE.md](USER_GUIDE.md)** for the full walkthrough, keyboard shortcuts, and troubleshooting.
+See **[USER_GUIDE.md](USER_GUIDE.md)** for the full walkthrough, keyboard shortcuts, NLE export guide, and troubleshooting.
 
-![StridIt Export Dialog](docs/assets/stridit-export.png)
+![StridIt 1.2.0 Export Dialog](docs/assets/stridit-export.png)
 
 ---
 
 ## Building From Source
 
 ```powershell
-# 1. Create virtual environment (Python 3.11+, tested on 3.15)
+# 1. Create virtual environment (Python 3.12+, tested on 3.12 & 3.15)
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
-# 2. Install StridIt and dependencies
-pip install -e .
-pip install PySide6 numpy opencv-python-headless av psutil nvidia-ml-py timm hydra-core
+# 2. Install PyTorch FIRST (CUDA 12.6 for GPU, or /whl/cpu for CPU-only)
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
 
-# 3. Run StridIt
+# 3. Install StridIt, dev tools, and timm
+pip install -e ".[dev]" timm
+
+# 4. Run StridIt
 python -m stridit
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for testing (`pytest`, `ruff`, `mypy --strict`) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the process/SHM architecture.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for pinned `EdgeTAM` / `MatAnyone-E` setup, testing (`pytest`, `ruff`, `mypy --strict`), and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the process/SHM architecture.
 
 ---
 
@@ -98,4 +101,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for testing (`pytest`, `ruff`, `mypy --st
 - **MatAnyone-E (AI matting engine):** **S-Lab License 1.0** (Copyright 2023 S-Lab) — **non-commercial use only**. Commercial use requires separate permission from S-Lab / NTU.
 - **EdgeTAM (AI tracker):** **Apache License 2.0**.
 - **FFmpeg / FFprobe (bundled standalone executables):** **GPL-3.0** — invoked strictly out-of-process via subprocess (never linked into StridIt's Python process). Source available at [ffmpeg.org](https://ffmpeg.org/) and [gyan.dev/ffmpeg/builds](https://www.gyan.dev/ffmpeg/builds/).
-- Full third-party notices are included in `THIRD_PARTY_LICENSES.txt` and `Help -> About StridIt & Licenses...`.
+- Full third-party notices are included in `THIRD_PARTY_LICENSES.txt` and `Help → About StridIt & Licenses…`.

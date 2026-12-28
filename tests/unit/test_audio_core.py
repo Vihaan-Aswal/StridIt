@@ -34,7 +34,7 @@ def _ffmpeg() -> str:
     try:
         return find_executable("ffmpeg")
     except FfmpegError:
-        pytest.skip("ffmpeg not found via bundled finder; source scripts/dev_env.ps1")
+        pytest.skip("ffmpeg not found on PATH or STRIDIT_FFMPEG_DIR")
 
 
 def _run_ffmpeg(args: list[str]) -> None:

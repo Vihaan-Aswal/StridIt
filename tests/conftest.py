@@ -61,7 +61,7 @@ def _generate_synthetic_mp4(
 ) -> Path:
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
-        pytest.skip("ffmpeg not found on PATH; source scripts/dev_env.ps1")
+        pytest.skip("ffmpeg not found on PATH or STRIDIT_FFMPEG_DIR")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         ffmpeg,
@@ -158,7 +158,7 @@ def synthetic_clip_factory(
     ) -> Path:
         ffmpeg = shutil.which("ffmpeg")
         if ffmpeg is None:
-            pytest.skip("ffmpeg not found on PATH; source scripts/dev_env.ps1")
+            pytest.skip("ffmpeg not found on PATH or STRIDIT_FFMPEG_DIR")
         out_path = tmp_path / name
         out_path.parent.mkdir(parents=True, exist_ok=True)
         cmd = [
