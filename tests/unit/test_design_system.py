@@ -214,6 +214,45 @@ def test_segmented_control_selection_and_signal() -> None:
     seg.close()
 
 
+def test_segmented_control_reserves_active_width_no_clipping() -> None:
+    app = _ensure_app()
+    from PySide6.QtGui import QFont, QFontMetrics
+
+    from stridit.app.inspector import InspectorPanel
+    from stridit.app.tools_panel import TopCanvasBar
+    from stridit.app.ui.tokens import FONT_UI_FAMILIES
+
+    active_font = QFont()
+    active_font.setFamilies(list(FONT_UI_FAMILIES))
+    active_font.setPixelSize(11)
+    active_font.setWeight(QFont.Weight.DemiBold)
+    fm = QFontMetrics(active_font)
+
+    bar = TopCanvasBar()
+    insp = InspectorPanel()
+    try:
+        src_btn = bar.qc_segmented.button("source")
+        assert src_btn is not None and src_btn.text() == "Original"
+        bar.show()
+        insp.show()
+        app.processEvents()
+        for seg in (bar.qc_segmented, insp.inspector_tabs):
+            for key, btn in seg.buttons().items():
+                text_w = max(fm.horizontalAdvance(btn.text()), fm.boundingRect(btn.text()).width())
+                w_before = btn.width()
+                assert w_before >= text_w + 12, (
+                    f"Segment {btn.text()!r} too narrow: {w_before} < {text_w + 12}"
+                )
+                seg.set_current(key, emit=False)
+                app.processEvents()
+                assert btn.width() == w_before, (
+                    f"Segment {btn.text()!r} width jittered: {w_before} -> {btn.width()}"
+                )
+    finally:
+        bar.close()
+        insp.close()
+
+
 def test_keycap_badge_and_sequence_tokenization() -> None:
     _ensure_app()
     from stridit.app.ui.primitives import KeycapBadge, KeycapSequence

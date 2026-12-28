@@ -109,9 +109,11 @@ class MatAnyoneEMatter:
                 cfg.model.pretrained_resnet = False
 
         with self._guard.guard_cuda_oom():
-            model = MatAnyoneE(cfg, single_object=True).to("cuda").float().eval()
-            weights = torch.load(str(ckpt_path), map_location="cuda")
+            model = MatAnyoneE(cfg, single_object=True)
+            weights = torch.load(str(ckpt_path), map_location="cpu")
             model.load_state_dict(weights, strict=True)
+            del weights
+            model = model.to("cuda").float().eval()
         self._model = model
 
     def run_chunk_shm(

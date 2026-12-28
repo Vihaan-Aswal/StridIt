@@ -95,7 +95,7 @@ def test_settings_dialog_storage_paths_title_no_mnemonic(tmp_path: Path) -> None
 
 
 def test_model_manager_disables_button_for_verified_weights(
-    tmp_path: Path, monkeypatch: Any
+    tmp_path: Path, stridit_data_dir: Path, monkeypatch: Any
 ) -> None:
     _qapp()
     fake_statuses = [
@@ -123,15 +123,21 @@ def test_model_manager_disables_button_for_verified_weights(
         lambda verify_hash=True: fake_statuses,
     )
     dlg = ModelManagerDialog(
-        config=AppConfig(models_dir=str(tmp_path / "models")),
+        config=AppConfig(),
         verify_on_open=False,
     )
     try:
-        assert (tmp_path / "models").is_dir()
+        assert (stridit_data_dir.resolve() / "models").is_dir()
         assert dlg.download_buttons["edgetam"].text() == "Verified"
         assert not dlg.download_buttons["edgetam"].isEnabled()
         assert dlg.download_buttons["matanyone_e"].text() == "Download / Resume"
         assert dlg.download_buttons["matanyone_e"].isEnabled()
+        assert dlg.download_progress.isTextVisible() is False
+        dlg._on_download_progress("edgetam", 15 * 1024**2, 100 * 1024**2)
+        status_txt = dlg.download_status_label.text()
+        assert "Subject Tracker (EdgeTAM)" in status_txt
+        assert "Downloading edgetam" not in status_txt
+        assert "15%" in status_txt
     finally:
         dlg.close()
 

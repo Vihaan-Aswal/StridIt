@@ -66,7 +66,6 @@ class SettingsDialog(StyledDialog):
         self._data_root = data_root
         self._on_clean_sessions = on_clean_sessions
         self._prefs = resolve_storage_preferences(
-            configured_models_dir=config.models_dir,
             configured_export_dir=config.default_export_dir,
         )
 
@@ -133,23 +132,6 @@ class SettingsDialog(StyledDialog):
         self.data_root_label.setWordWrap(True)
         self.data_root_label.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
         storage_form.addRow("", self.data_root_label)
-
-        models_row = QHBoxLayout()
-        self.models_dir_edit = QLineEdit(config.models_dir or "", content)
-        self.models_dir_edit.setPlaceholderText(str(data_root / "models"))
-        self.browse_models_btn = QPushButton("Browse…", content)
-        self.browse_models_btn.clicked.connect(self._on_browse_models)
-        self.reset_models_btn = QPushButton("Default", content)
-        self.reset_models_btn.setProperty("variant", "ghost")
-        self.reset_models_btn.clicked.connect(lambda: self.models_dir_edit.clear())
-        self.models_space_label = QLabel("", content)
-        self.models_space_label.setFont(mono)
-        self.models_space_label.setStyleSheet(f"color: {TEXT_MUTED};")
-        models_row.addWidget(self.models_dir_edit, stretch=1)
-        models_row.addWidget(self.browse_models_btn)
-        models_row.addWidget(self.reset_models_btn)
-        models_row.addWidget(self.models_space_label)
-        storage_form.addRow("AI Models Folder:", models_row)
 
         export_row = QHBoxLayout()
         self.export_dir_edit = QLineEdit(config.default_export_dir or "", content)
@@ -253,19 +235,14 @@ class SettingsDialog(StyledDialog):
         install_wheel_guard(self.detail_combo, self.autosave_spin)
 
         self.data_dir_edit.textChanged.connect(self._refresh_space_labels)
-        self.models_dir_edit.textChanged.connect(self._refresh_space_labels)
         self.export_dir_edit.textChanged.connect(self._refresh_space_labels)
         self._refresh_space_labels()
 
     def _refresh_space_labels(self) -> None:
         d_txt = self.data_dir_edit.text().strip()
-        m_txt = self.models_dir_edit.text().strip()
         e_txt = self.export_dir_edit.text().strip()
         self.data_space_label.setText(
             _format_free_space(Path(d_txt).expanduser() if d_txt else self._data_root)
-        )
-        self.models_space_label.setText(
-            _format_free_space(Path(m_txt).expanduser() if m_txt else (self._data_root / "models"))
         )
         self.export_space_label.setText(
             _format_free_space(
@@ -278,12 +255,6 @@ class SettingsDialog(StyledDialog):
         chosen = QFileDialog.getExistingDirectory(self, "Select App Data Folder", start_dir)
         if chosen:
             self.data_dir_edit.setText(chosen)
-
-    def _on_browse_models(self) -> None:
-        start_dir = self.models_dir_edit.text().strip() or str(self._data_root)
-        chosen = QFileDialog.getExistingDirectory(self, "Select AI Models Folder", start_dir)
-        if chosen:
-            self.models_dir_edit.setText(chosen)
 
     def _on_browse_export(self) -> None:
         start_dir = self.export_dir_edit.text().strip() or str(self._prefs.default_export_dir)
@@ -304,12 +275,11 @@ class SettingsDialog(StyledDialog):
 
     def result_config(self) -> AppConfig:
         """Return an updated ``AppConfig`` reflecting the dialog inputs."""
-        raw_models = self.models_dir_edit.text().strip()
         raw_export = self.export_dir_edit.text().strip()
         budget_mp = float(self.detail_combo.currentData())
         return replace(
             self._base_config,
-            models_dir=raw_models if raw_models else None,
+            models_dir=None,
             default_export_dir=raw_export if raw_export else None,
             keep_session_for_resume=self.keep_session_check.isChecked(),
             matting_engine="matanyone_e",

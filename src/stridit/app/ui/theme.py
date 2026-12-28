@@ -29,10 +29,13 @@ from stridit.app.ui.tokens import (
     RADIUS_SM,
     SEMANTIC_DANGER,
     SEMANTIC_DANGER_BG,
+    SEMANTIC_DANGER_BORDER,
     SEMANTIC_SUCCESS,
     SEMANTIC_SUCCESS_BG,
+    SEMANTIC_SUCCESS_BORDER,
     SEMANTIC_WARNING,
     SEMANTIC_WARNING_BG,
+    SEMANTIC_WARNING_BORDER,
     TEXT_DANGER,
     TEXT_MUTED,
     TEXT_PRIMARY,
@@ -252,14 +255,27 @@ QPushButton[variant="primary"]:disabled {{
 }}
 
 QPushButton[variant="danger"] {{
-    background-color: {SEMANTIC_DANGER_BG};
-    border-color: {SEMANTIC_DANGER};
+    background-color: {BG_ELEVATED};
+    border: 1px solid {SEMANTIC_DANGER_BORDER};
     color: {TEXT_DANGER};
 }}
 
 QPushButton[variant="danger"]:hover:enabled {{
-    background-color: {SEMANTIC_DANGER};
+    background-color: {SEMANTIC_DANGER_BG};
+    border-color: {SEMANTIC_DANGER};
     color: #FFFFFF;
+}}
+
+QPushButton[variant="danger"]:pressed:enabled {{
+    background-color: {SEMANTIC_DANGER};
+    border-color: {SEMANTIC_DANGER};
+    color: #FFFFFF;
+}}
+
+QPushButton[variant="danger"]:disabled {{
+    background-color: {BG_SURFACE};
+    border-color: {BORDER_SUBTLE};
+    color: {TEXT_MUTED};
 }}
 
 QPushButton[variant="ghost"], QToolButton[variant="ghost"],
@@ -300,10 +316,14 @@ QPushButton[variant="subtle"]:disabled, QToolButton[variant="subtle"]:disabled {
 }}
 
 QPushButton[stale="true"] {{
-    border: 1px solid {SEMANTIC_WARNING};
+    border: 1px solid {SEMANTIC_WARNING_BORDER};
     background-color: {SEMANTIC_WARNING_BG};
     color: {TEXT_WARNING};
     font-weight: 600;
+}}
+
+QPushButton[stale="true"]:hover:enabled {{
+    border-color: {SEMANTIC_WARNING};
 }}
 
 /* Inputs */
@@ -613,25 +633,28 @@ QStatusBar::item {{
 QLabel[callout="warning"] {{
     background-color: {SEMANTIC_WARNING_BG};
     color: {TEXT_WARNING};
-    border: 1px solid {SEMANTIC_WARNING};
+    border: 1px solid {SEMANTIC_WARNING_BORDER};
+    border-left: 3px solid {SEMANTIC_WARNING};
     border-radius: {RADIUS_SM}px;
-    padding: 4px 8px;
+    padding: 5px 10px;
 }}
 
 QLabel[callout="danger"] {{
     background-color: {SEMANTIC_DANGER_BG};
     color: {TEXT_DANGER};
-    border: 1px solid {SEMANTIC_DANGER};
+    border: 1px solid {SEMANTIC_DANGER_BORDER};
+    border-left: 3px solid {SEMANTIC_DANGER};
     border-radius: {RADIUS_SM}px;
-    padding: 4px 8px;
+    padding: 5px 10px;
 }}
 
 QLabel[callout="success"] {{
     background-color: {SEMANTIC_SUCCESS_BG};
     color: {TEXT_SUCCESS};
-    border: 1px solid {SEMANTIC_SUCCESS};
+    border: 1px solid {SEMANTIC_SUCCESS_BORDER};
+    border-left: 3px solid {SEMANTIC_SUCCESS};
     border-radius: {RADIUS_SM}px;
-    padding: 4px 8px;
+    padding: 5px 10px;
 }}
 
 QLabel[role="section-title"] {{

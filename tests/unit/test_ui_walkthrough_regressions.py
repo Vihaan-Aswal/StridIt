@@ -129,13 +129,13 @@ def test_sessions_dir_empty_after_normal_close(tmp_path: Path) -> None:
     assert remaining == []
 
 
-def test_model_manager_shows_models_folder_label(tmp_path: Path) -> None:
+def test_model_manager_shows_models_folder_label(stridit_data_dir: Path) -> None:
     _ensure_qapp()
-    cfg = AppConfig(models_dir=str(tmp_path / "custom_models"))
+    cfg = AppConfig()
     dlg = ModelManagerDialog(config=cfg, verify_on_open=False)
     try:
         assert "Models Folder:" in dlg.models_folder_label.text()
-        assert "custom_models" in dlg.models_folder_label.text()
+        assert str(stridit_data_dir.resolve() / "models") in dlg.models_folder_label.text()
     finally:
         dlg.close()
 

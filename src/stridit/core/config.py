@@ -69,8 +69,8 @@ class AppConfig:
     clip_meta_collapsed: bool | None = None
 
     def resolved_models_dir(self) -> Path:
-        """Return the resolved models directory path."""
-        return get_models_dir(self.models_dir)
+        """Return the resolved models directory path (always ``<data_root>\\models``)."""
+        return get_models_dir()
 
     def resolved_default_export_dir(self) -> Path:
         """Return the resolved default export directory path."""

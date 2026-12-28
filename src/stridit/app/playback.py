@@ -39,8 +39,21 @@ class PlaybackController(QObject):
 
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self._timer.setInterval(10)
+        self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._on_tick)
+
+    def _schedule_next_tick(self) -> None:
+        if not self._playing or self._frame_count <= 1:
+            return
+        frame_period_s = 1.0 / max(1.0, self._fps * abs(self._playback_rate))
+        if self._audio_clock_offset_frames() is not None:
+            delay_ms = max(1, min(10, int(round(frame_period_s * 500.0))))
+        else:
+            elapsed = max(0.0, time.perf_counter() - self._anchor_time)
+            next_idx = int(elapsed * self._fps * abs(self._playback_rate)) + 1
+            next_t = next_idx * frame_period_s
+            delay_ms = max(1, int(round((next_t - elapsed) * 1000.0)))
+        self._timer.start(delay_ms)
 
     @property
     def is_playing(self) -> bool:
@@ -163,7 +176,7 @@ class PlaybackController(QObject):
             self._start_audio()
         elif self._audio_player is not None:
             self._audio_player.pause()
-        self._timer.start()
+        self._schedule_next_tick()
         if not was_playing:
             self.playing_changed.emit(True)
 
@@ -234,6 +247,17 @@ class PlaybackController(QObject):
             offset = int(elapsed * self._fps * self._playback_rate)
         rel = (self._anchor_frame - lo + offset) % span
         target = lo + rel
+        if (
+            self._playback_rate > 0.0
+            and target < self._current_frame
+            and self._current_frame >= hi - 1
+            and target <= lo + 1
+        ):
+            self._anchor_time = time.perf_counter()
+            self._anchor_frame = target
+            if self._playback_rate == 1.0 and self._audio_player is not None:
+                self._audio_player.seek(target / self._fps)
         if target != self._current_frame:
             self._current_frame = target
             self.frame_requested.emit(target)
+        self._schedule_next_tick()

@@ -52,33 +52,64 @@ def _parse_rational(raw: Any) -> tuple[int, int]:
 def _probe_single_file(path: Path) -> FidelityTuple:
     if not path.is_file():
         raise BadInputError(f"Export output file does not exist: '{path}'")
-    res = run_tool(
-        "ffprobe",
-        [
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-count_frames",
-            "-show_streams",
-            "-show_format",
-            "-of",
-            "json",
-            "-i",
-            ffmpeg_path_arg(path),
-        ],
-        timeout_s=60.0,
-    )
-    if res.returncode != 0:
-        raise BadInputError(
-            f"ffprobe failed on '{path.name}': {tail_stderr(res.stderr, max_lines=5)}"
+
+    def _run_ffprobe(extra_args: list[str]) -> dict[str, Any]:
+        res = run_tool(
+            "ffprobe",
+            [
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                *extra_args,
+                "-show_streams",
+                "-show_format",
+                "-of",
+                "json",
+                "-i",
+                ffmpeg_path_arg(path),
+            ],
+            timeout_s=60.0,
         )
-    data = json.loads(res.stdout.decode("utf-8"))
+        if res.returncode != 0:
+            raise BadInputError(
+                f"ffprobe failed on '{path.name}': {tail_stderr(res.stderr, max_lines=5)}"
+            )
+        parsed: dict[str, Any] = json.loads(res.stdout.decode("utf-8"))
+        return parsed
+
+    data = _run_ffprobe([])
     streams = data.get("streams") or []
     fmt = data.get("format") or {}
     if not streams:
         raise BadInputError(f"No video stream in '{path.name}'")
     st = streams[0]
+
+    raw_count = st.get("nb_frames") or 0
+    try:
+        frame_count = int(raw_count)
+    except (TypeError, ValueError):
+        frame_count = 0
+    if frame_count <= 0:
+        pkt_data = _run_ffprobe(["-count_packets"])
+        pkt_streams = pkt_data.get("streams") or []
+        if pkt_streams:
+            st = pkt_streams[0]
+            fmt = pkt_data.get("format") or fmt
+            try:
+                frame_count = int(st.get("nb_read_packets") or st.get("nb_frames") or 0)
+            except (TypeError, ValueError):
+                frame_count = 0
+    if frame_count <= 0:
+        full_data = _run_ffprobe(["-count_frames"])
+        full_streams = full_data.get("streams") or []
+        if full_streams:
+            st = full_streams[0]
+            fmt = full_data.get("format") or fmt
+            try:
+                frame_count = int(st.get("nb_read_frames") or st.get("nb_frames") or 0)
+            except (TypeError, ValueError):
+                frame_count = 0
 
     coded_w = int(st.get("width") or 0)
     coded_h = int(st.get("height") or 0)
@@ -92,8 +123,6 @@ def _probe_single_file(path: Path) -> FidelityTuple:
     else:
         disp_w, disp_h = coded_w, coded_h
 
-    raw_count = st.get("nb_read_frames") or st.get("nb_frames") or 0
-    frame_count = int(raw_count)
     fps_num, fps_den = _parse_rational(st.get("r_frame_rate"))
 
     dur = 0.0

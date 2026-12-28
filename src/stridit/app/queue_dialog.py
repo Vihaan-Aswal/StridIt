@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
@@ -26,6 +26,7 @@ from stridit.app.ui.icons import make_icon
 from stridit.app.ui.primitives import Divider, StatusPill
 from stridit.app.ui.tokens import TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY
 from stridit.core.identity import APP_NAME
+from stridit.core.paths import reveal_in_explorer
 from stridit.pipeline.batch_queue import BatchJob
 from stridit.pipeline.presets import MATTE_PRESETS
 
@@ -332,6 +333,7 @@ class QueueDialog(StyledDialog):
         return target if target.exists() else None
 
     def _on_open_output(self) -> None:
-        target = self._output_dir(self._selected_job())
-        if target is not None:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+        job = self._selected_job()
+        if job is None or not job.output_paths:
+            return
+        reveal_in_explorer(Path(job.output_paths[0]))

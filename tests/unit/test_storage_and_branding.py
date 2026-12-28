@@ -26,6 +26,7 @@ from stridit.core.identity import (
     UI_EXECUTABLE_NAME,
 )
 from stridit.core.paths import (
+    build_reveal_command,
     resolve_storage_preferences,
     write_registry_storage_prefs,
 )
@@ -48,7 +49,7 @@ def _ensure_app() -> None:
 
 def test_stridit_identity_constants() -> None:
     assert APP_NAME == "StridIt"
-    assert APP_VERSION == "1.1.0"
+    assert APP_VERSION == "1.1.1"
     assert UI_EXECUTABLE_NAME == "StridIt.exe"
     assert PROJECT_FILE_EXTENSION == ".stridit.json"
     assert LEGACY_PROJECT_FILE_EXTENSION == ".vmt.json"
@@ -88,7 +89,8 @@ def test_storage_three_tier_resolution_and_registry_isolation(
     )
     assert prefs_port.tier == "portable"
     assert prefs_port.data_dir == (exe_dir / "data").resolve()
-    assert prefs_port.models_dir == (exe_dir / "models_custom").resolve()
+    # AI models always live inside <data_root>\models (legacy models_dir ignored)
+    assert prefs_port.models_dir == (exe_dir / "data" / "models").resolve()
     assert prefs_port.default_export_dir == (exe_dir / "exports_custom").resolve()
 
     # Tier 3: Installed mode via mocked HKCU registry
@@ -105,7 +107,7 @@ def test_storage_three_tier_resolution_and_registry_isolation(
     )
     assert prefs_inst.tier == "installed"
     assert prefs_inst.data_dir == reg_data.resolve()
-    assert prefs_inst.models_dir == reg_models.resolve()
+    assert prefs_inst.models_dir == (reg_data / "models").resolve()
     assert prefs_inst.default_export_dir == reg_exports.resolve()
 
     # Injectable registry writer test (never touches real HKCU)
@@ -118,7 +120,6 @@ def test_storage_three_tier_resolution_and_registry_isolation(
     assert (
         write_registry_storage_prefs(
             data_dir=str(reg_data),
-            models_dir=str(reg_models),
             default_export_dir=str(reg_exports),
             writer=_fake_writer,
         )
@@ -126,6 +127,7 @@ def test_storage_three_tier_resolution_and_registry_isolation(
     )
     assert written[0][0] == REGISTRY_KEY_PATH
     assert written[0][1]["DataDir"] == str(reg_data)
+    assert "ModelsDir" not in written[0][1]
 
 
 def test_legacy_vmt_project_read_and_stridit_save(tmp_path: Path) -> None:
@@ -184,3 +186,33 @@ def test_parse_startup_open_path(tmp_path: Path) -> None:
     assert parse_startup_open_path(["StridIt.exe", "--flag", str(clip)]) == clip.resolve()
     assert parse_startup_open_path(["StridIt.exe", "--smoke-launch"]) is None
     assert parse_startup_open_path(["StridIt.exe", str(tmp_path / "missing.mp4")]) is None
+
+
+def test_build_reveal_command_handles_spaces_and_dirs(tmp_path: Path) -> None:
+    import os
+
+    folder = tmp_path / "my exports folder"
+    folder.mkdir()
+    video = folder / "shot 01 final.mp4"
+    video.write_bytes(b"ok")
+
+    # Regular file with spaces: "/select," MUST be a separate arg so only the path is quoted
+    cmd_file = build_reveal_command(video)
+    assert cmd_file == ["explorer.exe", "/select,", os.path.normpath(str(video.resolve()))]
+
+    # Forward slashes are normalized to backslashes on Windows
+    fwd = Path(str(video).replace("\\", "/"))
+    assert build_reveal_command(fwd) == cmd_file
+
+    # Existing sequence directory opens the folder directly
+    assert build_reveal_command(folder) == [
+        "explorer.exe",
+        os.path.normpath(str(folder.resolve())),
+    ]
+
+    # Missing file falls back to its existing parent directory
+    missing = folder / "deleted.mp4"
+    assert build_reveal_command(missing) == [
+        "explorer.exe",
+        os.path.normpath(str(folder.resolve())),
+    ]

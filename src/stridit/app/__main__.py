@@ -112,7 +112,6 @@ def main(argv: list[str] | None = None) -> int:
                 if data_dir_pre is not None:
                     write_registry_storage_prefs(
                         data_dir=data_dir_pre,
-                        models_dir=updated_pre.models_dir,
                         default_export_dir=updated_pre.default_export_dir,
                     )
                 save_config(updated_pre)
@@ -130,7 +129,6 @@ def main(argv: list[str] | None = None) -> int:
                 if data_dir is not None:
                     write_registry_storage_prefs(
                         data_dir=data_dir,
-                        models_dir=updated.models_dir,
                         default_export_dir=updated.default_export_dir,
                     )
                 save_config(updated)

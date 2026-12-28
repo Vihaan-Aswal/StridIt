@@ -5,6 +5,7 @@ Satisfies M1-08, M3-07, M3-11, P-06, NFR-P3, and docs/07 §3.
 
 from __future__ import annotations
 
+import functools
 import math
 import time
 from collections.abc import Mapping
@@ -13,16 +14,19 @@ from typing import Literal
 import cv2
 import numpy as np
 from numpy.typing import NDArray
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
     QImage,
+    QInputDevice,
     QMouseEvent,
+    QNativeGestureEvent,
     QPainter,
     QPaintEvent,
     QPen,
     QPixmap,
+    QPolygonF,
     QResizeEvent,
     QShowEvent,
     QWheelEvent,
@@ -75,6 +79,25 @@ def _qimage_to_rgb_array(image: QImage) -> NDArray[np.uint8]:
     return np.ascontiguousarray(arr[:, : w * 3].reshape((h, w, 3)))
 
 
+_OUTLINE_KERNEL = np.ones((3, 3), dtype=np.uint8)
+_DIRTY_RECT_PAD_PX = 6
+
+
+@functools.lru_cache(maxsize=32)
+def _fill_overlay_lut(tint_rgb: tuple[int, int, int], w_fg: int) -> NDArray[np.uint8]:
+    """Cached ``(256, 1, 3)`` integer LUT matching the exact ``>> 8`` overlay blend."""
+    w_bg_full = 256 - w_fg
+    tint_u16 = np.array(tint_rgb, dtype=np.uint16)
+    lut = (
+        (
+            np.arange(256, dtype=np.uint16)[:, None] * np.uint16(w_bg_full)
+            + tint_u16[None, :] * np.uint16(w_fg)
+        )
+        >> 8
+    ).astype(np.uint8)
+    return np.ascontiguousarray(lut.reshape(256, 1, 3), dtype=np.uint8)
+
+
 def _compose_overlay_region(
     rgb: NDArray[np.uint8],
     mask: NDArray[np.uint8],
@@ -109,37 +132,14 @@ def _compose_overlay_region(
     if mode == "fill":
         sub_out[:] = sub_rgb
         w_fg = max(1, min(255, round(max(0.15, min(0.90, float(overlay_opacity))) * 256.0)))
-        w_bg_full = 256 - w_fg
-        full_fg = sub_mask == 255
-        if np.any(full_fg):
-            tint_u16 = np.array(tint_rgb, dtype=np.uint16)
-            if sub_out.flags.c_contiguous:
-                # LUT form of the per-element blend below (identical integer
-                # math per pixel); explicit indices avoid boolean-index
-                # gather/scatter over the full frame on the GUI thread.
-                lut = (
-                    (
-                        np.arange(256, dtype=np.uint16)[:, None] * np.uint16(w_bg_full)
-                        + tint_u16[None, :] * np.uint16(w_fg)
-                    )
-                    >> 8
-                ).astype(np.uint8)
-                flat = sub_out.reshape(-1, 3)
-                idx = np.flatnonzero(full_fg.ravel())
-                vals = flat[idx]
-                flat[idx] = np.stack(
-                    [lut[vals[:, 0], 0], lut[vals[:, 1], 1], lut[vals[:, 2], 2]], axis=1
-                )
-            else:
-                sub_out[full_fg] = (
-                    (
-                        sub_out[full_fg].astype(np.uint16) * np.uint16(w_bg_full)
-                        + tint_u16 * np.uint16(w_fg)
-                    )
-                    >> 8
-                ).astype(np.uint8)
-        semi = (sub_mask > 0) & (sub_mask < 255)
-        if np.any(semi):
+        full_fg_u8 = np.where(sub_mask == 255, np.uint8(255), np.uint8(0))
+        nz_full = cv2.countNonZero(full_fg_u8)
+        if nz_full > 0:
+            lut = _fill_overlay_lut(tint_rgb, w_fg)
+            tinted = cv2.LUT(sub_rgb, lut)
+            cv2.copyTo(tinted, full_fg_u8, sub_out)
+        if cv2.countNonZero(sub_mask) > nz_full:
+            semi = (sub_mask > 0) & (sub_mask < 255)
             tint_u16 = np.array(tint_rgb, dtype=np.uint16)
             w_t = (sub_mask[semi].astype(np.uint16)[:, None] * np.uint16(w_fg)) // np.uint16(255)
             w_bg = np.uint16(256) - w_t
@@ -156,11 +156,10 @@ def _compose_overlay_region(
         py1 = min(h, y1 + 1)
         pad_mask = mask[py0:py1, px0:px1]
         fg_u8 = (pad_mask > 127).astype(np.uint8) * np.uint8(255)
-        kernel = np.ones((3, 3), dtype=np.uint8)
-        eroded = cv2.erode(fg_u8, kernel, iterations=1)
-        edge_pad = (fg_u8 > 0) & (eroded == 0)
+        eroded = cv2.erode(fg_u8, _OUTLINE_KERNEL, iterations=1)
+        edge_pad = cv2.subtract(fg_u8, eroded)
         dy0, dx0 = y0 - py0, x0 - px0
-        edge = edge_pad[dy0 : dy0 + (y1 - y0), dx0 : dx0 + (x1 - x0)]
+        edge = edge_pad[dy0 : dy0 + (y1 - y0), dx0 : dx0 + (x1 - x0)] > 0
         sub_out[edge] = np.array([255, 220, 60], dtype=np.uint8)
         return
 
@@ -246,6 +245,9 @@ class ViewerWidget(QWidget):
         self._comp_mode: str = ""
         self._mask_u8: NDArray[np.uint8] | None = None
         self._composited: QImage | None = None
+        self._composited_pixmap: QPixmap | None = None
+        self._image_pixmap: QPixmap | None = None
+        self._last_cursor_rect: QRect | None = None
         self._current_index: int = -1
         self._fit_mode: bool = True
         self._zoom: float = 1.0
@@ -448,6 +450,34 @@ class ViewerWidget(QWidget):
         self._rebuild_composite()
         self.update()
 
+    def set_layer_view_state(
+        self,
+        layers: tuple[SubjectLayer, ...],
+        active_obj_id: int,
+        active_mask: NDArray[np.uint8] | None,
+        inactive_masks: Mapping[int, NDArray[np.uint8] | None],
+    ) -> None:
+        """Atomically update layer metadata, active mask, and inactive masks with one rebuild."""
+        self._view_layers = tuple(layers)
+        self._view_active_obj_id = resolve_active_obj_id(self._view_layers, active_obj_id)
+        active_layer = next(
+            (layer for layer in self._view_layers if layer.obj_id == self._view_active_obj_id),
+            None,
+        )
+        if active_layer is not None:
+            self._active_color_rgb = active_layer.color_rgb
+            self._edit_locked = bool(active_layer.locked)
+            self._locked_layer_name = active_layer.name if active_layer.locked else ""
+        self._inactive_masks = {
+            int(oid): mask for oid, mask in inactive_masks.items() if mask is not None
+        }
+        self._mask_u8 = active_mask.copy() if active_mask is not None else None
+        if active_mask is not None and self._show_unmasked_hint:
+            self._show_unmasked_hint = False
+        self._invalidate_inactive_overlay()
+        self._rebuild_composite()
+        self.update()
+
     def set_inactive_layer_masks(
         self, masks_by_obj: Mapping[int, NDArray[np.uint8] | None]
     ) -> None:
@@ -508,13 +538,18 @@ class ViewerWidget(QWidget):
                     cv2.resize(layer_mask, (w, h), interpolation=cv2.INTER_LINEAR),
                     dtype=np.uint8,
                 )
-            # ~38% blend weight scaled by mask alpha: distinguishable, subordinate.
-            weight = (layer_mask.astype(np.uint16) * np.uint16(97)) // np.uint16(255)
+            # Blend strictly inside each layer mask's tight bounding box.
+            bx, by, bw, bh = cv2.boundingRect(layer_mask)
+            if bw <= 0 or bh <= 0:
+                continue
+            sub_mask = layer_mask[by : by + bh, bx : bx + bw]
+            sub_out = out[by : by + bh, bx : bx + bw]
+            weight = (sub_mask.astype(np.uint16) * np.uint16(97)) // np.uint16(255)
             inv = np.uint16(255) - weight
             tint = np.array(color_rgb, dtype=np.uint16)
-            out = (
+            out[by : by + bh, bx : bx + bw] = (
                 (
-                    out.astype(np.uint16) * inv[:, :, None]
+                    sub_out.astype(np.uint16) * inv[:, :, None]
                     + tint * weight[:, :, None]
                     + np.uint16(127)
                 )
@@ -528,6 +563,7 @@ class ViewerWidget(QWidget):
     def _rebuild_composite(self, dirty_roi: DirtyRoi | None = None) -> None:
         if self._image is None or self._image.isNull():
             self._composited = None
+            self._composited_pixmap = None
             self._comp_buf = None
             self._comp_mode = ""
             self._invalidate_inactive_overlay()
@@ -538,6 +574,7 @@ class ViewerWidget(QWidget):
         has_inactive = mode in ("fill", "outline") and bool(self._visible_inactive_layers())
         if mode == "source" or (self._mask_u8 is None and not has_inactive):
             self._composited = self._image
+            self._composited_pixmap = None
             self._comp_buf = None
             self._comp_mode = mode
             return
@@ -566,8 +603,13 @@ class ViewerWidget(QWidget):
                 gamma=es.matte_gamma,
             )
         if es.defringe_enabled and dirty_roi is None and mode in ("green", "checkerboard"):
-            alpha_f32 = mask.astype(np.float32) * (1.0 / 255.0)
-            rgb = estimate_foreground_rgb(rgb, alpha_f32)
+            bx, by, bw, bh = cv2.boundingRect(mask)
+            if bw > 0 and bh > 0:
+                px0, py0 = max(0, bx - 4), max(0, by - 4)
+                px1, py1 = min(w, bx + bw + 4), min(h, by + bh + 4)
+                alpha_roi = mask[py0:py1, px0:px1].astype(np.float32) * (1.0 / 255.0)
+                rgb = rgb.copy()
+                rgb[py0:py1, px0:px1] = estimate_foreground_rgb(rgb[py0:py1, px0:px1], alpha_roi)
 
         channels = 4 if mode == "checkerboard" else 3
         need_alloc = (
@@ -601,6 +643,7 @@ class ViewerWidget(QWidget):
                 tint_rgb=self._active_color_rgb,
                 overlay_opacity=self._overlay_opacity,
             )
+        self._composited_pixmap = None
 
     def set_frame(
         self,
@@ -621,9 +664,9 @@ class ViewerWidget(QWidget):
             self._prompt_frame_index = index
         self._current_index = index
         self._image = image
-        self._base_rgb = _qimage_to_rgb_array(image) if not image.isNull() else None
-        self._comp_buf = None
-        self._comp_mode = ""
+        self._base_rgb = None
+        self._image_pixmap = None
+        self._composited_pixmap = None
         self._invalidate_inactive_overlay()
         if inactive_masks is not None:
             self._inactive_masks = {
@@ -673,6 +716,9 @@ class ViewerWidget(QWidget):
         self._mask_u8 = None
         self.empty_state.setVisible(True)
         self._composited = None
+        self._composited_pixmap = None
+        self._image_pixmap = None
+        self._last_cursor_rect = None
         self._points = []
         self._box = None
         self._prompt_frame_index = -1
@@ -822,10 +868,20 @@ class ViewerWidget(QWidget):
             else:
                 painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
-            img_to_draw = (
-                self._image if self._peek_original or self._composited is None else self._composited
+            use_raw = (
+                self._peek_original or self._composited is None or self._composited is self._image
             )
-            painter.drawImage(dst, img_to_draw)
+            pix: QPixmap | None
+            if use_raw:
+                if self._image_pixmap is None:
+                    self._image_pixmap = QPixmap.fromImage(self._image)
+                pix = self._image_pixmap
+            else:
+                if self._composited_pixmap is None and self._composited is not None:
+                    self._composited_pixmap = QPixmap.fromImage(self._composited)
+                pix = self._composited_pixmap
+            if pix is not None and not pix.isNull():
+                painter.drawPixmap(dst, pix, QRectF(pix.rect()))
 
             # Draw active box prompt or live drag box
             prompts_match = self._prompt_frame_index == self._current_index
@@ -848,18 +904,10 @@ class ViewerWidget(QWidget):
                     QColor(65, 220, 110) if self._prompt_stroke_label == 1 else QColor(235, 70, 70)
                 )
                 painter.setPen(QPen(s_col, 3.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-                for idx in range(len(self._prompt_stroke_pts) - 1):
-                    p0 = self._image_to_widget_point(
-                        self._prompt_stroke_pts[idx][0],
-                        self._prompt_stroke_pts[idx][1],
-                        dst,
-                    )
-                    p1 = self._image_to_widget_point(
-                        self._prompt_stroke_pts[idx + 1][0],
-                        self._prompt_stroke_pts[idx + 1][1],
-                        dst,
-                    )
-                    painter.drawLine(p0, p1)
+                poly = QPolygonF(
+                    [self._image_to_widget_point(px, py, dst) for px, py in self._prompt_stroke_pts]
+                )
+                painter.drawPolyline(poly)
 
             # Draw zoom-independent screen-space point prompts for current frame
             if prompts_match:
@@ -950,26 +998,80 @@ class ViewerWidget(QWidget):
         finally:
             painter.restore()
 
-    def wheelEvent(self, event: QWheelEvent) -> None:
-        delta = event.angleDelta().y()
-        if delta == 0:
+    def _zoom_at(self, factor: float, anchor: QPointF) -> None:
+        if factor <= 0.0:
             return
-        factor = 1.15 if delta > 0 else (1.0 / 1.15)
         if self.has_frame:
             old_zoom = self.effective_zoom
             new_zoom = max(MIN_ZOOM, min(MAX_ZOOM, old_zoom * factor))
-            cursor = event.position()
             center = QPointF(self.width() * 0.5, self.height() * 0.5)
-            rel = cursor - center - self._pan_offset
+            rel = anchor - center - self._pan_offset
             scale_ratio = new_zoom / max(1e-6, old_zoom)
             self._fit_mode = False
             self._zoom = new_zoom
-            self._pan_offset = cursor - center - rel * scale_ratio
+            self._pan_offset = anchor - center - rel * scale_ratio
             self.zoom_changed.emit(self._zoom)
-            self.zoom_state_changed.emit(self._zoom, False)
+            self._emit_zoom_state_if_changed()
             self.update()
         else:
             self.zoom_by(factor)
+
+    def _pan_by(self, dx: float, dy: float) -> None:
+        if dx == 0.0 and dy == 0.0:
+            return
+        if self._fit_mode:
+            self._zoom = self.effective_zoom
+            self._fit_mode = False
+            self._emit_zoom_state_if_changed()
+        self._pan_offset += QPointF(dx, dy)
+        self.update()
+
+    def event(self, event: QEvent) -> bool:
+        if (
+            event.type() == QEvent.Type.NativeGesture
+            and isinstance(event, QNativeGestureEvent)
+            and event.gestureType() == Qt.NativeGestureType.ZoomNativeGesture
+        ):
+            # Outward pinch (value > 0) zooms out; inward pinch (value < 0) zooms in.
+            val = max(-0.5, min(0.5, float(event.value())))
+            factor = math.exp(-val)
+            self._zoom_at(factor, event.position())
+            event.accept()
+            return True
+        return super().event(event)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        angle = event.angleDelta()
+        pixel = event.pixelDelta()
+        ctrl_held = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        is_touchpad = (
+            event.deviceType() == QInputDevice.DeviceType.TouchPad
+            or not pixel.isNull()
+            or event.phase() != Qt.ScrollPhase.NoScrollPhase
+            or (angle.y() != 0 and abs(angle.y()) < 120)
+        )
+
+        if ctrl_held:
+            delta = angle.y()
+            if delta == 0:
+                return
+            if is_touchpad:
+                # Synthesized Precision Touchpad pinch: outward (+delta) zooms out,
+                # inward (-delta) zooms in.
+                factor = math.exp(-max(-240, min(240, delta)) / 240.0)
+            else:
+                factor = 1.15 if delta > 0 else (1.0 / 1.15)
+            self._zoom_at(factor, event.position())
+            event.accept()
+            return
+
+        if not pixel.isNull():
+            dx, dy = float(pixel.x()), float(pixel.y())
+        else:
+            dx, dy = float(angle.x()) * 0.4, float(angle.y()) * 0.4
+        if bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier) and dx == 0.0 and dy != 0.0:
+            dx, dy = dy, 0.0
+        self._pan_by(dx, dy)
         event.accept()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -1047,6 +1149,32 @@ class ViewerWidget(QWidget):
 
         super().mousePressEvent(event)
 
+    def _cursor_widget_rect(self, img_pos: tuple[float, float] | None) -> QRect | None:
+        if img_pos is None or not self.has_frame:
+            return None
+        dst = self.target_rect()
+        wp = self._image_to_widget_point(img_pos[0], img_pos[1], dst)
+        r = max(2.0, (self._brush_size * 0.5) * self.effective_zoom) + _DIRTY_RECT_PAD_PX
+        return QRectF(wp.x() - r, wp.y() - r, r * 2.0, r * 2.0).toAlignedRect()
+
+    def _roi_widget_rect(self, roi: DirtyRoi | None) -> QRect | None:
+        if roi is None or not self.has_frame:
+            return None
+        dst = self.target_rect()
+        p0 = self._image_to_widget_point(float(roi[0]), float(roi[1]), dst)
+        p1 = self._image_to_widget_point(float(roi[2]), float(roi[3]), dst)
+        return (
+            QRectF(p0, p1)
+            .normalized()
+            .adjusted(
+                -_DIRTY_RECT_PAD_PX,
+                -_DIRTY_RECT_PAD_PX,
+                _DIRTY_RECT_PAD_PX,
+                _DIRTY_RECT_PAD_PX,
+            )
+            .toAlignedRect()
+        )
+
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._panning:
             delta = event.position() - self._last_mouse_pos
@@ -1082,7 +1210,16 @@ class ViewerWidget(QWidget):
                     )
             self._brush_last_pt = (ix, iy)
             self._rebuild_composite(dirty_roi=seg_roi)
-            self.update()
+            new_cur = self._cursor_widget_rect((ix, iy))
+            dirty = self._roi_widget_rect(seg_roi)
+            for part in (self._last_cursor_rect, new_cur):
+                if part is not None:
+                    dirty = part if dirty is None else dirty.united(part)
+            self._last_cursor_rect = new_cur
+            if dirty is not None:
+                self.update(dirty)
+            else:
+                self.update()
             event.accept()
             return
         if self._prompt_stroke_pts and coords is not None:
@@ -1097,11 +1234,25 @@ class ViewerWidget(QWidget):
             event.accept()
             return
         if self._tool_mode in ("brush", "eraser") and coords is not None:
+            old_cur = self._last_cursor_rect
             self._hover_image_pos = coords
-            self.update()
+            new_cur = self._cursor_widget_rect(coords)
+            self._last_cursor_rect = new_cur
+            dirty = old_cur if old_cur is not None else new_cur
+            if dirty is not None and new_cur is not None:
+                dirty = dirty.united(new_cur)
+            if dirty is not None:
+                self.update(dirty)
+            else:
+                self.update()
         elif self._hover_image_pos is not None:
+            old_cur = self._last_cursor_rect
             self._hover_image_pos = None
-            self.update()
+            self._last_cursor_rect = None
+            if old_cur is not None:
+                self.update(old_cur)
+            else:
+                self.update()
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event: QEvent) -> None:

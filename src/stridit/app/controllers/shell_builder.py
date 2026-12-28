@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import time
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -527,9 +528,15 @@ def handle_supervisor_event(win: MainWindow, role: str, msg: Message) -> None:
             elif win._mask_store.put_mask(fidx, mask_u8, key_flag="ai", obj_id=ev_obj_id):
                 win._mask_store.delete_alpha(fidx, obj_id=ev_obj_id)
         # Strip/preview track the active layer only (Stage 3B); other subjects
-        # are stored silently under their own obj_id.
+        # are stored silently under their own obj_id. Throttle 921 KB mask_u8
+        # signal payloads to ~9 Hz (110 ms) except for the displayed frame.
         if ev_obj_id == parse_obj_id(getattr(win, "_active_obj_id", 1)):
-            win._track_mask_sig.emit(run_id, fidx, mask_u8, area_px)
+            now_t = time.perf_counter()
+            last_emit_t = float(getattr(win, "_last_track_sig_emit_t", 0.0))
+            send_mask = fidx == win.playback.current_frame or (now_t - last_emit_t) >= 0.11
+            if send_mask:
+                setattr(win, "_last_track_sig_emit_t", now_t)  # noqa: B010
+            win._track_mask_sig.emit(run_id, fidx, mask_u8 if send_mask else None, area_px)
     elif msg.name == "progress":
         run_id = win._active_track_run_id
         if run_id is None or win._cancelling_track:

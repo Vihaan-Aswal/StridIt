@@ -10,7 +10,7 @@ from typing import Final
 APP_NAME: Final[str] = "StridIt"
 APP_SLUG: Final[str] = "stridit"
 APP_TITLE: Final[str] = "StridIt"
-APP_VERSION: Final[str] = "1.1.0"
+APP_VERSION: Final[str] = "1.1.1"
 NON_COMMERCIAL_NOTICE: Final[str] = "Non-commercial use only."
 
 DATA_DIR_NAME: Final[str] = "StridIt"

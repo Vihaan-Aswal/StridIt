@@ -150,7 +150,20 @@ class ProxyService:
 
         replace_with_retry(partial_path, final_path)
         self._proxy_file_path = final_path
-        self._proxy_decoder = FrameDecoder(final_path).open()
+        src_info = self._source_decoder.source_info
+        from dataclasses import replace as dc_replace
+
+        proxy_info = dc_replace(
+            src_info,
+            path=str(final_path),
+            coded_w=pw,
+            coded_h=ph,
+            display_w=pw,
+            display_h=ph,
+            rotation=0,
+            codec="mjpeg",
+        )
+        self._proxy_decoder = FrameDecoder(final_path, source_info=proxy_info).open()
         logger.info(
             "Built MJPEG proxy %s (%dx%d, %.2f MB)",
             final_path.name,

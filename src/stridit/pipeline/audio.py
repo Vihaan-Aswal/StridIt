@@ -17,6 +17,7 @@ resampled stereo ``int16`` at 48000 Hz regardless of the source values.
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import logging
 import math
@@ -77,7 +78,9 @@ class AudioTrackReader:
         self._stream: Any = None
         self._resampler: Any = None
         self._decode_iter: Any = None
-        self._pending: NDArray[np.int16] = _EMPTY_PCM.copy()
+        self._pending_chunks: collections.deque[NDArray[np.int16]] = collections.deque()
+        self._pending_offset = 0
+        self._pending_frames = 0
         self._info = AudioStreamInfo(False, 0, 0, 0.0, "")
         self._closed = False
         self._eof = False
@@ -130,7 +133,7 @@ class AudioTrackReader:
             self._container = container
             self._stream = stream
             self._resampler = av.AudioResampler(
-                format="s16p", layout="stereo", rate=TARGET_SAMPLE_RATE
+                format="s16", layout="stereo", rate=TARGET_SAMPLE_RATE
             )
             self._decode_iter = iter(container.decode(stream))
             self._info = AudioStreamInfo(
@@ -156,7 +159,7 @@ class AudioTrackReader:
         """Close the container and drop buffered PCM; idempotent, terminal."""
         self._closed = True
         self._decode_iter = None
-        self._pending = _EMPTY_PCM.copy()
+        self._clear_pending()
         if self._container is not None:
             try:
                 self._container.close()
@@ -193,12 +196,12 @@ class AudioTrackReader:
             target = self._info.duration_s if self._info.duration_s > 0.0 else 0.0
         else:
             target = min(val, self._info.duration_s) if self._info.duration_s > 0.0 else val
-        self._pending = _EMPTY_PCM.copy()
+        self._clear_pending()
         self._eof = False
         self._discard_until_s = target
         self._decode_cursor_s = None
         self._next_out_s = target
-        self._resampler = av.AudioResampler(format="s16p", layout="stereo", rate=TARGET_SAMPLE_RATE)
+        self._resampler = av.AudioResampler(format="s16", layout="stereo", rate=TARGET_SAMPLE_RATE)
         try:
             start_pts = int(self._stream.start_time or 0)
             offset = start_pts + int(round(target / self._stream_tb))
@@ -209,6 +212,11 @@ class AudioTrackReader:
             self._decode_iter = None
             self._eof = True
         return target
+
+    def _clear_pending(self) -> None:
+        self._pending_chunks.clear()
+        self._pending_offset = 0
+        self._pending_frames = 0
 
     def read_pcm(self, max_frames: int) -> NDArray[np.int16]:
         """Return up to ``max_frames`` frames of interleaved stereo int16 PCM.
@@ -223,14 +231,30 @@ class AudioTrackReader:
             raise ValueError(f"max_frames must be within 1..{MAX_READ_FRAMES}, got {max_frames}")
         if not self._info.has_audio or self._container is None:
             return _EMPTY_PCM.copy()
-        while self._pending.shape[0] < max_frames and not self._eof:
+        while self._pending_frames < max_frames and not self._eof:
             if not self._fill_one_chunk():
                 break
-        count = min(max_frames, self._pending.shape[0])
+        count = min(max_frames, self._pending_frames)
         if count == 0:
             return _EMPTY_PCM.copy()
-        out = np.ascontiguousarray(self._pending[:count])
-        self._pending = np.ascontiguousarray(self._pending[count:])
+        pieces: list[NDArray[np.int16]] = []
+        remaining = count
+        while remaining > 0 and self._pending_chunks:
+            head = self._pending_chunks[0]
+            avail = head.shape[0] - self._pending_offset
+            take = min(remaining, avail)
+            pieces.append(head[self._pending_offset : self._pending_offset + take])
+            self._pending_offset += take
+            remaining -= take
+            if self._pending_offset >= head.shape[0]:
+                self._pending_chunks.popleft()
+                self._pending_offset = 0
+        self._pending_frames -= count
+        out = (
+            np.ascontiguousarray(pieces[0])
+            if len(pieces) == 1
+            else np.ascontiguousarray(np.concatenate(pieces, axis=0))
+        )
         self._next_out_s += count / TARGET_SAMPLE_RATE
         return out
 
@@ -238,7 +262,7 @@ class AudioTrackReader:
         """Append one interleaved chunk, trimming samples before a seek target."""
         end_s = start_s + chunk.shape[0] / TARGET_SAMPLE_RATE
         if end_s <= self._discard_until_s + 1e-9:
-            if self._pending.shape[0] == 0:
+            if self._pending_frames == 0:
                 self._next_out_s = end_s
             return
         if start_s < self._discard_until_s:
@@ -247,31 +271,36 @@ class AudioTrackReader:
             start_s = self._discard_until_s
             if chunk.shape[0] == 0:
                 return
-        if self._pending.shape[0] == 0:
-            self._pending = chunk
+        if self._pending_frames == 0:
             self._next_out_s = start_s
-        else:
-            self._pending = np.concatenate((self._pending, chunk))
+        self._pending_chunks.append(chunk)
+        self._pending_frames += int(chunk.shape[0])
 
     def _consume_resampled(self, frames: Any, raw_pts_s: float | None) -> bool:
         """Append resampled ``frames`` to the pending buffer; True if any kept."""
         produced = False
         for frame in frames:
-            planar: NDArray[np.int16] = np.asarray(frame.to_ndarray(), dtype=np.int16)
-            if planar.ndim != 2 or planar.shape[1] == 0:
+            raw: NDArray[np.int16] = np.asarray(frame.to_ndarray(), dtype=np.int16)
+            if raw.ndim != 2 or raw.shape[1] == 0:
                 continue
-            if planar.shape[0] == 1:
-                interleaved = np.ascontiguousarray(np.repeat(planar.T, TARGET_CHANNELS, axis=1))
-            elif planar.shape[0] >= TARGET_CHANNELS:
-                interleaved = np.ascontiguousarray(planar[:TARGET_CHANNELS].T)
+            if (
+                raw.shape[0] == 1
+                and raw.shape[1] % TARGET_CHANNELS == 0
+                and not frame.format.is_planar
+            ):
+                interleaved = np.ascontiguousarray(raw.reshape(-1, TARGET_CHANNELS))
+            elif raw.shape[0] == 1:
+                interleaved = np.ascontiguousarray(np.repeat(raw.T, TARGET_CHANNELS, axis=1))
+            elif raw.shape[0] >= TARGET_CHANNELS:
+                interleaved = np.ascontiguousarray(raw[:TARGET_CHANNELS].T)
             else:
                 continue
             if self._decode_cursor_s is None:
                 self._decode_cursor_s = raw_pts_s if raw_pts_s is not None else self._next_out_s
             start_s = self._decode_cursor_s
-            before = self._pending.shape[0]
+            before = self._pending_frames
             self._append_chunk(interleaved, start_s)
-            produced = produced or self._pending.shape[0] > before
+            produced = produced or self._pending_frames > before
             self._decode_cursor_s = start_s + interleaved.shape[0] / TARGET_SAMPLE_RATE
         return produced
 

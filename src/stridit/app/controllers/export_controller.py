@@ -117,12 +117,10 @@ class ExportController:
                 oid for oid in visible_layer_obj_ids(self._win_layers()) if oid != active_oid
             )
             for oid in check_oids:
-                for fidx in mask_store.list_states(obj_id=oid):
-                    m = mask_store.get_mask(fidx, obj_id=oid)
-                    if m is not None and int(np.count_nonzero(m)) > 0:
-                        has_mattes = True
-                        break
-                if has_mattes:
+                if mask_store.has_any_mask(
+                    0, max(0, self._win.playback.frame_count - 1), obj_id=oid
+                ):
+                    has_mattes = True
                     break
         dlg = ExportDialog(
             self._win.current_source_info,
@@ -292,7 +290,8 @@ class ExportController:
             f_desc = FrameDescriptor.from_dict(f_res.payload)
             f_raw = read_shm_frame(f_desc)
             self._win.supervisor.send_command("media", "shm.ack", {"shm": f_desc.shm})
-            rgb_u8 = np.frombuffer(f_raw, dtype=np.uint8).reshape((f_desc.h, f_desc.w, 3)).copy()
+            rgb_view = np.frombuffer(f_raw, dtype=np.uint8).reshape((f_desc.h, f_desc.w, 3))
+            rgb_u8 = rgb_view.copy() if do_defringe else rgb_view
             if pfmt == "gbrapf32":
                 # Float EXR: decontaminate in float sRGB (crop-local), then EOTF
                 # to linear and pack with ffmpeg-premultiply compensation.
@@ -321,10 +320,17 @@ class ExportController:
                     rgb_u8, alpha_f32, alpha_mode=request.alpha_mode
                 ).tobytes()
             # composite (rgb24) over black
-            comp = np.clip(
-                np.round(rgb_u8.astype(np.float32) * alpha_f32[:, :, None]), 0.0, 255.0
-            ).astype(np.uint8)
-            return comp.tobytes()
+            if edge_full.is_alpha_identity:
+                comp_u8 = (
+                    (rgb_u8.astype(np.uint16) * alpha_u8[:, :, None] + np.uint16(127))
+                    // np.uint16(255)
+                ).astype(np.uint8)
+                return comp_u8.tobytes()
+            tmp_f = rgb_u8.astype(np.float32)
+            tmp_f *= alpha_f32[:, :, None]
+            np.rint(tmp_f, out=tmp_f)
+            np.clip(tmp_f, 0.0, 255.0, out=tmp_f)
+            return tmp_f.astype(np.uint8).tobytes()
 
         try:
             is_sequence_preset = (
@@ -456,20 +462,11 @@ class ExportController:
                 ):
                     store_ref = self._win._mask_store
                     for oid in matte_obj_ids:
-                        missing_alpha = [
-                            f
-                            for f in range(request.start_frame, end_f + 1)
-                            if not store_ref.has_alpha(f, obj_id=oid)
-                        ]
-                        if not missing_alpha:
-                            continue
-                        masks_map = store_ref.get_masks_in_range(
-                            missing_alpha[0], missing_alpha[-1], obj_id=oid
+                        alpha_set = set(store_ref.list_alpha_frames(obj_id=oid))
+                        nonzero_frames = store_ref.list_nonzero_mask_frames(
+                            request.start_frame, end_f, obj_id=oid
                         )
-                        if any(
-                            (m := masks_map.get(f)) is not None and int(np.count_nonzero(m)) > 0
-                            for f in missing_alpha
-                        ):
+                        if any(f not in alpha_set for f in nonzero_frames):
                             needs_matte = True
                             break
 
@@ -646,18 +643,23 @@ class ExportController:
 
                     with ShmSenderChannel(session.session_id, "export") as chan:
                         inflight_std: deque[tuple[int, Future[Message]]] = deque()
+                        last_prog_emit = 0.0
 
                         def _drain_std_one() -> None:
+                            nonlocal last_prog_emit
                             done_offset, fut = inflight_std.popleft()
                             ack_res = fut.result(timeout=15.0)
                             chan.ack(str(ack_res.payload["ack"]))
                             done = done_offset + 1
-                            elapsed = max(1e-6, time.perf_counter() - t0)
-                            eta_s = (elapsed / done) * (request.frame_count - done)
-                            ctx.report_progress(done, request.frame_count, eta_s=eta_s)
-                            self._win._export_progress_sig.emit(
-                                done, request.frame_count, f"ETA {eta_s:.1f}s"
-                            )
+                            now_p = time.perf_counter()
+                            if done == request.frame_count or (now_p - last_prog_emit) >= 0.065:
+                                last_prog_emit = now_p
+                                elapsed = max(1e-6, now_p - t0)
+                                eta_s = (elapsed / done) * (request.frame_count - done)
+                                ctx.report_progress(done, request.frame_count, eta_s=eta_s)
+                                self._win._export_progress_sig.emit(
+                                    done, request.frame_count, f"ETA {eta_s:.1f}s"
+                                )
 
                         for offset in range(request.frame_count):
                             ctx.check_cancelled()

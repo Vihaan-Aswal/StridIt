@@ -60,12 +60,14 @@ def compute_audio_time_s(
 
 
 class _PcmRingBuffer:
-    """Lock-protected bounded PCM byte ring (producer pushes, sink pulls)."""
+    """Lock-protected bounded O(1) circular PCM byte ring."""
 
     def __init__(self, capacity: int = MAX_RING_BYTES) -> None:
         self._capacity = capacity
         self._lock = threading.Lock()
-        self._buf = bytearray()
+        self._buf = bytearray(capacity)
+        self._head = 0
+        self._size = 0
         self._eof = False
 
     @property
@@ -75,12 +77,12 @@ class _PcmRingBuffer:
     @property
     def size(self) -> int:
         with self._lock:
-            return len(self._buf)
+            return self._size
 
     @property
     def free_bytes(self) -> int:
         with self._lock:
-            return self._capacity - len(self._buf)
+            return self._capacity - self._size
 
     @property
     def is_eof(self) -> bool:
@@ -90,10 +92,16 @@ class _PcmRingBuffer:
     def push(self, data: bytes) -> int:
         """Append up to the free capacity; return accepted byte count."""
         with self._lock:
-            room = self._capacity - len(self._buf)
+            room = self._capacity - self._size
             accepted = min(room, len(data))
             if accepted > 0:
-                self._buf.extend(data[:accepted])
+                tail = (self._head + self._size) % self._capacity
+                first = min(accepted, self._capacity - tail)
+                self._buf[tail : tail + first] = data[:first]
+                rem = accepted - first
+                if rem > 0:
+                    self._buf[0:rem] = data[first:accepted]
+                self._size += accepted
             return accepted
 
     def pop(self, max_bytes: int) -> bytes:
@@ -102,16 +110,22 @@ class _PcmRingBuffer:
 
     def pop_or_eof(self, max_bytes: int) -> tuple[bytes, bool]:
         with self._lock:
-            count = min(max_bytes, len(self._buf))
+            count = min(max_bytes, self._size)
             if count <= 0:
                 return b"", self._eof
-            out = bytes(self._buf[:count])
-            del self._buf[:count]
+            first = min(count, self._capacity - self._head)
+            if first == count:
+                out = bytes(self._buf[self._head : self._head + count])
+            else:
+                out = bytes(self._buf[self._head :]) + bytes(self._buf[0 : count - first])
+            self._head = (self._head + count) % self._capacity
+            self._size -= count
             return out, self._eof
 
     def clear(self) -> None:
         with self._lock:
-            self._buf.clear()
+            self._head = 0
+            self._size = 0
             self._eof = False
 
     def set_eof(self) -> None:
@@ -295,7 +309,7 @@ class AudioPlayer(QObject):
         into the new source, so exactly one generation owns the ring.
         """
         self.pause()
-        self._stop_producer()
+        self._stop_producer(join=False)
         self._closed = False
         self._ring.clear()
         src = Path(path)
@@ -324,7 +338,7 @@ class AudioPlayer(QObject):
     def unload(self) -> None:
         """Stop playback and the producer thread; drop the source."""
         self.pause()
-        self._stop_producer()
+        self._stop_producer(join=False)
         self._ring.clear()
         with self._state_lock:
             self._source_path = None
@@ -357,13 +371,13 @@ class AudioPlayer(QObject):
             self._producer_wake = None
             return thread, stop_event, wake_event
 
-    def _stop_producer(self) -> None:
+    def _stop_producer(self, *, join: bool = True) -> None:
         thread, stop_event, wake_event = self._invalidate_producer()
         if stop_event is not None:
             stop_event.set()
         if wake_event is not None:
             wake_event.set()
-        if thread is not None:
+        if join and thread is not None:
             # Bounded join (<= 0.5 s): on timeout the generation token has
             # already invalidated that producer, so it exits on its next
             # check without touching the ring or shared state again.

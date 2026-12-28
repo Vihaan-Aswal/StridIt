@@ -11,7 +11,6 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
-import subprocess
 import sys
 import threading
 from collections.abc import Callable
@@ -103,7 +102,7 @@ from stridit.core.identity import (
     PROJECT_FILE_EXTENSION,
 )
 from stridit.core.jobs import JobContext, JobManager, ThermalSlowdownMonitor
-from stridit.core.paths import write_registry_storage_prefs
+from stridit.core.paths import reveal_in_explorer, write_registry_storage_prefs
 from stridit.core.protocol import Message
 from stridit.core.supervisor import WorkerSupervisor
 from stridit.core.workspace import SessionHandle, WorkspaceManager
@@ -574,11 +573,20 @@ class MainWindow(QMainWindow):
             if active_layer is not None:
                 self.timeline_bar.set_active_layer(active_layer.name, active_layer.color_rgb)
             self.timeline_bar.strip.set_frame_states(self._strip_states)
-        if hasattr(self, "viewer_panel"):
-            self.viewer_panel.set_subject_layers(resolved_layers, resolved_active)
         if mark_dirty and self.current_source_info is not None:
             self._project_dirty = True
-        self._refresh_viewer_layers_current()
+        if hasattr(self, "viewer_panel"):
+            if self.viewer_panel.has_frame and self.viewer_panel.current_index >= 0:
+                idx = self.viewer_panel.current_index
+                active_mask = self._get_mask_for_display(idx, obj_id=self._active_obj_id)
+                inactive = self._collect_inactive_layer_masks(idx)
+                pts, box = self._frame_prompts.get(idx, ([], None))
+                self.viewer_panel.set_layer_view_state(
+                    resolved_layers, resolved_active, active_mask, inactive
+                )
+                self.viewer_panel.set_prompts(pts, box, frame_index=idx)
+            else:
+                self.viewer_panel.set_subject_layers(resolved_layers, resolved_active)
 
     def _get_mask_for_display(self, index: int, *, obj_id: int) -> NDArray[np.uint8] | None:
         """Read-through mask lookup: refined alpha -> live track buffer -> MaskStore."""
@@ -607,8 +615,9 @@ class MainWindow(QMainWindow):
         active_mask = self._get_mask_for_display(index, obj_id=self._active_obj_id)
         inactive = self._collect_inactive_layer_masks(index)
         pts, box = self._frame_prompts.get(index, ([], None))
-        self.viewer_panel.set_inactive_layer_masks(inactive)
-        self.viewer_panel.set_mask(active_mask)
+        self.viewer_panel.set_layer_view_state(
+            self._subject_layers, self._active_obj_id, active_mask, inactive
+        )
         self.viewer_panel.set_prompts(pts, box, frame_index=index)
 
     def _collect_inactive_layer_masks(self, index: int) -> dict[int, NDArray[np.uint8]]:
@@ -749,7 +758,6 @@ class MainWindow(QMainWindow):
             if new_data_dir is not None:
                 write_registry_storage_prefs(
                     data_dir=new_data_dir,
-                    models_dir=new_cfg.models_dir,
                     default_export_dir=new_cfg.default_export_dir,
                 )
             save_config(new_cfg)
@@ -760,15 +768,8 @@ class MainWindow(QMainWindow):
 
     def show_model_manager_dialog(self, *, verify_on_open: bool = True) -> None:
         """Open the offline Model Weights dialog (M6A-02, FR-Y01)."""
-
-        def _on_dir_changed(new_dir: str) -> None:
-            updated = replace(self.config, models_dir=new_dir)
-            save_config(updated)
-            self.config = updated
-
         dlg = ModelManagerDialog(
             config=self.config,
-            on_models_dir_changed=_on_dir_changed,
             verify_on_open=verify_on_open,
             parent=self,
         )
@@ -776,6 +777,8 @@ class MainWindow(QMainWindow):
 
     def _check_models_on_startup(self) -> None:
         """Offer the Model Weights dialog on startup if any weight file is missing."""
+        if self._cleaned_up or not self._show_error_dialogs:
+            return
         from stridit.core.models import inspect_all_models
 
         statuses = inspect_all_models(verify_hash=False)
@@ -925,6 +928,25 @@ class MainWindow(QMainWindow):
         except OSError:
             logger.exception("Failed to persist audio settings")
 
+    def _schedule_audio_config_persist(self) -> None:
+        timer = getattr(self, "_audio_cfg_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(400)
+            timer.timeout.connect(self._flush_audio_config)
+            self._audio_cfg_timer = timer
+        self._audio_cfg_dirty = True
+        timer.start()
+
+    def _flush_audio_config(self) -> None:
+        timer = getattr(self, "_audio_cfg_timer", None)
+        if timer is not None and timer.isActive():
+            timer.stop()
+        if getattr(self, "_audio_cfg_dirty", False):
+            self._audio_cfg_dirty = False
+            self._persist_audio_config()
+
     def _on_audio_mute_toggled(self, muted: bool) -> None:
         self.config = replace(self.config, audio_muted=bool(muted))
         self._persist_audio_config()
@@ -939,7 +961,7 @@ class MainWindow(QMainWindow):
     def _on_audio_volume_changed(self, value: int) -> None:
         volume = max(0.0, min(1.0, value / 100.0))
         self.config = replace(self.config, audio_volume=volume)
-        self._persist_audio_config()
+        self._schedule_audio_config_persist()
         self.audio_player.set_volume(volume)
 
     def _on_playback_frame_requested(self, index: int) -> None:
@@ -959,11 +981,7 @@ class MainWindow(QMainWindow):
     def _on_reveal_export(self) -> None:
         if self.last_export_path is None:
             return
-        target = self.last_export_path
-        if target.is_dir():
-            subprocess.Popen(["explorer.exe", str(target)])
-        else:
-            subprocess.Popen(["explorer.exe", f"/select,{target}"])
+        reveal_in_explorer(self.last_export_path)
 
     def jump_next_flagged_frame(self) -> int | None:
         """Jump playhead to the next >20% area-jump flagged frame (T-Q02, v0.2-C)."""
@@ -1026,6 +1044,8 @@ class MainWindow(QMainWindow):
 
     def close_video(self) -> None:
         """Close the active clip and remove its ephemeral session (FR-S01)."""
+        self.project_ctrl.cancel_and_drain(timeout=2.0)
+        self.project_ctrl.invalidate_mask_cache()
         self.track_ctrl.cancel_prewarm(wait_timeout=1.5)
         self.playback.reset()
         self.audio_player.unload()
@@ -1513,7 +1533,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "recent_menu"):
             return
         self.recent_menu.clear()
-        existing = [p for p in self.config.recent_files if Path(p).is_file()][:8]
+        existing = [p for p in self.config.recent_files if p][:8]
         if not existing:
             empty_act = QAction("No Recent Files", self)
             empty_act.setEnabled(False)
@@ -1566,11 +1586,12 @@ class MainWindow(QMainWindow):
     def jump_next_locked_key(self) -> None:
         if self._mask_store is None:
             return
-        locked = sorted(
-            f
-            for f, state in self._mask_store.list_states(obj_id=self._active_obj_id).items()
-            if state == "locked"
+        states = (
+            self._strip_states
+            if self._strip_states
+            else self._mask_store.list_states(obj_id=self._active_obj_id)
         )
+        locked = sorted(f for f, state in states.items() if state == "locked")
         if not locked:
             self.toast_manager.show_toast("No locked keyframes on active layer.", severity="info")
             return
@@ -1582,11 +1603,12 @@ class MainWindow(QMainWindow):
     def jump_prev_locked_key(self) -> None:
         if self._mask_store is None:
             return
-        locked = sorted(
-            f
-            for f, state in self._mask_store.list_states(obj_id=self._active_obj_id).items()
-            if state == "locked"
+        states = (
+            self._strip_states
+            if self._strip_states
+            else self._mask_store.list_states(obj_id=self._active_obj_id)
         )
+        locked = sorted(f for f, state in states.items() if state == "locked")
         if not locked:
             self.toast_manager.show_toast("No locked keyframes on active layer.", severity="info")
             return
@@ -1647,6 +1669,8 @@ class MainWindow(QMainWindow):
                 self.config = replace(self.config, workspace_splitter_sizes=sizes)
         self.track_ctrl.cancel_prewarm(wait_timeout=1.5)
         self._autosave_timer.stop()
+        self.project_ctrl.cancel_and_drain(timeout=2.0)
+        self._flush_audio_config()
         clear_autosave(self.workspace.data_root)
         self._tracker_loaded = False
         self._matting_loaded = False

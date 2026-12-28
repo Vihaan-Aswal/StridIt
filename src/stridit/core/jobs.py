@@ -152,10 +152,13 @@ JobUpdateCallback = Callable[[JobRecord], None]
 @dataclass
 class _QueuedJob:
     record: JobRecord
-    fn: JobCallable
+    fn: JobCallable | None
     cancel_event: threading.Event
     done_event: threading.Event
     on_force_cancel: Callable[[], None] | None
+
+
+_MAX_JOB_HISTORY = 200
 
 
 class JobManager:
@@ -217,17 +220,17 @@ class JobManager:
         """Request cooperative cancel; invoke ``on_force_cancel`` if not done in time."""
         with self._lock:
             item = self._jobs.get(job_id)
-        if item is None:
-            return False
-
-        item.cancel_event.set()
-        if item.record.state in (JobState.COMPLETED, JobState.CANCELLED, JobState.FAILED):
-            return True
+            if item is None:
+                return False
+            item.cancel_event.set()
+            if item.record.state in (JobState.COMPLETED, JobState.CANCELLED, JobState.FAILED):
+                return True
+            force_cb = item.on_force_cancel
 
         if not item.done_event.wait(timeout=kill_timeout_sec):
-            if item.on_force_cancel is not None:
+            if force_cb is not None:
                 try:
-                    item.on_force_cancel()
+                    force_cb()
                 except Exception:
                     logger.exception("Force-cancel hook failed for job %s", job_id)
             item.done_event.wait(timeout=2.0)
@@ -242,10 +245,45 @@ class JobManager:
         return item.record
 
     def cancel_all(self, *, kill_timeout_sec: float = 1.0) -> None:
+        running: list[tuple[str, _QueuedJob, Callable[[], None] | None]] = []
+        newly_cancelled: list[JobRecord] = []
+        now = time.monotonic()
         with self._lock:
-            ids = list(self._jobs.keys())
-        for jid in ids:
-            self.cancel(jid, kill_timeout_sec=kill_timeout_sec)
+            for jid, item in self._jobs.items():
+                if item.record.state in (JobState.COMPLETED, JobState.CANCELLED, JobState.FAILED):
+                    continue
+                item.cancel_event.set()
+                if item.record.state == JobState.RUNNING:
+                    running.append((jid, item, item.on_force_cancel))
+                else:
+                    item.record.state = JobState.CANCELLED
+                    item.record.finished_at = now
+                    item.fn = None
+                    item.on_force_cancel = None
+                    item.done_event.set()
+                    newly_cancelled.append(item.record)
+        for rec in newly_cancelled:
+            self._notify(rec)
+        for jid, item, force_cb in running:
+            if not item.done_event.wait(timeout=kill_timeout_sec):
+                if force_cb is not None:
+                    try:
+                        force_cb()
+                    except Exception:
+                        logger.exception("Force-cancel hook failed for job %s", jid)
+                item.done_event.wait(timeout=2.0)
+
+    def _prune_history_locked(self) -> None:
+        if len(self._jobs) <= _MAX_JOB_HISTORY:
+            return
+        overflow = len(self._jobs) - _MAX_JOB_HISTORY
+        for jid in list(self._jobs.keys()):
+            if overflow <= 0:
+                break
+            rec = self._jobs[jid].record
+            if rec.state in (JobState.COMPLETED, JobState.CANCELLED, JobState.FAILED):
+                self._jobs.pop(jid, None)
+                overflow -= 1
 
     def shutdown(self) -> None:
         """Cancel all jobs and stop the background runner thread cleanly."""
@@ -267,15 +305,27 @@ class JobManager:
             if item is None:
                 break
             rec = item.record
-            if item.cancel_event.is_set():
-                rec.state = JobState.CANCELLED
-                rec.finished_at = time.monotonic()
-                self._notify(rec)
-                item.done_event.set()
+            with self._lock:
+                if item.cancel_event.is_set() or rec.state == JobState.CANCELLED:
+                    already_done = rec.state == JobState.CANCELLED
+                    rec.state = JobState.CANCELLED
+                    rec.finished_at = time.monotonic()
+                    item.fn = None
+                    item.on_force_cancel = None
+                    self._prune_history_locked()
+                    item.done_event.set()
+                    skip = True
+                else:
+                    fn = item.fn
+                    rec.state = JobState.RUNNING
+                    rec.started_at = time.monotonic()
+                    skip = False
+                    already_done = False
+            if skip:
+                if not already_done:
+                    self._notify(rec)
                 continue
 
-            rec.state = JobState.RUNNING
-            rec.started_at = time.monotonic()
             self._notify(rec)
 
             def _on_progress(prog: JobProgress, r: JobRecord = rec) -> None:
@@ -284,18 +334,28 @@ class JobManager:
 
             ctx = JobContext(rec.job_id, item.cancel_event, _on_progress)
             try:
-                with self._sleep:
-                    item.fn(ctx)
+                if fn is not None:
+                    with self._sleep:
+                        fn(ctx)
             except CancelledError:
-                rec.state = JobState.CANCELLED
+                with self._lock:
+                    rec.state = JobState.CANCELLED
             except Exception as exc:
-                rec.state = JobState.FAILED
-                rec.error = exception_to_vmt_error(exc)
+                with self._lock:
+                    rec.state = JobState.FAILED
+                    rec.error = exception_to_vmt_error(exc)
                 logger.exception("Job %s (%s) failed", rec.job_id, rec.name)
             else:
-                rec.state = JobState.CANCELLED if item.cancel_event.is_set() else JobState.COMPLETED
+                with self._lock:
+                    rec.state = (
+                        JobState.CANCELLED if item.cancel_event.is_set() else JobState.COMPLETED
+                    )
             finally:
-                rec.finished_at = time.monotonic()
+                with self._lock:
+                    rec.finished_at = time.monotonic()
+                    item.fn = None
+                    item.on_force_cancel = None
+                    self._prune_history_locked()
                 self._notify(rec)
                 item.done_event.set()
 

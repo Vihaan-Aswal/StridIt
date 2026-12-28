@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPaintEvent
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QSlider,
     QStyle,
     QStyleOptionSlider,
@@ -32,15 +34,16 @@ from stridit.app.ui.tokens import (
     BORDER_STRONG,
     BORDER_SUBTLE,
     FONT_MONO_FAMILIES,
+    FONT_UI_FAMILIES,
     RADIUS_SM,
-    SEMANTIC_DANGER,
     SEMANTIC_DANGER_BG,
-    SEMANTIC_INFO,
+    SEMANTIC_DANGER_BORDER,
     SEMANTIC_INFO_BG,
-    SEMANTIC_SUCCESS,
+    SEMANTIC_INFO_BORDER,
     SEMANTIC_SUCCESS_BG,
-    SEMANTIC_WARNING,
+    SEMANTIC_SUCCESS_BORDER,
     SEMANTIC_WARNING_BG,
+    SEMANTIC_WARNING_BORDER,
     TEXT_DANGER,
     TEXT_INFO,
     TEXT_MUTED,
@@ -278,13 +281,21 @@ class SegmentedControl(QFrame):
         btn_style = (
             f"QPushButton {{ background-color: transparent; border: none; "
             f"border-radius: {RADIUS_SM - 1}px; color: {TEXT_SECONDARY}; "
-            "padding: 2px 8px; font-size: 11px; font-weight: 500; }\n"
+            "padding: 2px 10px; font-size: 11px; font-weight: 500; }\n"
             f"QPushButton:hover:enabled {{ background-color: {BG_HOVER}; "
             f"color: {TEXT_PRIMARY}; border: none; }}\n"
             f"QPushButton:checked {{ background-color: {active_bg}; "
             "color: #FFFFFF; font-weight: 600; border: none; }\n"
             f"QPushButton:disabled {{ color: {TEXT_MUTED}; background: transparent; }}"
         )
+
+        # Measure with the active :checked font weight so toggling tabs never clips
+        # or shifts button widths at 100%, 125%, 150%, or 200% DPI.
+        active_font = QFont()
+        active_font.setFamilies(list(FONT_UI_FAMILIES))
+        active_font.setPixelSize(11)
+        active_font.setWeight(QFont.Weight.DemiBold)
+        fm = QFontMetrics(active_font)
 
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
@@ -296,6 +307,9 @@ class SegmentedControl(QFrame):
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn.setCheckable(True)
             btn.setFixedHeight(button_height)
+            text_w = max(fm.horizontalAdvance(label), fm.boundingRect(label).width())
+            btn.setMinimumWidth(math.ceil(text_w) + 22)
+            btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
             btn.setStyleSheet(btn_style)
             btn.clicked.connect(lambda _c=False, k=key: self._on_button_clicked(k))
             self._group.addButton(btn)
@@ -461,12 +475,12 @@ class StatusPill(QLabel):
 
     _VARIANTS: dict[str, tuple[str, str, str]] = {
         "neutral": (BG_ELEVATED, TEXT_SECONDARY, BORDER_DEFAULT),
-        "ready": (SEMANTIC_SUCCESS_BG, TEXT_SUCCESS, SEMANTIC_SUCCESS),
-        "success": (SEMANTIC_SUCCESS_BG, TEXT_SUCCESS, SEMANTIC_SUCCESS),
-        "warning": (SEMANTIC_WARNING_BG, TEXT_WARNING, SEMANTIC_WARNING),
-        "danger": (SEMANTIC_DANGER_BG, TEXT_DANGER, SEMANTIC_DANGER),
-        "info": (SEMANTIC_INFO_BG, TEXT_INFO, SEMANTIC_INFO),
-        "accent": (ACCENT_SUBTLE, TEXT_INFO, ACCENT_PRIMARY),
+        "ready": (SEMANTIC_SUCCESS_BG, TEXT_SUCCESS, SEMANTIC_SUCCESS_BORDER),
+        "success": (SEMANTIC_SUCCESS_BG, TEXT_SUCCESS, SEMANTIC_SUCCESS_BORDER),
+        "warning": (SEMANTIC_WARNING_BG, TEXT_WARNING, SEMANTIC_WARNING_BORDER),
+        "danger": (SEMANTIC_DANGER_BG, TEXT_DANGER, SEMANTIC_DANGER_BORDER),
+        "info": (SEMANTIC_INFO_BG, TEXT_INFO, SEMANTIC_INFO_BORDER),
+        "accent": (SEMANTIC_INFO_BG, TEXT_INFO, SEMANTIC_INFO_BORDER),
     }
 
     def __init__(
@@ -501,7 +515,7 @@ class StatusPill(QLabel):
         self.setStyleSheet(
             f"QLabel {{ background-color: {bg}; color: {fg}; "
             f"border: 1px solid {border}; border-radius: {RADIUS_SM}px; "
-            "padding: 2px 8px; font-size: 11px; }"
+            "padding: 2px 9px; font-size: 11px; font-weight: 500; }"
         )
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:

@@ -151,7 +151,13 @@ class MediaWorker(WorkerBase):
 
         rgb = proxy.get_frame(index, max_h=max_h)
         h, w, _ = rgb.shape
-        desc = shm.send_frame(rgb.tobytes(), w=w, h=h, fmt="rgb24", timeout_sec=5.0)
+        desc = shm.send_frame(
+            memoryview(np.ascontiguousarray(rgb)).cast("B"),
+            w=w,
+            h=h,
+            fmt="rgb24",
+            timeout_sec=5.0,
+        )
         return desc.to_dict()
 
     def _handle_full_frame(self, msg: Message) -> dict[str, Any]:
@@ -159,7 +165,13 @@ class MediaWorker(WorkerBase):
         index = _require_int(msg.payload.get("index"), "index")
         rgb = decoder.decode_frame(index)
         h, w, _ = rgb.shape
-        desc = shm.send_frame(rgb.tobytes(), w=w, h=h, fmt="rgb24", timeout_sec=5.0)
+        desc = shm.send_frame(
+            memoryview(np.ascontiguousarray(rgb)).cast("B"),
+            w=w,
+            h=h,
+            fmt="rgb24",
+            timeout_sec=5.0,
+        )
         return desc.to_dict()
 
     def _validate_range(self, decoder: FrameDecoder, start: int, count: int) -> None:
@@ -257,8 +269,12 @@ class MediaWorker(WorkerBase):
                 full = decoder.decode_frame(cmd.start + offset)
                 crop = full[y0:y1, x0:x1]
                 if crop.shape[1] != cmd.out_w or crop.shape[0] != cmd.out_h:
-                    resized = cv2.resize(crop, (cmd.out_w, cmd.out_h), interpolation=interp)
-                    dest_view[cmd.frame_offset + offset] = resized
+                    cv2.resize(
+                        crop,
+                        (cmd.out_w, cmd.out_h),
+                        dst=dest_view[cmd.frame_offset + offset],
+                        interpolation=interp,
+                    )
                 else:
                     dest_view[cmd.frame_offset + offset] = crop
 

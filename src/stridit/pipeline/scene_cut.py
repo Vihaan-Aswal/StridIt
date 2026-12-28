@@ -37,7 +37,11 @@ class SceneCutResult:
 
 
 def _prep_thumb(rgb: NDArray[np.uint8]) -> tuple[NDArray[np.uint8], NDArray[np.float32]]:
-    small = cv2.resize(rgb, (160, 90), interpolation=cv2.INTER_AREA)
+    small = (
+        rgb
+        if rgb.shape[0] == 90 and rgb.shape[1] == 160
+        else cv2.resize(rgb, (160, 90), interpolation=cv2.INTER_AREA)
+    )
     hsv = cv2.cvtColor(small, cv2.COLOR_RGB2HSV)
     hist = cv2.calcHist([hsv], [0, 1], None, [16, 16], [0, 180, 0, 256])
     cv2.normalize(hist, hist, alpha=0.0, beta=1.0, norm_type=cv2.NORM_MINMAX)
@@ -54,7 +58,7 @@ def frame_cut_score(
     g2, h2 = _prep_thumb(curr_rgb)
     corr = float(cv2.compareHist(h1, h2, cv2.HISTCMP_CORREL))
     hist_dist = max(0.0, min(2.0, 1.0 - corr))
-    luma_diff = float(np.mean(np.abs(g2.astype(np.float32) - g1.astype(np.float32))) / 255.0)
+    luma_diff = float(cv2.absdiff(g2, g1).mean()) / 255.0
     return hist_dist, luma_diff
 
 
@@ -79,9 +83,7 @@ def detect_scene_cuts(
         if prev_gray is not None and prev_hist is not None:
             corr = float(cv2.compareHist(prev_hist, hist, cv2.HISTCMP_CORREL))
             hist_dist = max(0.0, min(2.0, 1.0 - corr))
-            luma_diff = float(
-                np.mean(np.abs(gray.astype(np.float32) - prev_gray.astype(np.float32))) / 255.0
-            )
+            luma_diff = float(cv2.absdiff(gray, prev_gray).mean()) / 255.0
             max_hist = max(max_hist, hist_dist)
             max_luma = max(max_luma, luma_diff)
             if hist_dist >= strong_hist_threshold or (
@@ -118,7 +120,10 @@ def detect_scene_cuts_in_video(
             for idx, frame in enumerate(container.decode(stream)):
                 if max_frames is not None and idx >= max_frames:
                     break
-                arr = np.asarray(frame.to_ndarray(format="rgb24"), dtype=np.uint8)
+                arr = np.asarray(
+                    frame.reformat(width=160, height=90, format="rgb24").to_ndarray(),
+                    dtype=np.uint8,
+                )
                 yield arr
 
         return detect_scene_cuts(

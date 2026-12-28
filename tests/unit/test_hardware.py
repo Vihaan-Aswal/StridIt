@@ -55,7 +55,7 @@ def test_probe_hardware_handles_missing_nvml(
     def fail_init() -> None:
         raise RuntimeError("NVML not found")
 
-    monkeypatch.setattr("stridit.core.hardware.pynvml.nvmlInit", fail_init)
+    monkeypatch.setattr("pynvml.nvmlInit", fail_init)
     report = probe_hardware(stridit_data_dir)
     assert report.gpus == ()
     assert report.selected_gpu is None

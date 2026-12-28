@@ -187,8 +187,25 @@ def test_generate_assets_writes_multires_swiss_cutout_ico(
         )
         expected_dim = 0 if expected_px >= 256 else expected_px
         assert (w, h, planes, bpp) == (expected_dim, expected_dim, 1, 32)
-        assert raw[offset : offset + 8] == b"\x89PNG\r\n\x1a\n"
+        if expected_px >= 256:
+            assert raw[offset : offset + 8] == b"\x89PNG\r\n\x1a\n"
+        else:
+            # 32-bit DIB BITMAPINFOHEADER for instant native Win32 shell icon loading
+            bi_size, bi_w, bi_h, bi_planes, bi_bpp = struct.unpack_from("<IiiHH", raw, offset)
+            assert (bi_size, bi_w, bi_h, bi_planes, bi_bpp) == (
+                40,
+                expected_px,
+                expected_px * 2,
+                1,
+                32,
+            )
         assert size > 0
+
+    sidebar_bmp, small_bmp = mod.write_wizard_images(tmp_path)
+    assert sidebar_bmp.is_file() and small_bmp.is_file()
+    sb_img = QIcon(str(sidebar_bmp)).pixmap(328, 628)
+    sm_img = QIcon(str(small_bmp)).pixmap(110, 110)
+    assert not sb_img.isNull() and not sm_img.isNull()
 
     loaded = QIcon(str(ico_path))
     assert not loaded.isNull()
@@ -211,4 +228,15 @@ def test_release_metadata_and_installer_searchability() -> None:
     assert r"Software\Microsoft\Windows\CurrentVersion\App Paths\StridIt.exe" in iss_text
     assert r"Software\Classes\.stridit" in iss_text
     assert r"Software\Classes\.json" not in iss_text
-    assert 'Name: "{app}\\data"; Flags: uninsneveruninstall' in iss_text
+    assert "WizardStyle=modern dark" in iss_text
+    assert "WizardImageFile=" in iss_text
+    assert "WizardSmallImageFile=" in iss_text
+    assert 'DestDir: "{app}"; Flags: onlyifdoesntexist' not in iss_text
+    assert 'ValueName: "ModelsDir"' not in iss_text
+    assert "False,\n    'data'" in iss_text or "'data'\n  );" in iss_text
+    assert 'Name: "{code:GetDataDir}"; Flags: uninsneveruninstall' in iss_text
+    code_idx = iss_text.index("[Code]")
+    code_section = iss_text[code_idx:]
+    assert "{app}" not in code_section.lower()
+    assert "WizardDirValue" in code_section
+    assert "CurPageChanged" in code_section

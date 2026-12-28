@@ -5,8 +5,15 @@ from __future__ import annotations
 import os
 
 import numpy as np
-from PySide6.QtCore import QEvent, QPointF, Qt
-from PySide6.QtGui import QImage, QMouseEvent
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import (
+    QImage,
+    QInputDevice,
+    QMouseEvent,
+    QNativeGestureEvent,
+    QPointingDevice,
+    QWheelEvent,
+)
 from PySide6.QtWidgets import QApplication
 
 from stridit.app.timeline import MaskStateStrip
@@ -189,4 +196,148 @@ def test_viewer_prompt_markers_are_per_frame() -> None:
     viewer.set_frame(0, img)
     viewer.set_prompts([(100.0, 100.0, 1)], (50.0, 50.0, 150.0, 150.0), frame_index=0)
     assert viewer._prompt_frame_index == 0
+    viewer.close()
+
+
+def test_viewer_touchpad_pan_pinch_and_mouse_ctrl_wheel() -> None:
+    _ensure_offscreen_app()
+    viewer = ViewerWidget()
+    viewer.resize(800, 600)
+    img = QImage(400, 300, QImage.Format.Format_RGB888)
+    img.fill(0)
+    viewer.set_frame(0, img)
+    viewer.zoom_100()
+    pos = QPointF(400.0, 300.0)
+
+    # 1. Plain wheel / two-finger touchpad scroll pans the canvas
+    pan_ev = QWheelEvent(
+        pos,
+        pos,
+        QPoint(-15, 25),
+        QPoint(-60, 100),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.ScrollUpdate,
+        False,
+    )
+    viewer.wheelEvent(pan_ev)
+    assert pan_ev.isAccepted()
+    assert viewer._pan_offset.x() == -15.0
+    assert viewer._pan_offset.y() == 25.0
+    assert abs(viewer.effective_zoom - 1.0) < 1e-6
+
+    # Shift + vertical wheel pans horizontally
+    shift_ev = QWheelEvent(
+        pos,
+        pos,
+        QPoint(0, 0),
+        QPoint(0, 50),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.ShiftModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    viewer.wheelEvent(shift_ev)
+    assert viewer._pan_offset.x() == 5.0  # -15 + 50 * 0.4
+
+    # 2. NativeGesture pinch: outward (value > 0) zooms OUT; inward (value < 0) zooms IN
+    dev = QPointingDevice.primaryPointingDevice()
+    z0 = viewer.effective_zoom
+    pinch_out = QNativeGestureEvent(
+        Qt.NativeGestureType.ZoomNativeGesture,
+        dev,
+        2,
+        pos,
+        pos,
+        pos,
+        0.2,
+        QPointF(0.0, 0.0),
+    )
+    assert viewer.event(pinch_out) is True
+    assert viewer.effective_zoom < z0
+
+    z1 = viewer.effective_zoom
+    pinch_in = QNativeGestureEvent(
+        Qt.NativeGestureType.ZoomNativeGesture,
+        dev,
+        2,
+        pos,
+        pos,
+        pos,
+        -0.2,
+        QPointF(0.0, 0.0),
+    )
+    assert viewer.event(pinch_in) is True
+    assert viewer.effective_zoom > z1
+
+    # 3. Synthesized Precision Touchpad Ctrl+Wheel: outward (+delta) zooms OUT, inward zooms IN
+    touch_dev = QPointingDevice(
+        "touchpad",
+        99,
+        QInputDevice.DeviceType.TouchPad,
+        QPointingDevice.PointerType.Finger,
+        QInputDevice.Capability.Position,
+        2,
+        0,
+    )
+    z2 = viewer.effective_zoom
+    tp_out = QWheelEvent(
+        pos,
+        pos,
+        QPoint(0, 0),
+        QPoint(0, 60),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.ControlModifier,
+        Qt.ScrollPhase.ScrollUpdate,
+        False,
+        Qt.MouseEventSource.MouseEventSynthesizedBySystem,
+        touch_dev,
+    )
+    viewer.wheelEvent(tp_out)
+    assert viewer.effective_zoom < z2
+
+    z3 = viewer.effective_zoom
+    tp_in = QWheelEvent(
+        pos,
+        pos,
+        QPoint(0, 0),
+        QPoint(0, -60),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.ControlModifier,
+        Qt.ScrollPhase.ScrollUpdate,
+        False,
+        Qt.MouseEventSource.MouseEventSynthesizedBySystem,
+        touch_dev,
+    )
+    viewer.wheelEvent(tp_in)
+    assert viewer.effective_zoom > z3
+
+    # 4. Physical mouse Ctrl+Wheel (±120): standard +delta zooms IN, -delta zooms OUT
+    z4 = viewer.effective_zoom
+    mouse_in = QWheelEvent(
+        pos,
+        pos,
+        QPoint(0, 0),
+        QPoint(0, 120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.ControlModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    viewer.wheelEvent(mouse_in)
+    assert viewer.effective_zoom > z4
+
+    z5 = viewer.effective_zoom
+    mouse_out = QWheelEvent(
+        pos,
+        pos,
+        QPoint(0, 0),
+        QPoint(0, -120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.ControlModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    viewer.wheelEvent(mouse_out)
+    assert viewer.effective_zoom < z5
     viewer.close()

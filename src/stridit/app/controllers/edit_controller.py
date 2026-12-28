@@ -196,7 +196,9 @@ class EditController:
             idx, obj_id=active_obj_id
         )
         self._win._pre_stroke_strip_state = self._win._strip_states.get(idx)
-        self._win.viewer_panel.set_mask(self._win._pre_stroke_mask.copy())
+        cur_vm = self._win.viewer_panel._mask_u8
+        if cur_vm is None or cur_vm.shape != self._win._pre_stroke_mask.shape:
+            self._win.viewer_panel.set_mask(self._win._pre_stroke_mask.copy())
 
     def _on_brush_stroke_finished(self, edited_obj: object, roi_obj: object) -> None:
         if self._win._mask_store is None or self._win._pre_stroke_mask is None:
@@ -413,9 +415,12 @@ class EditController:
         for oid, frames_to_delete in to_delete_by_obj.items():
             self._win._mask_store.delete_frames_batch(frames_to_delete, obj_id=oid)
         for oid, masks_to_put in to_put_by_obj.items():
-            self._win._mask_store.put_masks_batch(
-                masks_to_put, force=True, delete_alpha=True, obj_id=oid
-            )
+            items_list = list(masks_to_put.items())
+            for offset in range(0, len(items_list), 64):
+                chunk = dict(items_list[offset : offset + 64])
+                self._win._mask_store.put_masks_batch(
+                    chunk, force=True, delete_alpha=True, obj_id=oid
+                )
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
         if cur_inactive_touched:
             self._win._refresh_viewer_layers_current()
@@ -582,21 +587,30 @@ class EditController:
         if hi < lo:
             return 0
         h, w = self._win._mask_store.height, self._win._mask_store.width
-        after_u8 = np.zeros((h, w), dtype=np.uint8)
-        empty_u8 = after_u8
+        empty_u8 = np.zeros((h, w), dtype=np.uint8)
+        states_map = self._win._mask_store.list_states(obj_id=active_obj_id)
+        alpha_set = set(self._win._mask_store.list_alpha_frames(obj_id=active_obj_id))
         edits: list[MaskPatchEdit] = []
         to_delete: list[int] = []
         seen_mask_frames: set[int] = set()
         for idx, before in self._win._mask_store.iter_masks_in_range(lo, hi, obj_id=active_obj_id):
             seen_mask_frames.add(idx)
-            prev_flag = self._win._mask_store.get_key_flag(idx, obj_id=active_obj_id)
+            prev_flag = states_map.get(idx)
+            rows = (before > 127).any(axis=1)
+            if bool(rows.any()):
+                cols = (before > 127).any(axis=0)
+                y_nz = np.flatnonzero(rows)
+                x_nz = np.flatnonzero(cols)
+                roi = (int(x_nz[0]), int(y_nz[0]), int(x_nz[-1]) + 1, int(y_nz[-1]) + 1)
+            else:
+                roi = (0, 0, 1, 1)
             edits.append(
                 make_mask_patch_edit(
                     idx,
                     "mask",
                     before,
-                    after_u8,
-                    (0, 0, w, h),
+                    empty_u8,
+                    roi,
                     prev_key_flag=prev_flag,
                     prev_strip_state=self._win._strip_states.get(idx),
                     new_key_flag=None,
@@ -608,20 +622,20 @@ class EditController:
             self._win._frame_prompts.pop(idx, None)
             self._win._frame_seed_masks.pop(idx, None)
             self._win._strip_states.pop(idx, None)
-        for idx in range(lo, hi + 1):
-            if idx in seen_mask_frames:
-                continue
-            prev_flag = self._win._mask_store.get_key_flag(idx, obj_id=active_obj_id)
-            has_a = self._win._mask_store.has_alpha(idx, obj_id=active_obj_id)
-            if prev_flag is None and not has_a:
-                continue
+        extra_frames = sorted(
+            idx
+            for idx in (set(states_map.keys()) | alpha_set)
+            if lo <= idx <= hi and idx not in seen_mask_frames
+        )
+        for idx in extra_frames:
+            prev_flag = states_map.get(idx)
             edits.append(
                 make_mask_patch_edit(
                     idx,
                     "mask",
                     empty_u8,
-                    after_u8,
-                    (0, 0, w, h),
+                    empty_u8,
+                    (0, 0, 1, 1),
                     prev_key_flag=prev_flag,
                     prev_strip_state=self._win._strip_states.get(idx),
                     new_key_flag=None,

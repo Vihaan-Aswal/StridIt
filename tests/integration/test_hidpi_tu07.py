@@ -51,6 +51,26 @@ r_insp = win.inspector_panel.geometry()
 assert r_tools.right() < r_viewer.left(), f"tools overlaps viewer: {r_tools} vs {r_viewer}"
 assert r_viewer.right() < r_insp.left(), f"viewer overlaps inspector: {r_viewer} vs {r_insp}"
 
+from PySide6.QtGui import QFont, QFontMetrics
+from stridit.app.ui.tokens import FONT_UI_FAMILIES
+
+active_font = QFont()
+active_font.setFamilies(list(FONT_UI_FAMILIES))
+active_font.setPixelSize(11)
+active_font.setWeight(QFont.Weight.DemiBold)
+fm = QFontMetrics(active_font)
+
+src_btn = win.top_canvas_bar.qc_segmented.button("source")
+assert src_btn is not None and src_btn.text() == "Original", "Expected full 'Original' label"
+for seg in (win.top_canvas_bar.qc_segmented, win.inspector_panel.inspector_tabs):
+    for key, btn in seg.buttons().items():
+        text_w = max(fm.horizontalAdvance(btn.text()), fm.boundingRect(btn.text()).width())
+        w_before = btn.width()
+        assert w_before >= text_w + 12, f"{btn.text()!r} clipped: {w_before} < {text_w + 12}"
+        seg.set_current(key, emit=False)
+        app.processEvents()
+        assert btn.width() == w_before, f"{btn.text()!r} width jittered: {w_before}->{btn.width()}"
+
 win.close()
 app.processEvents()
 """

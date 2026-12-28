@@ -177,12 +177,12 @@ def test_settings_model_manager_and_diagnostics_ui(
         dlg.detail_combo.setCurrentIndex(1)
         dlg.autosave_spin.setValue(90)
         dlg.keep_session_check.setChecked(True)
-        dlg.models_dir_edit.setText(str(tmp_path / "custom_models"))
+        assert not hasattr(dlg, "models_dir_edit")
         updated = dlg.result_config()
         assert updated.matting_budget_mp == 0.94
         assert updated.autosave_interval_s == 90
         assert updated.keep_session_for_resume is True
-        assert updated.models_dir == str(tmp_path / "custom_models")
+        assert updated.models_dir is None
     finally:
         dlg.close()
 

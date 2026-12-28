@@ -8,6 +8,7 @@ paste-back (docs/06 §6).
 
 from __future__ import annotations
 
+import bisect
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -82,10 +83,14 @@ def mask_bbox_xyxy(mask_u8: NDArray[np.uint8]) -> tuple[int, int, int, int] | No
     """Return ``(x0, y0, x1, y1)`` bounding box of ``mask_u8 > 127`` or ``None`` if empty."""
     if mask_u8.ndim != 2:
         raise BadInputError(f"Expected 2D mask, got shape {mask_u8.shape}")
-    ys, xs = np.where(mask_u8 > 127)
-    if xs.size == 0 or ys.size == 0:
+    binary = mask_u8 > 127
+    rows = binary.any(axis=1)
+    if not bool(rows.any()):
         return None
-    return int(np.min(xs)), int(np.min(ys)), int(np.max(xs)) + 1, int(np.max(ys)) + 1
+    cols = binary.any(axis=0)
+    y_idx = np.flatnonzero(rows)
+    x_idx = np.flatnonzero(cols)
+    return int(x_idx[0]), int(y_idx[0]), int(x_idx[-1]) + 1, int(y_idx[-1]) + 1
 
 
 def scale_and_pad_box(
@@ -489,11 +494,13 @@ def select_dirty_matting_chunks(
     """
     if not dirty_frames:
         return []
+    sorted_dirty = sorted(dirty_frames)
     selected: list[MattingChunkPlan] = []
     for plan in chunks:
         if plan.empty or plan.crop_box is None:
             continue
-        if any(plan.start_frame <= f <= plan.end_frame for f in dirty_frames):
+        pos = bisect.bisect_left(sorted_dirty, plan.start_frame)
+        if pos < len(sorted_dirty) and sorted_dirty[pos] <= plan.end_frame:
             selected.append(plan)
     return selected
 
@@ -549,8 +556,8 @@ def blend_overlap_alpha(
             f"Overlap alpha shape mismatch: {prev_alpha_u8.shape} vs {curr_alpha_u8.shape}"
         )
     w = (overlap_index + 1) / float(max(1, overlap_count) + 1)
-    blended = prev_alpha_u8.astype(np.float32) * (1.0 - w) + curr_alpha_u8.astype(np.float32) * w
-    return np.ascontiguousarray(np.rint(blended).clip(0, 255), dtype=np.uint8)
+    blended = cv2.addWeighted(prev_alpha_u8, 1.0 - w, curr_alpha_u8, w, 0.0)
+    return np.ascontiguousarray(blended, dtype=np.uint8)
 
 
 def refine_alpha_guided(
@@ -584,11 +591,16 @@ def refine_alpha_guided(
     a_sub = cov_ip / (var_i + eps)
     b_sub = mean_p - a_sub * mean_i
 
-    mean_a = cv2.resize(a_sub, (w, h), interpolation=cv2.INTER_LINEAR)
-    mean_b = cv2.resize(b_sub, (w, h), interpolation=cv2.INTER_LINEAR)
-    out = mean_a * guide_gray_f32 + mean_b
-    res: NDArray[np.float32] = np.asarray(np.clip(out, 0.0, 1.0), dtype=np.float32)
-    return res
+    mean_a: NDArray[np.float32] = np.asarray(
+        cv2.resize(a_sub, (w, h), interpolation=cv2.INTER_LINEAR), dtype=np.float32
+    )
+    mean_b: NDArray[np.float32] = np.asarray(
+        cv2.resize(b_sub, (w, h), interpolation=cv2.INTER_LINEAR), dtype=np.float32
+    )
+    mean_a *= guide_gray_f32
+    mean_a += mean_b
+    np.clip(mean_a, 0.0, 1.0, out=mean_a)
+    return mean_a
 
 
 def paste_alpha_to_full_frame(
