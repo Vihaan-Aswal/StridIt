@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import winreg
 from pathlib import Path
 
+import pytest
+
 from stridit.core.config import AppConfig, save_config
-from stridit.core.identity import APP_NAME
+from stridit.core.identity import APP_NAME, DATA_DIR_ENV_VAR
 from stridit.core.paths import write_registry_storage_prefs
 from stridit.core.workspace import WorkspaceManager
 
@@ -22,7 +25,9 @@ def _reg_key_exists() -> bool:
         return False
 
 
-def test_ti01_portable_clean_removal_leaves_zero_artifacts(tmp_path: Path) -> None:
+def test_ti01_portable_clean_removal_leaves_zero_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """T-I01 (P-11): Removing portable folder + data leaves 0 files, 0 LOCALAPPDATA, 0 reg keys."""
     local_app = Path(os.environ.get("LOCALAPPDATA", "")) / APP_NAME
     local_app_existed_before = local_app.exists()
@@ -32,6 +37,11 @@ def test_ti01_portable_clean_removal_leaves_zero_artifacts(tmp_path: Path) -> No
     data_dir = portable_dir / "data"
     portable_dir.mkdir(parents=True, exist_ok=True)
     (portable_dir / "portable.json").write_text(json.dumps({"data_dir": "data"}), encoding="utf-8")
+
+    # Simulate a bare frozen portable launch with no env data-dir override.
+    monkeypatch.delenv(DATA_DIR_ENV_VAR, raising=False)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(portable_dir / "StridIt.exe"))
 
     # Simulate runtime config + session creation strictly inside portable data_dir
     save_config(AppConfig(), path=data_dir / "config.json")
