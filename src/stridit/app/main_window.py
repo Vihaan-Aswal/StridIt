@@ -13,6 +13,7 @@ import logging
 import os
 import sys
 import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import replace
 from fractions import Fraction
@@ -325,6 +326,9 @@ class MainWindow(QMainWindow):
         self._active_job_id: str | None = None
         self.ai_disabled_reason: str | None = _compute_ai_gate_reason(self.hardware)
         self._mask_store: MaskStore | None = None
+        self._display_mask_cache: OrderedDict[
+            tuple[int, int, int, int], NDArray[np.uint8] | None
+        ] = OrderedDict()
         self._active_obj_id: int = 1
         self._subject_layers: tuple[SubjectLayer, ...] = (default_subject_layer(1),)
         self._frame_prompts: dict[
@@ -590,19 +594,35 @@ class MainWindow(QMainWindow):
 
     def _get_mask_for_display(self, index: int, *, obj_id: int) -> NDArray[np.uint8] | None:
         """Read-through mask lookup: refined alpha -> live track buffer -> MaskStore."""
-        if self._mask_store is not None:
-            alpha = self._mask_store.get_alpha(index, obj_id=obj_id)
+        live = self._live_track_preview_mask
+        has_live = live is not None and live[0] == obj_id and live[1] == index
+        store = self._mask_store
+        with self._track_buffer_lock:
+            has_buffered = self._track_mask_buffer.get(obj_id, {}).get(index)
+        if store is not None and not has_live and has_buffered is None:
+            ckey = (id(store), store.revision, obj_id, index)
+            if ckey in self._display_mask_cache:
+                self._display_mask_cache.move_to_end(ckey)
+                return self._display_mask_cache[ckey]
+            alpha = store.get_alpha(index, obj_id=obj_id)
+            result: NDArray[np.uint8] | None = (
+                alpha if alpha is not None else store.get_mask(index, obj_id=obj_id)
+            )
+            self._display_mask_cache[ckey] = result
+            self._display_mask_cache.move_to_end(ckey)
+            while len(self._display_mask_cache) > 32:
+                self._display_mask_cache.popitem(last=False)
+            return result
+        if store is not None:
+            alpha = store.get_alpha(index, obj_id=obj_id)
             if alpha is not None:
                 return alpha
-        live = self._live_track_preview_mask
-        if live is not None and live[0] == obj_id and live[1] == index:
+        if has_live and live is not None:
             return live[2]
-        with self._track_buffer_lock:
-            buffered = self._track_mask_buffer.get(obj_id, {}).get(index)
-            if buffered is not None:
-                return buffered[0]
-        if self._mask_store is not None:
-            return self._mask_store.get_mask(index, obj_id=obj_id)
+        if has_buffered is not None:
+            return has_buffered[0]
+        if store is not None:
+            return store.get_mask(index, obj_id=obj_id)
         return None
 
     def _refresh_viewer_layers_current(self) -> None:

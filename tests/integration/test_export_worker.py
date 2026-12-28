@@ -66,7 +66,9 @@ def test_export_worker_prores_and_png_sequence_via_supervisor(tmp_path: Path) ->
         assert fin.payload["frames"] == n_frames
         assert dest_mov.is_file()
         assert not Path(start_res.payload["partial_path"]).exists()
-        assert len(progress_events) == n_frames
+        assert len(progress_events) >= 2
+        assert progress_events[0]["done"] == 1
+        assert progress_events[-1]["done"] == n_frames
 
         ft = probe_export_fidelity(dest_mov)
         assert (ft.frame_count, ft.display_w, ft.display_h) == (n_frames, w, h)

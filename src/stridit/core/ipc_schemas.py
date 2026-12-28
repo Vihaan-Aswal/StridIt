@@ -75,8 +75,10 @@ def parse_obj_ids(value: Any) -> tuple[int, ...]:
     if not isinstance(value, (list, tuple)):
         return ()
     out: list[int] = []
+    seen: set[int] = set()
     for item in value:
-        if isinstance(item, int) and not isinstance(item, bool) and item >= 1 and item not in out:
+        if isinstance(item, int) and not isinstance(item, bool) and item >= 1 and item not in seen:
+            seen.add(item)
             out.append(item)
     return tuple(out)
 
@@ -94,7 +96,7 @@ def _opt_obj_ids(d: dict[str, Any], key: str = "obj_ids") -> tuple[int, ...]:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MediaOpenCmd:
     path: str
     session_dir: str
@@ -116,7 +118,7 @@ class MediaOpenCmd:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MediaFullFrameCmd:
     index: int
 
@@ -131,7 +133,7 @@ class MediaFullFrameCmd:
         return cls(index=idx)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MediaProxySegmentCmd:
     start: int
     count: int
@@ -160,7 +162,7 @@ class MediaProxySegmentCmd:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MediaProxySegmentShmCmd:
     start: int
     count: int
@@ -201,7 +203,7 @@ class MediaProxySegmentShmCmd:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TrackOpenSegmentShmCmd:
     shm_name: str
     start: int
@@ -254,7 +256,7 @@ class TrackOpenSegmentShmCmd:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MediaCropChunkShmCmd:
     start: int
     count: int
@@ -308,7 +310,7 @@ class MediaCropChunkShmCmd:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TrackLoadCmd:
     vram_cap_gb: float
     session_id: str
@@ -329,7 +331,7 @@ class TrackLoadCmd:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TrackOpenSegmentCmd:
     dir: str
     start_frame: int
@@ -357,7 +359,7 @@ class TrackOpenSegmentCmd:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TrackPromptCmd:
     """Interactive prompt for one subject (v0.4 Stage 3B); ``obj_id`` defaults to 1."""
 
@@ -402,7 +404,7 @@ class TrackPromptCmd:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TrackPropagateCmd:
     from_frame: int
     to_frame: int
@@ -432,7 +434,7 @@ class TrackPropagateCmd:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TrackDoneEvent:
     count: int
     cancelled: bool = False
@@ -462,7 +464,7 @@ class TrackDoneEvent:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MatteLoadCmd:
     vram_cap_gb: float
     budget_mp: float = 0.42
@@ -492,7 +494,7 @@ class MatteLoadCmd:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MatteRunChunkShmCmd:
     in_shm: str
     seed_shm: str
@@ -534,7 +536,7 @@ class MatteRunChunkShmCmd:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MatteDoneEvent:
     count: int
     cancelled: bool = False
@@ -570,7 +572,7 @@ class MatteDoneEvent:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExportStartCmd:
     mode: str
     preset: str
@@ -641,7 +643,7 @@ class ExportStartCmd:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProgressEvent:
     done: int
     total: int

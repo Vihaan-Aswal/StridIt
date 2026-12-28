@@ -34,6 +34,7 @@ class GpuWorker(WorkerBase):
         self._tracker.emit_event = self.emit_event  # type: ignore[method-assign]
         self._matting.emit_event = self.emit_event  # type: ignore[method-assign]
         self._active_model: str | None = None  # "tracker" | "matting" | None
+        self._vram_guard = VramGuard()
 
         # Register tracker commands
         self.register("track.load", self._handle_track_load)
@@ -63,6 +64,7 @@ class GpuWorker(WorkerBase):
             reader_thread_name="vmt-gpu-stdin",
             cancel_events=(self._tracker._cancel_event, self._matting._cancel_event),
             matte_cancel_event=self._matting._cancel_event,
+            track_cancel_event=self._tracker._cancel_event,
             validate_shm_cmd=self._matting._validate_run_chunk_shm,
             run_shm_sync=lambda cmd, clear: self._matting._run_chunk_shm_sync(
                 cmd, clear_cancel=clear
@@ -73,19 +75,21 @@ class GpuWorker(WorkerBase):
         """Strictly unload any other GPU model before loading ``target`` (CR-10 / D-07)."""
         if self._active_model == target:
             return
+        had_active = self._active_model is not None
         if self._active_model == "tracker":
             self._tracker._unload_all()
         elif self._active_model == "matting":
             self._matting._unload_all()
         self._active_model = None
-        gc.collect()
-        with contextlib.suppress(Exception):
-            import torch
+        if had_active:
+            with contextlib.suppress(Exception):
+                import torch
 
-            if torch.cuda.is_available():
-                torch.cuda.synchronize()
-                torch.cuda.empty_cache()
-        snap = VramGuard().query_snapshot()
+                if torch.cuda.is_available():
+                    torch.cuda.synchronize()
+        else:
+            self._vram_guard.release_cache()
+        snap = self._vram_guard.query_snapshot()
         self._logger.info(
             "D-07/CR-10 model switch -> %s: post-unload NVML=%.1f MB, torch=%.1f MB",
             target,
@@ -103,7 +107,6 @@ class GpuWorker(WorkerBase):
         res = self._tracker._handle_unload(msg)
         if self._active_model == "tracker":
             self._active_model = None
-        gc.collect()
         return res
 
     def _handle_matte_load(self, msg: Message) -> dict[str, Any]:
@@ -122,7 +125,6 @@ class GpuWorker(WorkerBase):
         res = self._matting._handle_unload(msg)
         if self._active_model == "matting":
             self._active_model = None
-        gc.collect()
         return res
 
     def on_shutdown(self) -> None:

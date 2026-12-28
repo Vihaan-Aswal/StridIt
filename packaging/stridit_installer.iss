@@ -1,10 +1,10 @@
-; Per-user Inno Setup 7 installer for StridIt (Wave 4, P-11, P-17, v1.1.1).
+; Per-user Inno Setup 7 installer for StridIt (Wave 4, P-11, P-17, v1.2.0).
 ; No administrator privileges required (PrivilegesRequired=lowest).
 ;
 ; Build with:
 ;   ISCC.exe /DSourceDir="..\.stridit_dev\build\dist\StridIt" packaging\stridit_installer.iss
 
-#define MyAppVersion "1.1.1"
+#define MyAppVersion "1.2.0"
 
 #ifndef SourceDir
   #define SourceDir "..\.stridit_dev\build\dist\StridIt"
@@ -28,8 +28,8 @@ AppName=StridIt
 AppVersion={#MyAppVersion}
 AppVerName=StridIt {#MyAppVersion}
 AppPublisher=Vihaan Aswal (Non-commercial use only)
-AppPublisherURL=https://github.com/Vihaan-Aswal/Masking-Tool
-AppSupportURL=https://github.com/Vihaan-Aswal/Masking-Tool/issues
+AppPublisherURL=https://github.com/Vihaan-Aswal/StridIt
+AppSupportURL=https://github.com/Vihaan-Aswal/StridIt/issues
 DefaultDirName={localappdata}\Programs\StridIt
 DefaultGroupName=StridIt
 PrivilegesRequired=lowest

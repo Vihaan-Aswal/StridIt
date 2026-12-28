@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import shutil
 import subprocess
@@ -39,17 +40,20 @@ def ffmpeg_path_arg(path: str | Path) -> str:
     return abs_path
 
 
-def find_executable(name: str) -> str:
+@functools.lru_cache(maxsize=16)
+def _find_executable_cached(
+    name: str, env_dir: str, path_env: str, frozen: bool, which_id: int
+) -> str:
     """Locate ``ffmpeg`` or ``ffprobe`` in env, frozen bundle, PATH, or D:\\ dev dir."""
+    _ = (path_env, which_id)
     exe_name = f"{name}.exe" if os.name == "nt" and not name.lower().endswith(".exe") else name
 
-    env_dir = os.environ.get(FFMPEG_DIR_ENV_VAR, "").strip()
     if env_dir:
         env_candidate = Path(env_dir) / exe_name
         if env_candidate.is_file():
             return str(env_candidate)
 
-    if bool(getattr(sys, "frozen", False)):
+    if frozen:
         exe_dir = Path(sys.executable).resolve().parent
         frozen_candidates = [exe_dir / "bin" / exe_name, exe_dir / exe_name]
         meipass: object = getattr(sys, "_MEIPASS", None)
@@ -64,6 +68,17 @@ def find_executable(name: str) -> str:
         return found
 
     raise FfmpegError(f"Required executable '{name}' was not found on PATH or in bundled bin/.")
+
+
+def find_executable(name: str) -> str:
+    """Locate ``ffmpeg`` or ``ffprobe`` in env, frozen bundle, PATH, or D:\\ dev dir."""
+    return _find_executable_cached(
+        name,
+        os.environ.get(FFMPEG_DIR_ENV_VAR, "").strip(),
+        os.environ.get("PATH", ""),
+        bool(getattr(sys, "frozen", False)),
+        id(shutil.which),
+    )
 
 
 def run_tool(

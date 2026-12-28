@@ -12,6 +12,7 @@ import logging
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import Any
 
 from stridit.core.config import load_config
 from stridit.core.errors import GpuOomError, VramGuardError
@@ -42,6 +43,7 @@ class VramSnapshot:
 
 _NVML_LOCK = threading.Lock()
 _NVML_INITIALIZED = False
+_NVML_HANDLES: dict[int, Any] = {}
 
 
 def _shutdown_nvml() -> None:
@@ -50,6 +52,7 @@ def _shutdown_nvml() -> None:
         if not _NVML_INITIALIZED:
             return
         _NVML_INITIALIZED = False
+        _NVML_HANDLES.clear()
         with contextlib.suppress(Exception):
             import pynvml  # type: ignore[import-untyped]
 
@@ -67,12 +70,17 @@ def _query_nvml_bytes(device_index: int) -> tuple[int, int, int]:
         if not _NVML_INITIALIZED:
             pynvml.nvmlInit()
             _NVML_INITIALIZED = True
+            _NVML_HANDLES.clear()
         try:
-            handle = pynvml.nvmlDeviceGetHandleByIndex(device_index)
+            handle = _NVML_HANDLES.get(device_index)
+            if handle is None:
+                handle = pynvml.nvmlDeviceGetHandleByIndex(device_index)
+                _NVML_HANDLES[device_index] = handle
             info = pynvml.nvmlDeviceGetMemoryInfo(handle)
             return int(info.total), int(info.used), int(info.free)
         except Exception:
             _NVML_INITIALIZED = False
+            _NVML_HANDLES.clear()
             with contextlib.suppress(Exception):
                 pynvml.nvmlShutdown()
             raise

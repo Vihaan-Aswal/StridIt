@@ -44,6 +44,7 @@ from stridit.workers.vram_guard import (
 )
 
 NVML_SAMPLE_EVERY = 16
+EMPTY_CACHE_RESERVE_THRESHOLD_BYTES = int(2.4 * (1024**3))
 
 
 class Matter(Protocol):
@@ -202,6 +203,7 @@ class MatAnyoneEMatter:
 
         proc: Any = None
         peak_nvml = 0
+        had_error = False
         try:
             with (
                 self._guard.guard_cuda_oom(),
@@ -210,17 +212,42 @@ class MatAnyoneEMatter:
             ):
                 proc = self._create_inference_core()
                 mask_t = torch.from_numpy(mask_arr.astype(np.float32)).to("cuda", non_blocking=True)
-                host_in_u8 = torch.empty((h, w, 3), dtype=torch.uint8, pin_memory=cuda_ok)
-                host_out_u8 = torch.empty((h, w), dtype=torch.uint8, pin_memory=cuda_ok)
-                host_in_np = host_in_u8.numpy()
-                host_out_np = host_out_u8.numpy()
+                # Double-buffered pinned H2D/D2H buffers with CUDA events for overlap.
+                host_in = [
+                    torch.empty((h, w, 3), dtype=torch.uint8, pin_memory=cuda_ok) for _ in range(2)
+                ]
+                host_out = [
+                    torch.empty((h, w), dtype=torch.uint8, pin_memory=cuda_ok) for _ in range(2)
+                ]
+                host_in_np = [buf.numpy() for buf in host_in]
+                host_out_np = [buf.numpy() for buf in host_out]
+                out_events = [
+                    torch.cuda.Event() if cuda_ok else None  # type: ignore[no-untyped-call]
+                    for _ in range(2)
+                ]
+                pending_out: tuple[int, int, float] | None = None  # (slot, frame_idx, dt_ms)
+
+                def _flush_pending() -> None:
+                    nonlocal pending_out
+                    if pending_out is None:
+                        return
+                    p_slot, p_idx, p_dt = pending_out
+                    pending_out = None
+                    ev = out_events[p_slot]
+                    if ev is not None:
+                        ev.synchronize()
+                    write_alpha(p_idx, host_out_np[p_slot])
+                    if on_frame is not None:
+                        on_frame(p_idx + 1, count, p_dt)
 
                 for idx in range(count):
                     if cancel_event is not None and cancel_event.is_set():
                         break
-                    host_in_np[:] = read_rgb(idx)
+                    slot = idx & 1
+                    host_in_np[slot][:] = read_rgb(idx)
                     frame_t = (
-                        host_in_u8.to("cuda", non_blocking=True)
+                        host_in[slot]
+                        .to("cuda", non_blocking=True)
                         .permute(2, 0, 1)
                         .to(dtype=torch.float32)
                         .mul_(1.0 / 255.0)
@@ -242,24 +269,38 @@ class MatAnyoneEMatter:
 
                     alpha_t = proc.output_prob_to_mask(out)
                     alpha_u8_gpu = alpha_t.mul(255.0).round_().clamp_(0, 255).to(torch.uint8)
-                    host_out_u8.copy_(alpha_u8_gpu, non_blocking=False)
+                    # Drain previous slot before reusing or falling back to sync copy.
+                    _flush_pending()
+                    host_out[slot].copy_(alpha_u8_gpu, non_blocking=cuda_ok)
+                    ev = out_events[slot]
+                    if ev is not None:
+                        ev.record()
                     dt_ms = (time.perf_counter() - t_f0) * 1000.0
-
-                    write_alpha(idx, host_out_np)
+                    pending_out = (slot, idx, dt_ms)
 
                     if idx == 0 or (idx + 1) % NVML_SAMPLE_EVERY == 0 or idx == count - 1:
                         nvml_now = self._guard.query_snapshot().used_bytes
                         if nvml_now > peak_nvml:
                             peak_nvml = nvml_now
 
-                    if on_frame is not None:
-                        on_frame(idx + 1, count, dt_ms)
+                if not (cancel_event is not None and cancel_event.is_set()):
+                    _flush_pending()
+        except BaseException:
+            had_error = True
+            raise
         finally:
             if cuda_ok:
                 torch.cuda.synchronize()
             self.last_peak_nvml_bytes = max(peak_nvml, self._guard.query_snapshot().used_bytes)
             del proc
-            self._guard.release_cache()
+            cancelled = cancel_event is not None and cancel_event.is_set()
+            if (
+                had_error
+                or cancelled
+                or not cuda_ok
+                or int(torch.cuda.memory_reserved()) > EMPTY_CACHE_RESERVE_THRESHOLD_BYTES
+            ):
+                self._guard.release_cache()
 
     def unload(self) -> None:
         self._model = None

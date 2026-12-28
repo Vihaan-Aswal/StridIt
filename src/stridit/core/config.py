@@ -6,7 +6,8 @@ Satisfies FR-S01, FR-M02, FR-Y01, NFR-M1, NFR-M2, NFR-D3, D-05, D-08, D-11.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+import threading
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +78,37 @@ class AppConfig:
         return get_default_export_dir(self.default_export_dir)
 
 
+_DEFAULT_CONFIG = AppConfig()
+_KNOWN_KEYS: frozenset[str] = frozenset(f.name for f in fields(AppConfig))
+_CONFIG_CACHE_LOCK = threading.Lock()
+_CONFIG_CACHE: dict[str, tuple[int, int, AppConfig]] = {}
+
+
+def _config_to_dict(config: AppConfig) -> dict[str, Any]:
+    return {
+        "keep_session_for_resume": config.keep_session_for_resume,
+        "quality_default": config.quality_default,
+        "matte_preset_default": config.matte_preset_default,
+        "matting_engine": config.matting_engine,
+        "matting_budget_mp": config.matting_budget_mp,
+        "refine_edges": config.refine_edges,
+        "vram_cap_gb": config.vram_cap_gb,
+        "ram_budget_gb": config.ram_budget_gb,
+        "proxy_max_h": config.proxy_max_h,
+        "log_max_mb": config.log_max_mb,
+        "log_files": config.log_files,
+        "models_dir": config.models_dir,
+        "default_export_dir": config.default_export_dir,
+        "first_run_completed": config.first_run_completed,
+        "autosave_interval_s": config.autosave_interval_s,
+        "audio_volume": config.audio_volume,
+        "audio_muted": config.audio_muted,
+        "recent_files": list(config.recent_files),
+        "workspace_splitter_sizes": list(config.workspace_splitter_sizes),
+        "clip_meta_collapsed": config.clip_meta_collapsed,
+    }
+
+
 def _require_bool(raw: dict[str, Any], key: str, default: bool) -> bool:
     val = raw.get(key, default)
     if not isinstance(val, bool):
@@ -122,9 +154,8 @@ def validate_config_dict(raw: dict[str, Any]) -> AppConfig:
     if not isinstance(raw, dict):
         raise ConfigValidationError("Config root must be a JSON object")
 
-    defaults = AppConfig()
-    known_keys = set(asdict(defaults).keys())
-    unknown = sorted(set(raw.keys()) - known_keys)
+    defaults = _DEFAULT_CONFIG
+    unknown = sorted(set(raw.keys()) - _KNOWN_KEYS)
     if unknown:
         raise ConfigValidationError(f"Unknown config key(s): {', '.join(unknown)}")
 
@@ -222,22 +253,41 @@ def validate_config_dict(raw: dict[str, Any]) -> AppConfig:
 def load_config(path: Path | None = None) -> AppConfig:
     """Load and validate ``config.json``; return defaults if the file does not exist."""
     cfg_path = path if path is not None else get_config_path()
-    if not cfg_path.exists():
-        return AppConfig()
+    cache_key = str(cfg_path.resolve())
+    try:
+        st = cfg_path.stat()
+    except OSError:
+        with _CONFIG_CACHE_LOCK:
+            _CONFIG_CACHE.pop(cache_key, None)
+        return _DEFAULT_CONFIG
+    with _CONFIG_CACHE_LOCK:
+        cached = _CONFIG_CACHE.get(cache_key)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
     try:
         raw = json.loads(cfg_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise ConfigValidationError(f"Invalid JSON in {cfg_path.name}: {exc.msg}") from exc
     if not isinstance(raw, dict):
         raise ConfigValidationError(f"Config file {cfg_path.name} must contain a JSON object")
-    return validate_config_dict(raw)
+    cfg = validate_config_dict(raw)
+    with _CONFIG_CACHE_LOCK:
+        _CONFIG_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, cfg)
+    return cfg
 
 
 def save_config(config: AppConfig, path: Path | None = None) -> Path:
     """Persist ``config`` atomically to ``config.json``."""
     cfg_path = path if path is not None else get_config_path()
-    payload = asdict(config)
-    payload["recent_files"] = list(config.recent_files)
-    payload["workspace_splitter_sizes"] = list(config.workspace_splitter_sizes)
+    payload = _config_to_dict(config)
     atomic_write_json(cfg_path, payload)
+    cache_key = str(cfg_path.resolve())
+    try:
+        st = cfg_path.stat()
+    except OSError:
+        with _CONFIG_CACHE_LOCK:
+            _CONFIG_CACHE.pop(cache_key, None)
+    else:
+        with _CONFIG_CACHE_LOCK:
+            _CONFIG_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, config)
     return cfg_path

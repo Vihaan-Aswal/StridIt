@@ -29,7 +29,7 @@ from stridit.core.errors import (
 from stridit.core.ipc_schemas import ExportStartCmd
 from stridit.core.jobs import JobContext
 from stridit.core.protocol import Message
-from stridit.core.shm import FrameDescriptor, PixelFormat, ShmSenderChannel, read_shm_frame
+from stridit.core.shm import FrameDescriptor, PixelFormat, ShmSenderChannel, open_shm_frame
 from stridit.pipeline.compositing import (
     apply_alpha_mode_rgba,
     apply_edge_finishing_f32,
@@ -288,10 +288,11 @@ class ExportController:
                 "media", "media.full_frame", {"index": idx}
             ).result(timeout=30.0)
             f_desc = FrameDescriptor.from_dict(f_res.payload)
-            f_raw = read_shm_frame(f_desc)
+            with open_shm_frame(f_desc) as f_view:
+                rgb_u8 = (
+                    np.frombuffer(f_view, dtype=np.uint8).reshape((f_desc.h, f_desc.w, 3)).copy()
+                )
             self._win.supervisor.send_command("media", "shm.ack", {"shm": f_desc.shm})
-            rgb_view = np.frombuffer(f_raw, dtype=np.uint8).reshape((f_desc.h, f_desc.w, 3))
-            rgb_u8 = rgb_view.copy() if do_defringe else rgb_view
             if pfmt == "gbrapf32":
                 # Float EXR: decontaminate in float sRGB (crop-local), then EOTF
                 # to linear and pack with ffmpeg-premultiply compensation.

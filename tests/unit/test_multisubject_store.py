@@ -189,12 +189,12 @@ def test_legacy_v1_index_and_chunks_read_as_obj1(tmp_path: Path) -> None:
     assert np.array_equal(reloaded.get_mask(0), _mask(255))
     assert reloaded.has_alpha(1) is True and int(reloaded.get_alpha(1)[0, 0]) == 120  # type: ignore[index]
     assert reloaded.list_obj_ids() == [1]
-    # Saving after reload upgrades the index to v2 while obj-1 chunks stay legacy-named.
+    # Saving after reload upgrades the index to v3 RLE while obj-1 chunks stay legacy-named.
     reloaded.put_mask(2, _mask(255), obj_id=2)
     upgraded = json.loads(index_path.read_text(encoding="utf-8"))
-    assert upgraded["version"] == 2 and upgraded["obj_ids"] == [1, 2]
-    assert upgraded["states"]["1:0"] == "locked" and upgraded["states"]["2:2"] == "ai"
-    assert upgraded["alpha_frames"] == [[1, 1]]
+    assert upgraded["version"] == 3 and upgraded["obj_ids"] == [1, 2]
+    assert upgraded["states_rle"] == {"1": [[0, 0, "locked"]], "2": [[2, 2, "ai"]]}
+    assert upgraded["alpha_frames_rle"] == {"1": [[1, 1]]}
     assert (legacy.masks_dir / "chunk_0000.vmk").is_file()
 
 
@@ -382,7 +382,8 @@ def test_mask_store_ignores_malformed_index_refs(tmp_path: Path) -> None:
         [2, 4],
     ]
     raw["crop_alpha_frames"] = [[1, "oops"], [False, 0], [1, 7]]
-    raw["states"]["1:-3"] = "ai"
+    raw.setdefault("states", {})["1:-3"] = "ai"
+    raw.setdefault("states_rle", {})["1"] = [[0, 0, "ai"], [-1, 2, "ai"], [True, 3, "locked"]]
     idx_path.write_text(json.dumps(raw), encoding="utf-8")
 
     reloaded = _store(tmp_path)

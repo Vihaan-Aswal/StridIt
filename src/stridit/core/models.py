@@ -14,6 +14,7 @@ import logging
 import os
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -119,13 +120,27 @@ def load_model_manifest(manifest_path: Path | None = None) -> dict[str, ModelSpe
 MODEL_SPECS: dict[str, ModelSpec] = load_model_manifest()
 
 
+_DIGEST_CACHE_LOCK = threading.Lock()
+_DIGEST_CACHE: dict[tuple[str, int, int], str] = {}
+_DOWNLOAD_CHUNK_BYTES = 262144  # 256 KiB
+_PROGRESS_INTERVAL_S = 0.05
+
+
 def compute_file_sha256(path: Path, *, chunk_bytes: int = 1024 * 1024) -> str:
-    """Return uppercase hex SHA-256 of ``path`` using streaming chunks."""
-    digest = hashlib.sha256()
+    """Return uppercase hex SHA-256 of ``path`` using ``hashlib.file_digest`` and stat cache."""
+    _ = chunk_bytes
+    resolved = str(path.resolve())
+    st = path.stat()
+    cache_key = (resolved, st.st_size, st.st_mtime_ns)
+    with _DIGEST_CACHE_LOCK:
+        cached = _DIGEST_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
     with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(chunk_bytes), b""):
-            digest.update(chunk)
-    return digest.hexdigest().upper()
+        result = hashlib.file_digest(fh, "sha256").hexdigest().upper()
+    with _DIGEST_CACHE_LOCK:
+        _DIGEST_CACHE[cache_key] = result
+    return result
 
 
 def resolve_model_path(
@@ -299,6 +314,7 @@ def download_model_weights(
 
     attempts = max(1, int(max_retries))
     last_os_err: OSError | None = None
+    stream_sha: str | None = None
     for attempt in range(1, attempts + 1):
         existing_bytes = partial_path.stat().st_size if partial_path.is_file() else 0
         headers: dict[str, str] = {"User-Agent": f"{APP_NAME}/{APP_VERSION}"}
@@ -309,6 +325,7 @@ def download_model_weights(
         mode = "wb"
         downloaded = 0
         total_bytes = spec.size_bytes
+        stream_sha = None
 
         try:
             with urllib.request.urlopen(req, timeout=timeout_s) as resp:
@@ -328,6 +345,8 @@ def download_model_weights(
                     if raw_len.isdigit():
                         total_bytes = int(raw_len)
 
+                hasher = hashlib.sha256() if mode == "wb" else None
+                last_progress_t = time.monotonic()
                 if on_progress is not None:
                     on_progress(downloaded, total_bytes)
 
@@ -337,15 +356,24 @@ def download_model_weights(
                             fh.flush()
                             os.fsync(fh.fileno())
                             raise CancelledError("Model download cancelled by user.")
-                        chunk = resp.read(65536)
+                        chunk = resp.read(_DOWNLOAD_CHUNK_BYTES)
                         if not chunk:
                             break
                         fh.write(chunk)
+                        if hasher is not None:
+                            hasher.update(chunk)
                         downloaded += len(chunk)
                         if on_progress is not None:
-                            on_progress(downloaded, total_bytes)
+                            now_t = time.monotonic()
+                            if (now_t - last_progress_t) >= _PROGRESS_INTERVAL_S:
+                                on_progress(downloaded, total_bytes)
+                                last_progress_t = now_t
                     fh.flush()
                     os.fsync(fh.fileno())
+                if on_progress is not None:
+                    on_progress(downloaded, total_bytes)
+                if hasher is not None:
+                    stream_sha = hasher.hexdigest().upper()
             last_os_err = None
             break
         except urllib.error.HTTPError as exc:
@@ -378,7 +406,7 @@ def download_model_weights(
             "Click Download / Resume to continue."
         ) from last_os_err
 
-    actual_sha = compute_file_sha256(partial_path)
+    actual_sha = stream_sha if stream_sha is not None else compute_file_sha256(partial_path)
     if actual_sha != expected_sha:
         with contextlib.suppress(OSError):
             partial_path.unlink()

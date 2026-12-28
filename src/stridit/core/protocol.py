@@ -7,9 +7,9 @@ fields are ignored on decode.
 
 from __future__ import annotations
 
+import itertools
 import json
 import struct
-import uuid
 from dataclasses import dataclass, field
 from typing import IO, Any, Literal
 
@@ -18,19 +18,25 @@ from stridit.core.errors import BadInputError, ErrorCode, VmtError
 PROTOCOL_VERSION = 1
 MAX_MESSAGE_BYTES = 1024 * 1024  # 1 MiB (docs/04 §1)
 _HEADER_STRUCT = struct.Struct("<I")
+_MSG_SEQ = itertools.count(1)
+
+
+def _next_msg_id() -> str:
+    return f"m{next(_MSG_SEQ):x}"
+
 
 MessageKind = Literal["cmd", "res", "evt", "err"]
 VALID_KINDS = frozenset({"cmd", "res", "evt", "err"})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Message:
     """Protocol v1 envelope."""
 
     kind: MessageKind
     name: str
     payload: dict[str, Any] = field(default_factory=dict)
-    id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    id: str = field(default_factory=_next_msg_id)
     reply_to: str | None = None
     v: int = PROTOCOL_VERSION
 
@@ -54,7 +60,7 @@ def make_command(
         kind="cmd",
         name=name,
         payload=dict(payload) if payload is not None else {},
-        id=msg_id or uuid.uuid4().hex[:12],
+        id=msg_id or _next_msg_id(),
     )
 
 
@@ -111,7 +117,7 @@ def decode_message_bytes(body: bytes) -> Message:
     if len(body) > MAX_MESSAGE_BYTES:
         raise BadInputError(f"Message exceeds {MAX_MESSAGE_BYTES} byte limit ({len(body)} bytes)")
     try:
-        raw = json.loads(body.decode("utf-8"))
+        raw = json.loads(body)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise BadInputError(f"Malformed JSON frame: {exc}") from exc
 
@@ -154,13 +160,16 @@ def decode_message_bytes(body: bytes) -> Message:
 
 def _read_exact(stream: IO[bytes], n: int) -> bytes:
     """Read exactly ``n`` bytes from a binary stream, returning b'' on clean EOF at byte 0."""
-    chunks: list[bytes] = []
-    remaining = n
+    first = stream.read(n)
+    if not first:
+        return b""
+    if len(first) == n:
+        return first
+    chunks: list[bytes] = [first]
+    remaining = n - len(first)
     while remaining > 0:
         chunk = stream.read(remaining)
         if not chunk:
-            if not chunks:
-                return b""
             raise BadInputError(f"Truncated IPC frame: expected {n} bytes, got {n - remaining}")
         chunks.append(chunk)
         remaining -= len(chunk)

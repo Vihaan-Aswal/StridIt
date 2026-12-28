@@ -33,7 +33,7 @@ from stridit.core.ipc_schemas import (
 )
 from stridit.core.models import verify_model_weights
 from stridit.core.protocol import Message
-from stridit.core.shm import FrameDescriptor, ShmChunkBuffer, ShmSenderChannel, read_shm_frame
+from stridit.core.shm import FrameDescriptor, ShmChunkBuffer, ShmSenderChannel, open_shm_frame
 from stridit.pipeline.mask_hygiene import clean_binary_mask_u8
 from stridit.pipeline.memory_gate import PerObjectMemoryGate
 from stridit.workers.base import WorkerBase
@@ -127,18 +127,33 @@ def _select_obj_channel(logits: Any, obj_ids: Any, obj_id: int) -> Any:
     return logits
 
 
-def _logits_to_mask_u8(
+def _logits_to_mask_and_max(
     logits: Any, expected_h: int, expected_w: int, *, channel: int = 0
-) -> NDArray[np.uint8]:
+) -> tuple[NDArray[np.uint8], float]:
+    """Convert logits to a cleaned uint8 mask and max logit using a single D2H sync."""
     sel = logits[channel] if hasattr(logits, "shape") and len(logits.shape) >= 3 else logits
-    arr = (sel > 0.0).detach().cpu().numpy()
+    has_elems = bool(hasattr(sel, "numel") and sel.numel() > 0)
+    if has_elems:
+        max_t = sel.max().detach().cpu()
+        arr = (sel > 0.0).detach().cpu().numpy()
+        max_logit = float(max_t.item())
+    else:
+        arr = (sel > 0.0).detach().cpu().numpy()
+        max_logit = -1.0
     if arr.ndim == 3:
         arr = arr[0]
     mask_u8: NDArray[np.uint8] = np.ascontiguousarray(arr.astype(np.uint8) * np.uint8(255))
     if mask_u8.shape != (expected_h, expected_w):
         resized = cv2.resize(mask_u8, (expected_w, expected_h), interpolation=cv2.INTER_NEAREST)
         mask_u8 = np.ascontiguousarray(resized, dtype=np.uint8)
-    return clean_binary_mask_u8(mask_u8)
+    return clean_binary_mask_u8(mask_u8), max_logit
+
+
+def _logits_to_mask_u8(
+    logits: Any, expected_h: int, expected_w: int, *, channel: int = 0
+) -> NDArray[np.uint8]:
+    mask_u8, _ = _logits_to_mask_and_max(logits, expected_h, expected_w, channel=channel)
+    return mask_u8
 
 
 # SAM2 ImageNet normalization applied to ``inference_state["images"]``: normalized CHW
@@ -596,9 +611,11 @@ class TrackerWorker(WorkerBase):
         with self._guard.guard_cuda_oom(), torch.inference_mode():
             if isinstance(raw_mask, dict):
                 in_desc = FrameDescriptor.from_dict(raw_mask)
-                raw_bytes = read_shm_frame(in_desc)
-                mask_arr = np.frombuffer(raw_bytes, dtype=np.uint8).reshape((in_desc.h, in_desc.w))
-                mask_bool = mask_arr > 127
+                with open_shm_frame(in_desc) as raw_view:
+                    mask_bool = (
+                        np.frombuffer(raw_view, dtype=np.uint8).reshape((in_desc.h, in_desc.w))
+                        > 127
+                    ).copy()
                 _fidx, ret_obj_ids, out_logits = self._predictor.add_new_mask(
                     inference_state=self._state,
                     frame_idx=local_idx,
@@ -627,10 +644,12 @@ class TrackerWorker(WorkerBase):
                 # refine prev_sam_mask_logits instead of resetting the frame from scratch.
                 if isinstance(raw_seed_mask, dict):
                     seed_desc = FrameDescriptor.from_dict(raw_seed_mask)
-                    seed_bytes = read_shm_frame(seed_desc)
-                    seed_arr = np.frombuffer(seed_bytes, dtype=np.uint8).reshape(
-                        (seed_desc.h, seed_desc.w)
-                    )
+                    with open_shm_frame(seed_desc) as seed_view:
+                        seed_arr = (
+                            np.frombuffer(seed_view, dtype=np.uint8)
+                            .reshape((seed_desc.h, seed_desc.w))
+                            .copy()
+                        )
                     seed_bool = seed_arr > 127
                     self._predictor.add_new_mask(
                         inference_state=self._state,
@@ -802,9 +821,10 @@ class TrackerWorker(WorkerBase):
                         per_obj: list[tuple[int, Any, int]] = []
                         for emit_oid in emit_ids:
                             sel = _select_obj_channel(out_logits, ret_ids, emit_oid)
-                            m_u8 = _logits_to_mask_u8(sel, self._proxy_h, self._proxy_w)
+                            m_u8, max_logit = _logits_to_mask_and_max(
+                                sel, self._proxy_h, self._proxy_w
+                            )
                             a_px = int(np.count_nonzero(m_u8))
-                            max_logit = float(sel.max().item()) if sel.numel() > 0 else -1.0
                             # v0.3-B/3B: per-obj_id clean-room memory gating.
                             admit_oid, reason_oid = gate.should_admit(
                                 emit_oid,

@@ -516,8 +516,14 @@ def prepare_first_mask_crop(
     """Extract and resize the chunk seed binary mask ``(0/255)`` to ``(matte_h, matte_w)``."""
     if proxy_mask_u8.ndim != 2:
         raise BadInputError(f"Expected 2D proxy mask, got {proxy_mask_u8.shape}")
-    full_mask = cv2.resize(proxy_mask_u8, (full_w, full_h), interpolation=cv2.INTER_NEAREST)
-    cropped = full_mask[crop_box.y0 : crop_box.y1, crop_box.x0 : crop_box.x1]
+    proxy_h, proxy_w = proxy_mask_u8.shape
+    sx = proxy_w / float(max(1, full_w))
+    sy = proxy_h / float(max(1, full_h))
+    px0 = max(0, min(proxy_w - 1, int(math.floor(crop_box.x0 * sx))))
+    py0 = max(0, min(proxy_h - 1, int(math.floor(crop_box.y0 * sy))))
+    px1 = max(px0 + 1, min(proxy_w, int(math.ceil(crop_box.x1 * sx))))
+    py1 = max(py0 + 1, min(proxy_h, int(math.ceil(crop_box.y1 * sy))))
+    cropped = proxy_mask_u8[py0:py1, px0:px1]
     resized = cv2.resize(cropped, (matte_w, matte_h), interpolation=cv2.INTER_NEAREST)
     binary = ((resized > 127).astype(np.uint8)) * np.uint8(255)
     return np.ascontiguousarray(binary, dtype=np.uint8)
@@ -624,6 +630,44 @@ def paste_alpha_to_full_frame(
     if crop_box.x0 < 0 or crop_box.y0 < 0 or crop_box.x1 > full_w or crop_box.y1 > full_h:
         raise BadInputError(f"CropBox {crop_box} out of bounds for {full_w}x{full_h}")
 
+    if not (refine_edges and full_rgb is not None):
+        dst = full_matte[crop_box.y0 : crop_box.y1, crop_box.x0 : crop_box.x1]
+        if alpha_crop_u8.shape != (crop_box.height, crop_box.width):
+            cv2.resize(
+                alpha_crop_u8,
+                (crop_box.width, crop_box.height),
+                interpolation=cv2.INTER_CUBIC,
+                dst=dst,
+            )
+        else:
+            dst[:] = alpha_crop_u8
+
+        # Taper only thin interior border slices so crop edges never show seams.
+        if seam_feather_px > 0:
+            fx = min(seam_feather_px, crop_box.width // 4)
+            fy = min(seam_feather_px, crop_box.height // 4)
+            if fx > 0:
+                ramp_x = np.linspace(0.0, 1.0, fx, endpoint=False, dtype=np.float32)
+                if crop_box.x0 > 0:
+                    dst[:, :fx] = np.rint(
+                        dst[:, :fx].astype(np.float32) * ramp_x[np.newaxis, :]
+                    ).astype(np.uint8)
+                if crop_box.x1 < full_w:
+                    dst[:, -fx:] = np.rint(
+                        dst[:, -fx:].astype(np.float32) * ramp_x[::-1][np.newaxis, :]
+                    ).astype(np.uint8)
+            if fy > 0:
+                ramp_y = np.linspace(0.0, 1.0, fy, endpoint=False, dtype=np.float32)
+                if crop_box.y0 > 0:
+                    dst[:fy, :] = np.rint(
+                        dst[:fy, :].astype(np.float32) * ramp_y[:, np.newaxis]
+                    ).astype(np.uint8)
+                if crop_box.y1 < full_h:
+                    dst[-fy:, :] = np.rint(
+                        dst[-fy:, :].astype(np.float32) * ramp_y[::-1, np.newaxis]
+                    ).astype(np.uint8)
+        return full_matte
+
     alpha_f = alpha_crop_u8.astype(np.float32) / 255.0
     if alpha_f.shape != (crop_box.height, crop_box.width):
         alpha_f = cv2.resize(
@@ -633,14 +677,13 @@ def paste_alpha_to_full_frame(
         ).astype(np.float32)
     alpha_f = np.clip(alpha_f, 0.0, 1.0)
 
-    if refine_edges and full_rgb is not None:
-        crop_rgb = full_rgb[crop_box.y0 : crop_box.y1, crop_box.x0 : crop_box.x1]
-        guide_gray = cv2.cvtColor(crop_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
-        upscale_factor = max(
-            crop_box.width / float(max(1, alpha_crop_u8.shape[1])),
-            crop_box.height / float(max(1, alpha_crop_u8.shape[0])),
-        )
-        alpha_f = refine_alpha_guided(alpha_f, guide_gray, upscale_factor=upscale_factor)
+    crop_rgb = full_rgb[crop_box.y0 : crop_box.y1, crop_box.x0 : crop_box.x1]
+    guide_gray = cv2.cvtColor(crop_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
+    upscale_factor = max(
+        crop_box.width / float(max(1, alpha_crop_u8.shape[1])),
+        crop_box.height / float(max(1, alpha_crop_u8.shape[0])),
+    )
+    alpha_f = refine_alpha_guided(alpha_f, guide_gray, upscale_factor=upscale_factor)
 
     # Taper only sides strictly interior to the full frame so crop edges never show seams.
     if seam_feather_px > 0:

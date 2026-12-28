@@ -122,7 +122,7 @@ class AudioTrackReader:
             if codec is None or not codec.sample_rate or not codec.channels or time_base <= 0.0:
                 container.close()
                 return self
-            stream.thread_type = "AUTO"
+            codec.thread_type = "AUTO"
             self._stream_tb = time_base
             self._stream_start_s = float(stream.start_time or 0) * time_base
             duration_s = 0.0
