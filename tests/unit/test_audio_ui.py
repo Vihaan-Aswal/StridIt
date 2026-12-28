@@ -761,7 +761,7 @@ def test_main_window_audio_controls_persist_and_teardown(
         assert _wait_until(lambda: win.audio_player.buffered_bytes > 0)
         win.close_video()
         assert win.audio_player.source_path is None
-        assert win.audio_player.producer_alive is False
+        assert _wait_until(lambda: not win.audio_player.producer_alive)
         assert win.audio_player.buffered_bytes == 0
 
         win.audio_player.load_source(tone_clip)

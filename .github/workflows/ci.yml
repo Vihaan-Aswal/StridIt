@@ -78,22 +78,34 @@ jobs:
           $zip = Join-Path $env:RUNNER_TEMP "ffmpeg-release-essentials.zip"
           $extract = Join-Path $env:RUNNER_TEMP "ffmpeg-extract"
           $dest = Join-Path $env:RUNNER_TEMP "ffmpeg-bin"
-          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $zip
-          Expand-Archive -Path $zip -DestinationPath $extract -Force
-          New-Item -ItemType Directory -Path $dest -Force | Out-Null
-          $ffmpegExe = Get-ChildItem -Path $extract -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
-          Copy-Item -LiteralPath $ffmpegExe.FullName -Destination (Join-Path $dest "ffmpeg.exe") -Force
-          $ffprobeExe = Join-Path $ffmpegExe.DirectoryName "ffprobe.exe"
-          Copy-Item -LiteralPath $ffprobeExe -Destination (Join-Path $dest "ffprobe.exe") -Force
-          Remove-Item -LiteralPath $zip -Force
-          Remove-Item -LiteralPath $extract -Recurse -Force
+          try {
+            Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $zip
+            Expand-Archive -Path $zip -DestinationPath $extract -Force
+            New-Item -ItemType Directory -Path $dest -Force | Out-Null
+            $ffmpegExe = Get-ChildItem -Path $extract -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+            Copy-Item -LiteralPath $ffmpegExe.FullName -Destination (Join-Path $dest "ffmpeg.exe") -Force
+            $ffprobeExe = Join-Path $ffmpegExe.DirectoryName "ffprobe.exe"
+            Copy-Item -LiteralPath $ffprobeExe -Destination (Join-Path $dest "ffprobe.exe") -Force
+          } catch {
+            Write-Warning "gyan.dev FFmpeg download failed ($_); falling back to Chocolatey."
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+            if (Test-Path -LiteralPath $extract) { Remove-Item -LiteralPath $extract -Recurse -Force }
+          }
 
       - name: Add FFmpeg to PATH
         shell: pwsh
         run: |
           $dest = Join-Path $env:RUNNER_TEMP "ffmpeg-bin"
-          Add-Content -Path $env:GITHUB_PATH -Value $dest
-          & (Join-Path $dest "ffmpeg.exe") -version | Select-Object -First 1
+          $ffmpegPath = Join-Path $dest "ffmpeg.exe"
+          if (Test-Path -LiteralPath $ffmpegPath) {
+            Add-Content -Path $env:GITHUB_PATH -Value $dest
+            & $ffmpegPath -version | Select-Object -First 1
+          } else {
+            ffmpeg -version | Select-Object -First 1
+          }
 
       - name: Install dependencies
         shell: pwsh
