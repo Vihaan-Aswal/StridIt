@@ -184,7 +184,9 @@ def test_m3_11_prompt_and_export_with_mask_store(
         win._on_point_prompted(160.0, 90.0, 1)
         assert _spin_until(app, lambda: win._strip_states.get(0) == "locked")
         assert win._mask_store is not None
-        assert win._mask_store.get_key_flag(0) == "locked"
+        assert _spin_until(
+            app, lambda: win._mask_store is not None and win._mask_store.get_key_flag(0) == "locked"
+        )
 
         # Export using real MaskStore + ExportWorker
         dest = tmp_path / "m3_ui_out.mov"
