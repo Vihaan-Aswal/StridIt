@@ -55,9 +55,10 @@ _CROP_ALPHA_HDR = struct.Struct("<IIIIIIII")
 _DELTA_FRAME_HDR = struct.Struct("<I")
 _DELTA_CROP_HDR = struct.Struct("<IIIIIIIIB")
 DEFAULT_CHUNK_SIZE = 32
-DEFAULT_CHUNK_CACHE_SIZE = 8
+DEFAULT_CHUNK_CACHE_SIZE = 64
+DEFAULT_ALPHA_CACHE_MAX_BYTES = 128 * 1024 * 1024
 INDEX_FILENAME = "index.json"
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 
 ChannelKind = Literal["mask", "alpha", "crop"]
 KeyFlag = Literal["ai", "locked"]
@@ -104,17 +105,16 @@ def _validate_obj_id(obj_id: int) -> int:
 
 def pack_binary_mask(mask_u8: NDArray[np.uint8]) -> bytes:
     """Pack a binary ``(H, W)`` uint8 mask into packbits+zlib bytes."""
-    packed = np.packbits((mask_u8 > 127).astype(np.uint8).ravel()).tobytes()
-    return zlib.compress(packed, level=6)
+    packed = np.packbits(mask_u8 > 127).tobytes()
+    return zlib.compress(packed, level=1)
 
 
 def unpack_binary_mask(compressed: bytes, width: int, height: int) -> NDArray[np.uint8]:
     """Unpack packbits+zlib bytes into a contiguous ``(height, width)`` uint8 ``0/255`` mask."""
     packed = np.frombuffer(zlib.decompress(compressed), dtype=np.uint8)
     bits = np.unpackbits(packed)[: width * height]
-    return np.ascontiguousarray(
-        (bits.reshape((height, width)) * np.uint8(255)).astype(np.uint8), dtype=np.uint8
-    )
+    bits *= np.uint8(255)
+    return np.ascontiguousarray(bits.reshape((height, width)), dtype=np.uint8)
 
 
 @dataclass(frozen=True)
@@ -169,8 +169,11 @@ def _encode_alpha_delta_chunk(
     h: int,
     frames: dict[int, tuple[KeyFlag, bytes]],
 ) -> bytes:
-    """Temporal-delta + single-stream zlib chunk for proxy-resolution soft alpha."""
-    raw_parts: list[bytes] = []
+    """Temporal-delta + single-stream streaming zlib chunk for proxy-resolution soft alpha."""
+    comp = zlib.compressobj(level=1)
+    out_parts: list[bytes] = [
+        _VMK_HEADER.pack(VMK_MAGIC, start_frame, count, w, h, CODEC_ALPHA_DELTA_ZLIB)
+    ]
     prev: NDArray[np.uint8] | None = None
     expected_bytes = w * h
     for fidx in sorted(frames):
@@ -180,15 +183,20 @@ def _encode_alpha_delta_chunk(
             raise ValueError(
                 f"Alpha raw payload mismatch: expected {expected_bytes}, got {arr.size}"
             )
-        raw_parts.append(_DELTA_FRAME_HDR.pack(fidx))
+        c1 = comp.compress(_DELTA_FRAME_HDR.pack(fidx))
+        if c1:
+            out_parts.append(c1)
         if prev is None:
-            raw_parts.append(raw_alpha)
+            c2 = comp.compress(raw_alpha)
         else:
-            raw_parts.append(np.subtract(arr, prev, dtype=np.uint8).tobytes())
+            c2 = comp.compress(np.subtract(arr, prev, dtype=np.uint8).tobytes())
+        if c2:
+            out_parts.append(c2)
         prev = arr
-    compressed = zlib.compress(b"".join(raw_parts), level=3)
-    hdr = _VMK_HEADER.pack(VMK_MAGIC, start_frame, count, w, h, CODEC_ALPHA_DELTA_ZLIB)
-    return hdr + compressed
+    tail = comp.flush()
+    if tail:
+        out_parts.append(tail)
+    return b"".join(out_parts)
 
 
 def _decode_alpha_delta_chunk(payload: bytes, w: int, h: int) -> dict[int, tuple[KeyFlag, bytes]]:
@@ -218,35 +226,48 @@ def _encode_crop_alpha_delta_chunk(
     h: int,
     frames: dict[int, tuple[KeyFlag, bytes]],
 ) -> bytes:
-    """Temporal-delta + single-stream zlib chunk for native crop-resolution soft alpha."""
-    raw_parts: list[bytes] = []
+    """Temporal-delta + streaming zlib chunk for native crop-resolution soft alpha."""
+    comp = zlib.compressobj(level=1)
+    out_parts: list[bytes] = [
+        _VMK_HEADER.pack(VMK_MAGIC, start_frame, count, w, h, CODEC_CROP_ALPHA_DELTA_ZLIB)
+    ]
     prev_arr: NDArray[np.uint8] | None = None
     prev_shape: tuple[int, int] | None = None
+    hdr_sz = _CROP_ALPHA_HDR.size
     for fidx in sorted(frames):
         _kflag, blob = frames[fidx]
-        if len(blob) < _CROP_ALPHA_HDR.size:
+        if len(blob) < hdr_sz:
             raise ValueError("Crop alpha blob truncated")
         x0, y0, x1, y1, full_w, full_h, cw, ch = _CROP_ALPHA_HDR.unpack_from(blob, 0)
-        pixel_bytes = blob[_CROP_ALPHA_HDR.size :]
-        arr = np.frombuffer(pixel_bytes, dtype=np.uint8)
-        if arr.size != cw * ch:
-            raise ValueError(f"Crop alpha size mismatch: expected {cw * ch}, got {arr.size}")
+        nbytes = cw * ch
+        if len(blob) - hdr_sz != nbytes:
+            raise ValueError(
+                f"Crop alpha size mismatch: expected {nbytes}, got {len(blob) - hdr_sz}"
+            )
+        arr = np.frombuffer(blob, dtype=np.uint8, count=nbytes, offset=hdr_sz)
         if prev_arr is not None and prev_shape == (ch, cw):
             is_delta = 1
-            encoded_pixels = np.subtract(arr, prev_arr, dtype=np.uint8).tobytes()
+            encoded_pixels: bytes | memoryview = np.subtract(
+                arr, prev_arr, dtype=np.uint8
+            ).tobytes()
         else:
             is_delta = 0
-            encoded_pixels = pixel_bytes
-        raw_parts.append(_DELTA_FRAME_HDR.pack(fidx))
-        raw_parts.append(_DELTA_CROP_HDR.pack(x0, y0, x1, y1, full_w, full_h, cw, ch, is_delta))
-        raw_parts.append(encoded_pixels)
+            encoded_pixels = memoryview(blob)[hdr_sz:]
+        c1 = comp.compress(_DELTA_FRAME_HDR.pack(fidx))
+        if c1:
+            out_parts.append(c1)
+        c2 = comp.compress(_DELTA_CROP_HDR.pack(x0, y0, x1, y1, full_w, full_h, cw, ch, is_delta))
+        if c2:
+            out_parts.append(c2)
+        c3 = comp.compress(encoded_pixels)
+        if c3:
+            out_parts.append(c3)
         prev_arr = arr
         prev_shape = (ch, cw)
-    compressed = zlib.compress(b"".join(raw_parts), level=3)
-    return (
-        _VMK_HEADER.pack(VMK_MAGIC, start_frame, count, w, h, CODEC_CROP_ALPHA_DELTA_ZLIB)
-        + compressed
-    )
+    tail = comp.flush()
+    if tail:
+        out_parts.append(tail)
+    return b"".join(out_parts)
 
 
 def _decode_crop_alpha_delta_chunk(payload: bytes) -> dict[int, tuple[KeyFlag, bytes]]:
@@ -356,6 +377,110 @@ def _synthesize_proxy_alpha_from_crop(
     return out
 
 
+def _encode_frame_refs_rle(refs: set[tuple[int, int]]) -> dict[str, list[list[int]]]:
+    by_obj: dict[int, list[int]] = {}
+    for oid, fidx in refs:
+        by_obj.setdefault(oid, []).append(fidx)
+    out: dict[str, list[list[int]]] = {}
+    for oid in sorted(by_obj):
+        frames = sorted(by_obj[oid])
+        runs: list[list[int]] = []
+        start = prev = frames[0]
+        for f in frames[1:]:
+            if f == prev + 1:
+                prev = f
+            else:
+                runs.append([start, prev])
+                start = prev = f
+        runs.append([start, prev])
+        out[str(oid)] = runs
+    return out
+
+
+def _encode_states_rle(
+    states: dict[tuple[int, int], KeyFlag],
+) -> dict[str, list[list[int | str]]]:
+    by_obj: dict[int, list[tuple[int, KeyFlag]]] = {}
+    for (oid, fidx), flag in states.items():
+        by_obj.setdefault(oid, []).append((fidx, flag))
+    out: dict[str, list[list[int | str]]] = {}
+    for oid in sorted(by_obj):
+        entries = sorted(by_obj[oid], key=lambda item: item[0])
+        runs: list[list[int | str]] = []
+        start, flag = entries[0]
+        prev = start
+        for f, fl in entries[1:]:
+            if f == prev + 1 and fl == flag:
+                prev = f
+            else:
+                runs.append([start, prev, flag])
+                start = prev = f
+                flag = fl
+        runs.append([start, prev, flag])
+        out[str(oid)] = runs
+    return out
+
+
+def _parse_frame_refs_rle(raw: Any) -> set[tuple[int, int]]:
+    refs: set[tuple[int, int]] = set()
+    if not isinstance(raw, dict):
+        return refs
+    for raw_obj, runs in raw.items():
+        try:
+            obj_id = int(str(raw_obj))
+        except ValueError:
+            continue
+        if obj_id < 1 or not isinstance(runs, list):
+            continue
+        for run in runs:
+            if not isinstance(run, (list, tuple)) or len(run) != 2:
+                continue
+            r0, r1 = run[0], run[1]
+            if isinstance(r0, bool) or isinstance(r1, bool):
+                continue
+            try:
+                s, e = int(r0), int(r1)
+            except (TypeError, ValueError):
+                continue
+            if s < 0 or e < s:
+                continue
+            for f in range(s, e + 1):
+                refs.add((obj_id, f))
+    return refs
+
+
+def _parse_states_rle(raw: Any) -> dict[tuple[int, int], KeyFlag]:
+    states: dict[tuple[int, int], KeyFlag] = {}
+    if not isinstance(raw, dict):
+        return states
+    for raw_obj, runs in raw.items():
+        try:
+            obj_id = int(str(raw_obj))
+        except ValueError:
+            continue
+        if obj_id < 1 or not isinstance(runs, list):
+            continue
+        for run in runs:
+            if not isinstance(run, (list, tuple)) or len(run) != 3:
+                continue
+            r0, r1, flag = run[0], run[1], run[2]
+            if isinstance(r0, bool) or isinstance(r1, bool) or flag not in ("ai", "locked"):
+                continue
+            try:
+                s, e = int(r0), int(r1)
+            except (TypeError, ValueError):
+                continue
+            if s < 0 or e < s:
+                continue
+            for f in range(s, e + 1):
+                states[(obj_id, f)] = flag
+    return states
+
+
+def _chunk_payload_bytes(frames: dict[int, tuple[KeyFlag, bytes]]) -> int:
+    return sum(len(blob) for _flag, blob in frames.values())
+
+
 class MaskStore:
     """Chunked, integrity-checked, ephemeral session mask store (docs/04 §4)."""
 
@@ -367,6 +492,7 @@ class MaskStore:
         height: int,
         chunk_size: int = DEFAULT_CHUNK_SIZE,
         cache_key: str = "",
+        alpha_cache_max_bytes: int = DEFAULT_ALPHA_CACHE_MAX_BYTES,
     ) -> None:
         if width <= 0 or height <= 0 or chunk_size <= 0:
             raise BadInputError("MaskStore width, height, and chunk_size must be positive")
@@ -377,15 +503,20 @@ class MaskStore:
         self.chunk_size = chunk_size
         self._index_path = self.masks_dir / INDEX_FILENAME
         self._cache_key = cache_key
+        self._alpha_cache_max_bytes = max(1, int(alpha_cache_max_bytes))
         self._chunk_hashes: dict[str, str] = {}
         self._states: dict[tuple[int, int], KeyFlag] = {}
         self._nonzero_masks: set[tuple[int, int]] = set()
         self._nonzero_known: bool = True
         self._alpha_frames: set[tuple[int, int]] = set()
         self._crop_alpha_frames: set[tuple[int, int]] = set()
-        self._chunk_cache: OrderedDict[
+        self._mask_chunk_cache: OrderedDict[
             tuple[ChannelKind, int, int], tuple[int, int, dict[int, tuple[KeyFlag, bytes]]]
         ] = OrderedDict()
+        self._alpha_chunk_cache: OrderedDict[
+            tuple[ChannelKind, int, int], tuple[int, int, int, dict[int, tuple[KeyFlag, bytes]]]
+        ] = OrderedDict()
+        self._alpha_cache_bytes: int = 0
         self._lock = threading.RLock()
         self._write_lock = threading.RLock()
         self._revision: int = 0
@@ -412,6 +543,8 @@ class MaskStore:
             raw_hashes = data.get("chunks")
             if isinstance(raw_hashes, dict):
                 self._chunk_hashes = {str(k): str(v) for k, v in raw_hashes.items()}
+            if isinstance(data.get("states_rle"), dict):
+                self._states.update(_parse_states_rle(data.get("states_rle")))
             raw_states = data.get("states")
             if isinstance(raw_states, dict):
                 for k, v in raw_states.items():
@@ -427,10 +560,13 @@ class MaskStore:
                         continue
                     if key[0] >= 1 and key[1] >= 0:
                         self._states[key] = v
-            self._alpha_frames = self._parse_frame_refs(data.get("alpha_frames"))
-            self._crop_alpha_frames = self._parse_frame_refs(data.get("crop_alpha_frames"))
-            if "nonzero_masks" in data:
-                self._nonzero_masks = self._parse_frame_refs(data.get("nonzero_masks"))
+            self._alpha_frames = _parse_frame_refs_rle(data.get("alpha_frames_rle"))
+            self._alpha_frames.update(self._parse_frame_refs(data.get("alpha_frames")))
+            self._crop_alpha_frames = _parse_frame_refs_rle(data.get("crop_alpha_frames_rle"))
+            self._crop_alpha_frames.update(self._parse_frame_refs(data.get("crop_alpha_frames")))
+            if "nonzero_masks_rle" in data or "nonzero_masks" in data:
+                self._nonzero_masks = _parse_frame_refs_rle(data.get("nonzero_masks_rle"))
+                self._nonzero_masks.update(self._parse_frame_refs(data.get("nonzero_masks")))
                 self._nonzero_known = True
             else:
                 self._nonzero_known = len(self._states) == 0
@@ -500,16 +636,14 @@ class MaskStore:
                     "cache_key": self._cache_key,
                     "obj_ids": self._obj_ids_locked(),
                     "chunks": dict(self._chunk_hashes),
-                    "states": {
-                        f"{obj}:{frame}": v for (obj, frame), v in sorted(self._states.items())
-                    },
-                    "alpha_frames": [list(ref) for ref in sorted(self._alpha_frames)],
-                    "crop_alpha_frames": [list(ref) for ref in sorted(self._crop_alpha_frames)],
+                    "states_rle": _encode_states_rle(self._states),
+                    "alpha_frames_rle": _encode_frame_refs_rle(self._alpha_frames),
+                    "crop_alpha_frames_rle": _encode_frame_refs_rle(self._crop_alpha_frames),
                 }
                 if self._nonzero_known:
-                    payload["nonzero_masks"] = [list(ref) for ref in sorted(self._nonzero_masks)]
+                    payload["nonzero_masks_rle"] = _encode_frame_refs_rle(self._nonzero_masks)
             text = json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n"
-            atomic_write_text(self._index_path, text, encoding="utf-8")
+            atomic_write_text(self._index_path, text, encoding="utf-8", fsync=True)
 
     def _chunk_id(self, frame_idx: int) -> int:
         return frame_idx // self.chunk_size
@@ -529,19 +663,43 @@ class MaskStore:
         obj_id: int | None = None,
         chunk_id: int | None = None,
     ) -> None:
-        """Evict matching entries from ``_chunk_cache`` (caller must hold ``_lock``)."""
+        """Evict matching entries from chunk caches (caller must hold ``_lock``)."""
         if kind is not None and obj_id is not None and chunk_id is not None:
-            self._chunk_cache.pop((kind, obj_id, chunk_id), None)
+            ckey: tuple[ChannelKind, int, int] = (kind, obj_id, chunk_id)
+            if kind == "mask":
+                self._mask_chunk_cache.pop(ckey, None)
+            else:
+                removed = self._alpha_chunk_cache.pop(ckey, None)
+                if removed is not None:
+                    self._alpha_cache_bytes = max(0, self._alpha_cache_bytes - removed[2])
             return
-        to_remove = [
-            k
-            for k in self._chunk_cache
-            if (kind is None or k[0] == kind)
-            and (obj_id is None or k[1] == obj_id)
-            and (chunk_id is None or k[2] == chunk_id)
-        ]
-        for k in to_remove:
-            self._chunk_cache.pop(k, None)
+        if kind is None or kind == "mask":
+            to_remove = [
+                k
+                for k in self._mask_chunk_cache
+                if (kind is None or k[0] == kind)
+                and (obj_id is None or k[1] == obj_id)
+                and (chunk_id is None or k[2] == chunk_id)
+            ]
+            for k in to_remove:
+                self._mask_chunk_cache.pop(k, None)
+        if kind is None or kind != "mask":
+            to_remove = [
+                k
+                for k in self._alpha_chunk_cache
+                if (kind is None or k[0] == kind)
+                and (obj_id is None or k[1] == obj_id)
+                and (chunk_id is None or k[2] == chunk_id)
+            ]
+            for k in to_remove:
+                removed = self._alpha_chunk_cache.pop(k, None)
+                if removed is not None:
+                    self._alpha_cache_bytes = max(0, self._alpha_cache_bytes - removed[2])
+
+    def _clear_all_caches_locked(self) -> None:
+        self._mask_chunk_cache.clear()
+        self._alpha_chunk_cache.clear()
+        self._alpha_cache_bytes = 0
 
     def _store_chunk_cache(
         self,
@@ -550,10 +708,22 @@ class MaskStore:
         size: int,
         frames: dict[int, tuple[KeyFlag, bytes]],
     ) -> None:
-        self._chunk_cache[ckey] = (mtime_ns, size, dict(frames))
-        self._chunk_cache.move_to_end(ckey)
-        while len(self._chunk_cache) > DEFAULT_CHUNK_CACHE_SIZE:
-            self._chunk_cache.popitem(last=False)
+        if ckey[0] == "mask":
+            self._mask_chunk_cache[ckey] = (mtime_ns, size, dict(frames))
+            self._mask_chunk_cache.move_to_end(ckey)
+            while len(self._mask_chunk_cache) > DEFAULT_CHUNK_CACHE_SIZE:
+                self._mask_chunk_cache.popitem(last=False)
+            return
+        existing = self._alpha_chunk_cache.pop(ckey, None)
+        if existing is not None:
+            self._alpha_cache_bytes = max(0, self._alpha_cache_bytes - existing[2])
+        payload_bytes = _chunk_payload_bytes(frames)
+        self._alpha_chunk_cache[ckey] = (mtime_ns, size, payload_bytes, dict(frames))
+        self._alpha_cache_bytes += payload_bytes
+        self._alpha_chunk_cache.move_to_end(ckey)
+        while self._alpha_cache_bytes > self._alpha_cache_max_bytes and self._alpha_chunk_cache:
+            _old_key, old_val = self._alpha_chunk_cache.popitem(last=False)
+            self._alpha_cache_bytes = max(0, self._alpha_cache_bytes - old_val[2])
 
     def _drop_frame_meta_locked(self, kind: ChannelKind, obj_id: int, frame_idx: int) -> None:
         key = (obj_id, frame_idx)
@@ -621,7 +791,12 @@ class MaskStore:
         return frames
 
     def _read_channel_chunk(
-        self, kind: ChannelKind, chunk_id: int, obj_id: int = 1
+        self,
+        kind: ChannelKind,
+        chunk_id: int,
+        obj_id: int = 1,
+        *,
+        copy_dict: bool = False,
     ) -> dict[int, tuple[KeyFlag, bytes]]:
         spec = _CHANNELS[kind]
         path = self._channel_path(kind, chunk_id, obj_id)
@@ -630,19 +805,25 @@ class MaskStore:
             st = path.stat()
         except OSError:
             with self._lock:
-                self._chunk_cache.pop(ckey, None)
+                self._evict_chunk_cache(kind=kind, obj_id=obj_id, chunk_id=chunk_id)
             return {}
         with self._lock:
-            cached = self._chunk_cache.get(ckey)
-            if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-                self._chunk_cache.move_to_end(ckey)
-                return dict(cached[2])
+            if kind == "mask":
+                mc = self._mask_chunk_cache.get(ckey)
+                if mc is not None and mc[0] == st.st_mtime_ns and mc[1] == st.st_size:
+                    self._mask_chunk_cache.move_to_end(ckey)
+                    return dict(mc[2]) if copy_dict else mc[2]
+            else:
+                ac = self._alpha_chunk_cache.get(ckey)
+                if ac is not None and ac[0] == st.st_mtime_ns and ac[1] == st.st_size:
+                    self._alpha_chunk_cache.move_to_end(ckey)
+                    return dict(ac[3]) if copy_dict else ac[3]
             expected_sha = self._chunk_hashes.get(path.name)
         try:
             raw = path.read_bytes()
         except OSError:
             with self._lock:
-                self._chunk_cache.pop(ckey, None)
+                self._evict_chunk_cache(kind=kind, obj_id=obj_id, chunk_id=chunk_id)
             return {}
         actual_sha = hashlib.sha256(raw).hexdigest().upper()
         if expected_sha is not None and actual_sha != expected_sha:
@@ -657,12 +838,12 @@ class MaskStore:
             return {}
         if kind != "crop" and (w, h) != (self.width, self.height):
             with self._lock:
-                self._chunk_cache.pop(ckey, None)
+                self._evict_chunk_cache(kind=kind, obj_id=obj_id, chunk_id=chunk_id)
             return {}
         frames = self._normalize_legacy_frames(kind, codec_id, frames)
         with self._lock:
             self._store_chunk_cache(ckey, st.st_mtime_ns, st.st_size, frames)
-        return dict(frames)
+        return dict(frames) if copy_dict else frames
 
     def _write_channel_chunk(
         self,
@@ -673,7 +854,7 @@ class MaskStore:
         save_index: bool = True,
         obj_id: int = 1,
     ) -> None:
-        """Encode and atomically persist one chunk without holding ``_lock`` during zlib/fsync."""
+        """Encode and atomically persist one chunk without holding ``_lock`` during zlib/write."""
         spec = _CHANNELS[kind]
         start = chunk_id * self.chunk_size
         path = self._channel_path(kind, chunk_id, obj_id)
@@ -681,7 +862,8 @@ class MaskStore:
             start, self.chunk_size, self.width, self.height, frames, codec_id=spec.write_codec
         )
         digest = hashlib.sha256(raw).hexdigest().upper()
-        atomic_write_bytes(path, raw)
+        # Ephemeral session .vmk chunks skip fsync; durable metadata (index.json) fsyncs.
+        atomic_write_bytes(path, raw, fsync=False)
         try:
             st: os.stat_result | None = path.stat()
         except OSError:
@@ -691,7 +873,7 @@ class MaskStore:
             self._revision += 1
             self._chunk_hashes[path.name] = digest
             if st is None:
-                self._chunk_cache.pop(ckey, None)
+                self._evict_chunk_cache(kind=kind, obj_id=obj_id, chunk_id=chunk_id)
             else:
                 self._store_chunk_cache(ckey, st.st_mtime_ns, st.st_size, frames)
         if save_index:
@@ -710,7 +892,7 @@ class MaskStore:
             targets = [f for f in frame_list if self._has_frame_meta_locked(kind, obj_id, f)]
         if not targets:
             return set()
-        frames = self._read_channel_chunk(kind, chunk_id, obj_id)
+        frames = self._read_channel_chunk(kind, chunk_id, obj_id, copy_dict=True)
         removed: set[int] = set()
         with self._lock:
             self._revision += 1
@@ -765,7 +947,7 @@ class MaskStore:
                 ):
                     return False
             cid = self._chunk_id(frame_idx)
-            frames = self._read_channel_chunk("mask", cid, obj_id)
+            frames = self._read_channel_chunk("mask", cid, obj_id, copy_dict=True)
             frames[frame_idx] = (key_flag, compressed)
             self._write_channel_chunk("mask", cid, frames, save_index=False, obj_id=obj_id)
             with self._lock:
@@ -815,8 +997,12 @@ class MaskStore:
             return False
         with self._lock:
             if self._nonzero_known:
+                if (end_frame - lo + 1) <= len(self._nonzero_masks):
+                    return any(
+                        (obj_id, fidx) in self._nonzero_masks for fidx in range(lo, end_frame + 1)
+                    )
                 return any(
-                    (obj_id, fidx) in self._nonzero_masks for fidx in range(lo, end_frame + 1)
+                    oid == obj_id and lo <= fidx <= end_frame for oid, fidx in self._nonzero_masks
                 )
         for _fidx, mask_u8 in self.iter_masks_in_range(lo, end_frame, obj_id=obj_id):
             if bool(np.any(mask_u8)):
@@ -833,11 +1019,17 @@ class MaskStore:
             return []
         with self._lock:
             if self._nonzero_known:
-                return [
+                if (end_frame - lo + 1) <= len(self._nonzero_masks):
+                    return [
+                        fidx
+                        for fidx in range(lo, end_frame + 1)
+                        if (obj_id, fidx) in self._nonzero_masks
+                    ]
+                return sorted(
                     fidx
-                    for fidx in range(lo, end_frame + 1)
-                    if (obj_id, fidx) in self._nonzero_masks
-                ]
+                    for oid, fidx in self._nonzero_masks
+                    if oid == obj_id and lo <= fidx <= end_frame
+                )
         return [
             fidx
             for fidx, mask_u8 in self.iter_masks_in_range(lo, end_frame, obj_id=obj_id)
@@ -854,8 +1046,15 @@ class MaskStore:
             return
         with self._lock:
             by_chunk: dict[int, list[int]] = {}
-            for fidx in range(lo, end_frame + 1):
-                if (obj_id, fidx) in self._states:
+            if (end_frame - lo + 1) <= len(self._states):
+                for fidx in range(lo, end_frame + 1):
+                    if (obj_id, fidx) in self._states:
+                        by_chunk.setdefault(self._chunk_id(fidx), []).append(fidx)
+            else:
+                matched = sorted(
+                    fidx for oid, fidx in self._states if oid == obj_id and lo <= fidx <= end_frame
+                )
+                for fidx in matched:
                     by_chunk.setdefault(self._chunk_id(fidx), []).append(fidx)
         for cid in sorted(by_chunk):
             blobs: list[tuple[int, bytes]] = []
@@ -912,7 +1111,7 @@ class MaskStore:
             written = 0
             alpha_to_delete: dict[int, list[int]] = {}
             for cid, entries in by_chunk.items():
-                frames = self._read_channel_chunk("mask", cid, obj_id)
+                frames = self._read_channel_chunk("mask", cid, obj_id, copy_dict=True)
                 for fidx, compressed, kflag, _nonzero in entries:
                     frames[fidx] = (kflag, compressed)
                 self._write_channel_chunk("mask", cid, frames, save_index=False, obj_id=obj_id)
@@ -965,7 +1164,7 @@ class MaskStore:
         with self._write_lock:
             written = 0
             for cid, entries in encoded_by_chunk.items():
-                frames = self._read_channel_chunk("alpha", cid, obj_id)
+                frames = self._read_channel_chunk("alpha", cid, obj_id, copy_dict=True)
                 for fidx, blob in entries:
                     frames[fidx] = ("ai", blob)
                 self._write_channel_chunk("alpha", cid, frames, save_index=False, obj_id=obj_id)
@@ -1035,13 +1234,18 @@ class MaskStore:
 
     @staticmethod
     def _decode_crop_alpha_raw(blob: bytes) -> CropAlphaEntry | None:
-        if len(blob) < _CROP_ALPHA_HDR.size:
+        hdr_sz = _CROP_ALPHA_HDR.size
+        if len(blob) < hdr_sz:
             return None
         x0, y0, x1, y1, full_w, full_h, cw, ch = _CROP_ALPHA_HDR.unpack_from(blob, 0)
-        pixel_bytes = blob[_CROP_ALPHA_HDR.size :]
-        if len(pixel_bytes) != cw * ch:
+        nbytes = cw * ch
+        if len(blob) - hdr_sz != nbytes:
             return None
-        arr = np.frombuffer(pixel_bytes, dtype=np.uint8).reshape((ch, cw)).copy()
+        arr = (
+            np.frombuffer(blob, dtype=np.uint8, count=nbytes, offset=hdr_sz)
+            .reshape((ch, cw))
+            .copy()
+        )
         return CropAlphaEntry(
             alpha_u8=arr,
             crop_box=(x0, y0, x1, y1),
@@ -1088,7 +1292,7 @@ class MaskStore:
         with self._write_lock:
             written = 0
             for cid, entries in encoded_by_chunk.items():
-                frames = self._read_channel_chunk("crop", cid, obj_id)
+                frames = self._read_channel_chunk("crop", cid, obj_id, copy_dict=True)
                 for fidx, blob in entries:
                     frames[fidx] = ("ai", blob)
                 self._write_channel_chunk("crop", cid, frames, save_index=False, obj_id=obj_id)
@@ -1202,7 +1406,7 @@ class MaskStore:
                 if obj_id is None:
                     if all_three:
                         self._chunk_hashes.clear()
-                        self._chunk_cache.clear()
+                        self._clear_all_caches_locked()
                     if "mask" in kinds:
                         self._states.clear()
                         self._nonzero_masks.clear()
@@ -1287,6 +1491,13 @@ class MaskStore:
             _validate_obj_id(obj_id)
         with self._lock:
             if obj_id is None:
-                return sum(p.stat().st_size for p in self.masks_dir.iterdir() if p.is_file())
-            paths = self._chunk_files_for(obj_id, kinds=("mask", "alpha", "crop"))
-            return sum(p.stat().st_size for p in paths)
+                paths = [p for p in self.masks_dir.iterdir() if p.is_file()]
+            else:
+                paths = self._chunk_files_for(obj_id, kinds=("mask", "alpha", "crop"))
+        total = 0
+        for p in paths:
+            try:
+                total += p.stat().st_size
+            except OSError:
+                continue
+        return total

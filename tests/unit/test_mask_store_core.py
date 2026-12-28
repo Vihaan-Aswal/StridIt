@@ -159,3 +159,70 @@ def test_vram_guard_refuses_when_free_vram_below_need_plus_margin(
     with pytest.raises(VramGuardError) as exc_info:
         guard.pre_load_check(TRACKER_ESTIMATE_BYTES)
     assert exc_info.value.code is ErrorCode.E_VRAM_GUARD
+
+
+def test_mask_store_legacy_v2_index_loads_and_upgrades_to_v3_rle(tmp_path: Path) -> None:
+    import json
+
+    store = MaskStore(tmp_path, width=32, height=16, chunk_size=8, cache_key="k_v2")
+    m = np.full((16, 32), 255, dtype=np.uint8)
+    a = np.full((16, 32), 180, dtype=np.uint8)
+    store.put_mask(0, m, key_flag="locked")
+    store.put_mask(1, m, key_flag="ai")
+    store.put_alpha(2, a)
+
+    idx_path = store.masks_dir / "index.json"
+    data = json.loads(idx_path.read_text(encoding="utf-8"))
+    v2_data = {
+        "version": 2,
+        "width": data["width"],
+        "height": data["height"],
+        "chunk_size": data["chunk_size"],
+        "cache_key": "k_v2",
+        "chunks": data["chunks"],
+        "states": {"1:0": "locked", "1:1": "ai"},
+        "alpha_frames": [[1, 2]],
+        "crop_alpha_frames": [],
+        "nonzero_masks": [[1, 0], [1, 1]],
+    }
+    idx_path.write_text(json.dumps(v2_data), encoding="utf-8")
+
+    reloaded = MaskStore(tmp_path, width=32, height=16, chunk_size=8, cache_key="k_v2")
+    assert reloaded.get_key_flag(0) == "locked"
+    assert reloaded.get_key_flag(1) == "ai"
+    assert reloaded.has_alpha(2) is True
+    assert reloaded.list_nonzero_mask_frames(0, 10) == [0, 1]
+    assert reloaded.has_any_mask(0, 10) is True
+
+    reloaded.put_mask(2, m, key_flag="ai")
+    upgraded = json.loads(idx_path.read_text(encoding="utf-8"))
+    assert upgraded["version"] == 3
+    assert upgraded["states_rle"] == {"1": [[0, 0, "locked"], [1, 2, "ai"]]}
+    assert upgraded["nonzero_masks_rle"] == {"1": [[0, 2]]}
+
+
+def test_mask_store_alpha_cache_byte_budget_eviction(tmp_path: Path) -> None:
+    # Each 32x16 alpha frame is 512 bytes; budget of 1200 bytes holds at most 2 chunks.
+    store = MaskStore(
+        tmp_path,
+        width=32,
+        height=16,
+        chunk_size=1,
+        cache_key="k_budget",
+        alpha_cache_max_bytes=1200,
+    )
+    a0 = np.full((16, 32), 10, dtype=np.uint8)
+    a1 = np.full((16, 32), 20, dtype=np.uint8)
+    a2 = np.full((16, 32), 30, dtype=np.uint8)
+    store.put_alpha(0, a0)
+    store.put_alpha(1, a1)
+    assert len(store._alpha_chunk_cache) == 2
+    assert store._alpha_cache_bytes == 1024
+
+    store.put_alpha(2, a2)
+    assert len(store._alpha_chunk_cache) == 2
+    assert store._alpha_cache_bytes <= 1200
+    assert ("alpha", 1, 0) not in store._alpha_chunk_cache
+    # Evicted chunk still reloads cleanly from disk.
+    got0 = store.get_alpha(0)
+    assert got0 is not None and np.array_equal(got0, a0)
