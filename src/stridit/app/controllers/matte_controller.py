@@ -39,7 +39,7 @@ from stridit.core.ipc_schemas import (
     parse_obj_id,
 )
 from stridit.core.jobs import JobContext
-from stridit.core.shm import FrameDescriptor, ShmChunkBuffer, plan_shm_frame_count, read_shm_frame
+from stridit.core.shm import FrameDescriptor, ShmChunkBuffer, open_shm_frame, plan_shm_frame_count
 from stridit.core.workspace import SessionHandle
 from stridit.pipeline.mask_hygiene import clean_seed_mask_for_matting
 from stridit.pipeline.mask_store import CropAlphaEntry, MaskStore
@@ -543,14 +543,14 @@ class MatteController:
                                 .result(timeout=30.0)
                                 .payload
                             )
-                            f_raw = read_shm_frame(f_desc)
+                            with open_shm_frame(f_desc) as f_view:
+                                full_rgb = (
+                                    np.frombuffer(f_view, dtype=np.uint8)
+                                    .reshape((f_desc.h, f_desc.w, 3))
+                                    .copy()
+                                )
                             self._win.supervisor.send_command(
                                 "media", "shm.ack", {"shm": f_desc.shm}
-                            )
-                            full_rgb = (
-                                np.frombuffer(f_raw, dtype=np.uint8)
-                                .reshape((f_desc.h, f_desc.w, 3))
-                                .copy()
                             )
                         full_alpha = paste_alpha_to_full_frame(
                             alpha_crop,

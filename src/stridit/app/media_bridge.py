@@ -20,7 +20,7 @@ from PySide6.QtGui import QImage
 
 from stridit.core.errors import VmtError, exception_to_vmt_error, format_error_for_user
 from stridit.core.protocol import Message
-from stridit.core.shm import FrameDescriptor, read_shm_frame
+from stridit.core.shm import FrameDescriptor, open_shm_frame
 from stridit.core.supervisor import WorkerSupervisor
 
 logger = logging.getLogger(__name__)
@@ -164,20 +164,21 @@ class MediaBridge(QObject):
         try:
             msg = fut.result()
             desc = FrameDescriptor.from_dict(msg.payload)
-            raw = read_shm_frame(desc)
+            with open_shm_frame(desc) as raw_view:
+                qimg_tmp = QImage(
+                    bytes(raw_view) if not raw_view.c_contiguous else raw_view,
+                    desc.w,
+                    desc.h,
+                    desc.stride,
+                    QImage.Format.Format_RGB888,
+                ).copy()
             with contextlib.suppress(Exception):
                 self._supervisor.send_command("media", "shm.ack", {"shm": desc.shm})
 
             with self._lock:
                 active = gen == self._generation and self._is_open
             if active:
-                qimg = QImage(
-                    raw,
-                    desc.w,
-                    desc.h,
-                    desc.stride,
-                    QImage.Format.Format_RGB888,
-                ).copy()
+                qimg = qimg_tmp
                 with self._lock:
                     if gen == self._generation and self._is_open:
                         ckey = (gen, index)

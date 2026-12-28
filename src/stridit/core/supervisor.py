@@ -74,8 +74,10 @@ class _WorkerHandle:
     role: str
     proc: subprocess.Popen[bytes]
     write_lock: threading.Lock
+    pending_lock: threading.Lock
     pending: dict[str, Future[Message]]
     stopping: threading.Event
+    alive: bool
     reader_thread: threading.Thread
     stderr_thread: threading.Thread
 
@@ -95,17 +97,18 @@ class WorkerSupervisor:
         self._on_event = on_event
         self._lock = threading.Lock()
         self._workers: dict[str, _WorkerHandle] = {}
+        self._starting_roles: set[str] = set()
         self._restart_counts: dict[str, int] = {}
 
     def is_running(self, role: str) -> bool:
         with self._lock:
             handle = self._workers.get(role)
-            return handle is not None and handle.proc.poll() is None
+            return handle is not None and handle.alive and handle.proc.poll() is None
 
     def get_pid(self, role: str) -> int | None:
         with self._lock:
             handle = self._workers.get(role)
-            if handle is None or handle.proc.poll() is not None:
+            if handle is None or not handle.alive or handle.proc.poll() is not None:
                 return None
             return handle.proc.pid
 
@@ -113,7 +116,7 @@ class WorkerSupervisor:
         with self._lock:
             for role in GPU_ROLES:
                 handle = self._workers.get(role)
-                if handle is not None and handle.proc.poll() is None:
+                if handle is not None and handle.alive and handle.proc.poll() is None:
                     return role
             return None
 
@@ -128,13 +131,19 @@ class WorkerSupervisor:
         """Spawn ``python -m stridit.workers <role>`` and complete the handshake."""
         with self._lock:
             existing = self._workers.get(role)
-            if existing is not None and existing.proc.poll() is None:
+            if role in self._starting_roles or (
+                existing is not None and existing.alive and existing.proc.poll() is None
+            ):
                 raise BadInputError(f"Worker {role!r} is already running")
 
             if role in GPU_ROLES:
                 for other in GPU_ROLES:
+                    if other in self._starting_roles:
+                        raise GpuWorkerConflictError(
+                            f"Cannot start GPU worker {role!r} while {other!r} is starting (D-07)"
+                        )
                     other_h = self._workers.get(other)
-                    if other_h is not None and other_h.proc.poll() is None:
+                    if other_h is not None and other_h.alive and other_h.proc.poll() is None:
                         raise GpuWorkerConflictError(
                             f"Cannot start GPU worker {role!r} while {other!r} is running (D-07)"
                         )
@@ -147,8 +156,12 @@ class WorkerSupervisor:
                     )
                 self._restart_counts[role] = count
 
+            self._starting_roles.add(role)
+
+        # Build env and spawn subprocess outside global _lock to avoid stalling other workers.
+        proc: subprocess.Popen[bytes] | None = None
+        try:
             env = os.environ.copy()
-            env["PYTHONUNBUFFERED"] = "1"
             env.setdefault("HF_HUB_OFFLINE", "1")
             if role in GPU_ROLES:
                 env.update(worker_gpu_env(self._gpu_index))
@@ -164,17 +177,20 @@ class WorkerSupervisor:
 
             stopping = threading.Event()
             pending: dict[str, Future[Message]] = {}
+            pending_lock = threading.Lock()
             write_lock = threading.Lock()
 
             handle = _WorkerHandle(
                 role=role,
                 proc=proc,
                 write_lock=write_lock,
+                pending_lock=pending_lock,
                 pending=pending,
                 stopping=stopping,
+                alive=True,
                 reader_thread=threading.Thread(
                     target=self._reader_loop,
-                    args=(role, proc, pending, stopping),
+                    args=(role, proc, pending, pending_lock, stopping),
                     name=f"vmt-ipc-{role}",
                     daemon=True,
                 ),
@@ -185,17 +201,28 @@ class WorkerSupervisor:
                     daemon=True,
                 ),
             )
-            self._workers[role] = handle
+            with self._lock:
+                self._workers[role] = handle
+                self._starting_roles.discard(role)
             handle.reader_thread.start()
             handle.stderr_thread.start()
+        except BaseException:
+            with self._lock:
+                self._starting_roles.discard(role)
+            if proc is not None and proc.poll() is None:
+                with contextlib.suppress(OSError):
+                    proc.kill()
+            raise
 
-        # Complete handshake (cancellable when cancel_event is provided)
+        # Complete handshake (event-based wait when cancel_event is provided)
         fut = self.send_command(role, "sys.handshake", {})
         if cancel_event is None:
             reply = fut.result(timeout=handshake_timeout)
             return dict(reply.payload)
+        done_ev = threading.Event()
+        fut.add_done_callback(lambda _f: done_ev.set())
         deadline = time.monotonic() + handshake_timeout
-        while True:
+        while not done_ev.is_set():
             if cancel_event.is_set():
                 self.stop_worker(role, timeout=0.3)
                 raise CancelledError(f"Cancelled starting worker {role!r}")
@@ -203,11 +230,9 @@ class WorkerSupervisor:
             if remaining <= 0.0:
                 self.stop_worker(role, timeout=0.3)
                 raise FutureTimeoutError(f"Timed out waiting for {role!r} handshake")
-            try:
-                reply = fut.result(timeout=min(0.05, remaining))
-                return dict(reply.payload)
-            except FutureTimeoutError:
-                continue
+            done_ev.wait(timeout=min(0.05, remaining))
+        reply = fut.result(timeout=0.1)
+        return dict(reply.payload)
 
     def send_command(
         self,
@@ -218,23 +243,65 @@ class WorkerSupervisor:
         """Send a command asynchronously and return a ``Future`` for its reply."""
         with self._lock:
             handle = self._workers.get(role)
-            if handle is None or handle.proc.poll() is not None:
-                raise InternalError(f"Worker {role!r} is not running")
-            if handle.proc.stdin is None:
-                raise InternalError(f"Worker {role!r} stdin is closed")
+        if handle is None or not handle.alive:
+            raise InternalError(f"Worker {role!r} is not running")
+        stdin = handle.proc.stdin
+        if stdin is None:
+            raise InternalError(f"Worker {role!r} stdin is closed")
 
-            cmd = make_command(name, payload)
-            fut: Future[Message] = Future()
+        cmd = make_command(name, payload)
+        fut: Future[Message] = Future()
+        with handle.pending_lock:
+            if not handle.alive:
+                raise InternalError(f"Worker {role!r} is not running")
             handle.pending[cmd.id] = fut
 
         try:
             with handle.write_lock:
-                write_message(handle.proc.stdin, cmd)
+                write_message(stdin, cmd)
         except Exception as exc:
-            with self._lock:
+            with handle.pending_lock:
                 handle.pending.pop(cmd.id, None)
             fut.set_exception(InternalError(f"Failed to send {name} to {role}: {exc}"))
         return fut
+
+    @staticmethod
+    def _close_pipes(proc: subprocess.Popen[bytes]) -> None:
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    pipe.close()
+
+    def _begin_stop_handle(self, handle: _WorkerHandle) -> None:
+        handle.stopping.set()
+        handle.alive = False
+        if handle.proc.poll() is None and handle.proc.stdin is not None:
+            with contextlib.suppress(OSError, ValueError), handle.write_lock:
+                write_message(handle.proc.stdin, make_command("sys.shutdown", {}))
+            with contextlib.suppress(OSError, ValueError):
+                handle.proc.stdin.close()
+
+    def _finish_stop_handle(self, handle: _WorkerHandle, *, deadline: float) -> None:
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            handle.proc.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                handle.proc.kill()
+            self._close_pipes(handle.proc)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                handle.proc.wait(timeout=2.0)
+
+        handle.reader_thread.join(timeout=1.0)
+        handle.stderr_thread.join(timeout=1.0)
+
+        stop_err = CancelledError(f"Worker {handle.role!r} stopped")
+        with handle.pending_lock:
+            remaining_futs = list(handle.pending.values())
+            handle.pending.clear()
+        for fut in remaining_futs:
+            if not fut.done():
+                fut.set_exception(stop_err)
 
     def stop_worker(self, role: str, *, timeout: float = 2.0) -> None:
         """Gracefully shut down a worker and ensure its process exits."""
@@ -242,39 +309,21 @@ class WorkerSupervisor:
             handle = self._workers.pop(role, None)
         if handle is None:
             return
+        self._begin_stop_handle(handle)
+        self._finish_stop_handle(handle, deadline=time.monotonic() + timeout)
 
-        handle.stopping.set()
-        if handle.proc.poll() is None and handle.proc.stdin is not None:
-            with contextlib.suppress(OSError, ValueError), handle.write_lock:
-                write_message(handle.proc.stdin, make_command("sys.shutdown", {}))
-            with contextlib.suppress(OSError):
-                handle.proc.stdin.close()
-
-        try:
-            handle.proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            handle.proc.kill()
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                handle.proc.wait(timeout=2.0)
-
-        handle.reader_thread.join(timeout=1.0)
-        handle.stderr_thread.join(timeout=1.0)
-
-        # Ensure no caller remains blocked on pending futures after stop_worker()
-        stop_err = CancelledError(f"Worker {role!r} stopped")
+    def shutdown_all(self, *, timeout: float = 2.0) -> None:
+        """Stop all running workers concurrently so zero orphan processes remain."""
         with self._lock:
-            remaining = list(handle.pending.values())
-            handle.pending.clear()
-        for fut in remaining:
-            if not fut.done():
-                fut.set_exception(stop_err)
-
-    def shutdown_all(self) -> None:
-        """Stop all running workers cleanly so zero orphan processes remain."""
-        with self._lock:
-            roles = list(self._workers.keys())
-        for role in roles:
-            self.stop_worker(role)
+            handles = list(self._workers.values())
+            self._workers.clear()
+        if not handles:
+            return
+        for handle in handles:
+            self._begin_stop_handle(handle)
+        deadline = time.monotonic() + timeout
+        for handle in handles:
+            self._finish_stop_handle(handle, deadline=deadline)
 
     def _emit(self, role: str, msg: Message) -> None:
         if self._on_event is not None:
@@ -288,6 +337,7 @@ class WorkerSupervisor:
         role: str,
         proc: subprocess.Popen[bytes],
         pending: dict[str, Future[Message]],
+        pending_lock: threading.Lock,
         stopping: threading.Event,
     ) -> None:
         stdout = proc.stdout
@@ -299,7 +349,7 @@ class WorkerSupervisor:
                 if msg is None:
                     break
                 if msg.kind in ("res", "err") and msg.reply_to is not None:
-                    with self._lock:
+                    with pending_lock:
                         fut = pending.pop(msg.reply_to, None)
                     if fut is not None and not fut.done():
                         if msg.kind == "err":
@@ -323,7 +373,7 @@ class WorkerSupervisor:
         finally:
             if stopping.is_set():
                 stop_err = CancelledError(f"Worker {role!r} stopped")
-                with self._lock:
+                with pending_lock:
                     remaining = list(pending.values())
                     pending.clear()
                 for fut in remaining:
@@ -338,10 +388,13 @@ class WorkerSupervisor:
                 user_msg = format_user_message(MessageKey.WORKER_CRASHED, role=role)
                 crash_err = InternalError(f"Worker {role!r} crashed (exit={rc})")
                 with self._lock:
+                    handle = self._workers.get(role)
+                    if handle is not None and handle.proc is proc:
+                        handle.alive = False
+                        self._workers.pop(role, None)
+                with pending_lock:
                     remaining = list(pending.values())
                     pending.clear()
-                    if self._workers.get(role) and self._workers[role].proc is proc:
-                        self._workers.pop(role, None)
                 for fut in remaining:
                     if not fut.done():
                         fut.set_exception(crash_err)

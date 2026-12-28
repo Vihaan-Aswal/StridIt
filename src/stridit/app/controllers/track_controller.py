@@ -39,7 +39,7 @@ from stridit.core.ipc_schemas import (
 )
 from stridit.core.jobs import JobContext
 from stridit.core.models import inspect_model_status
-from stridit.core.shm import FrameDescriptor, ShmChunkBuffer, ShmSenderChannel, read_shm_frame
+from stridit.core.shm import FrameDescriptor, ShmChunkBuffer, ShmSenderChannel, open_shm_frame
 from stridit.core.workspace import SessionHandle
 from stridit.pipeline.metrics import detect_area_jump_frames
 from stridit.pipeline.project import SubjectLayer, locked_layer_obj_ids
@@ -315,14 +315,14 @@ class TrackController:
                                         "gpu", "track.prompt", payload
                                     ).result(timeout=30.0)
                                 desc = FrameDescriptor.from_dict(res.payload["mask"])
-                                raw = read_shm_frame(desc)
+                                with open_shm_frame(desc) as raw_view:
+                                    mask_u8 = (
+                                        np.frombuffer(raw_view, dtype=np.uint8)
+                                        .reshape((desc.h, desc.w))
+                                        .copy()
+                                    )
                                 self._win.supervisor.send_command(
                                     "gpu", "shm.ack", {"shm": desc.shm}
-                                )
-                                mask_u8 = (
-                                    np.frombuffer(raw, dtype=np.uint8)
-                                    .reshape((desc.h, desc.w))
-                                    .copy()
                                 )
                                 self._win._prompt_mask_sig.emit(target_frame, mask_u8)
                                 self._win._status_msg_sig.emit("Ready")
@@ -653,7 +653,8 @@ class TrackController:
                             break
                         assert p_res is not None
                         p_desc = FrameDescriptor.from_dict(p_res.payload["mask"])
-                        _ = read_shm_frame(p_desc)
+                        with open_shm_frame(p_desc):
+                            pass
                         self._win.supervisor.send_command("gpu", "shm.ack", {"shm": p_desc.shm})
                         ctx.check_cancelled()
 

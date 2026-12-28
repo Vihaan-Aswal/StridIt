@@ -33,7 +33,7 @@ from stridit.core.ipc_schemas import (
 )
 from stridit.core.models import verify_model_weights
 from stridit.core.protocol import Message
-from stridit.core.shm import FrameDescriptor, ShmChunkBuffer, ShmSenderChannel, read_shm_frame
+from stridit.core.shm import FrameDescriptor, ShmChunkBuffer, ShmSenderChannel, open_shm_frame
 from stridit.pipeline.mask_hygiene import clean_binary_mask_u8
 from stridit.pipeline.memory_gate import PerObjectMemoryGate
 from stridit.workers.base import WorkerBase
@@ -611,9 +611,11 @@ class TrackerWorker(WorkerBase):
         with self._guard.guard_cuda_oom(), torch.inference_mode():
             if isinstance(raw_mask, dict):
                 in_desc = FrameDescriptor.from_dict(raw_mask)
-                raw_bytes = read_shm_frame(in_desc)
-                mask_arr = np.frombuffer(raw_bytes, dtype=np.uint8).reshape((in_desc.h, in_desc.w))
-                mask_bool = mask_arr > 127
+                with open_shm_frame(in_desc) as raw_view:
+                    mask_bool = (
+                        np.frombuffer(raw_view, dtype=np.uint8).reshape((in_desc.h, in_desc.w))
+                        > 127
+                    ).copy()
                 _fidx, ret_obj_ids, out_logits = self._predictor.add_new_mask(
                     inference_state=self._state,
                     frame_idx=local_idx,
@@ -642,10 +644,12 @@ class TrackerWorker(WorkerBase):
                 # refine prev_sam_mask_logits instead of resetting the frame from scratch.
                 if isinstance(raw_seed_mask, dict):
                     seed_desc = FrameDescriptor.from_dict(raw_seed_mask)
-                    seed_bytes = read_shm_frame(seed_desc)
-                    seed_arr = np.frombuffer(seed_bytes, dtype=np.uint8).reshape(
-                        (seed_desc.h, seed_desc.w)
-                    )
+                    with open_shm_frame(seed_desc) as seed_view:
+                        seed_arr = (
+                            np.frombuffer(seed_view, dtype=np.uint8)
+                            .reshape((seed_desc.h, seed_desc.w))
+                            .copy()
+                        )
                     seed_bool = seed_arr > 127
                     self._predictor.add_new_mask(
                         inference_state=self._state,

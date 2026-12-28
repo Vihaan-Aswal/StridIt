@@ -16,7 +16,12 @@ from stridit.core.errors import BadInputError
 from stridit.core.ipc_schemas import req_int as _req_int
 from stridit.core.ipc_schemas import req_str as _req_str
 from stridit.core.protocol import Message
-from stridit.core.shm import FrameDescriptor, open_shm_frame
+from stridit.core.shm import (
+    MAX_UNACKED_BLOCKS,
+    FrameDescriptor,
+    ShmChunkBuffer,
+    open_shm_frame,
+)
 from stridit.pipeline.exporter import ExportConfig, ExportMode, ExportSession
 from stridit.pipeline.presets import (
     DEFAULT_RESERVE_BYTES,
@@ -25,6 +30,8 @@ from stridit.pipeline.presets import (
     validate_destination,
 )
 from stridit.workers.base import WorkerBase
+
+_PROGRESS_THROTTLE_S = 0.1
 
 
 class ExportWorker(WorkerBase):
@@ -36,14 +43,28 @@ class ExportWorker(WorkerBase):
         super().__init__(**kwargs)
         self._session: ExportSession | None = None
         self._started_at: float = 0.0
+        self._last_progress_t: float = 0.0
         self._total_frames: int = 0
+        self._ring_buf: ShmChunkBuffer | None = None
+        self._ring_slots: int = 0
+        self._ring_slot_bytes: int = 0
 
         self.register("export.start", self._handle_start)
         self.register("export.frame", self._handle_frame)
+        self.register("export.frame_slot", self._handle_frame_slot)
         self.register("export.finish", self._handle_finish)
         self.register("export.abort", self._handle_abort)
 
+    def _close_ring(self) -> None:
+        if self._ring_buf is not None:
+            with contextlib.suppress(Exception):
+                self._ring_buf.close()
+            self._ring_buf = None
+        self._ring_slots = 0
+        self._ring_slot_bytes = 0
+
     def _abort_active(self) -> None:
+        self._close_ring()
         if self._session is not None:
             with contextlib.suppress(Exception):
                 self._session.abort()
@@ -113,13 +134,45 @@ class ExportWorker(WorkerBase):
 
         self._session = session
         self._started_at = time.perf_counter()
+        self._last_progress_t = 0.0
         self._total_frames = frame_count
+
+        # Optional persistent bounded SHM ring negotiated by sender (<= MAX_UNACKED_BLOCKS).
+        raw_ring = p.get("ring_shm")
+        if isinstance(raw_ring, str) and raw_ring.strip():
+            slots = _req_int(p, "ring_slots")
+            slot_bytes = _req_int(p, "slot_bytes")
+            if slots < 1 or slots > MAX_UNACKED_BLOCKS or slot_bytes < 1:
+                raise BadInputError(
+                    f"Invalid export ring config: slots={slots}, slot_bytes={slot_bytes}"
+                )
+            self._ring_buf = ShmChunkBuffer(raw_ring.strip(), create=False)
+            self._ring_slots = slots
+            self._ring_slot_bytes = slot_bytes
 
         return {
             "partial_path": str(partial_path),
             "estimated_bytes": est.bytes_est,
             "warning": space.warning,
         }
+
+    def _maybe_emit_progress(self, done: int, total: int, encode_ms: float) -> None:
+        now = time.perf_counter()
+        if done > 1 and done < total and (now - self._last_progress_t) < _PROGRESS_THROTTLE_S:
+            return
+        self._last_progress_t = now
+        elapsed = max(1e-6, now - self._started_at)
+        eta_s = max(0.0, (elapsed / done) * (total - done)) if done > 0 else 0.0
+        self.emit_event(
+            "progress",
+            {
+                "job": "export",
+                "done": done,
+                "total": total,
+                "eta_s": eta_s,
+                "stage_ms": {"decode": 0.0, "gpu": 0.0, "post": 0.0, "encode": encode_ms},
+            },
+        )
 
     def _handle_frame(self, msg: Message) -> dict[str, Any]:
         if self._session is None:
@@ -134,27 +187,36 @@ class ExportWorker(WorkerBase):
         with open_shm_frame(desc) as raw_view:
             self._session.write_frame(raw_view)
         encode_ms = (time.perf_counter() - t0) * 1000.0
-
-        done = self._session.frames_written
-        total = max(1, self._total_frames)
-        elapsed = max(1e-6, time.perf_counter() - self._started_at)
-        eta_s = max(0.0, (elapsed / done) * (total - done)) if done > 0 else 0.0
-
-        self.emit_event(
-            "progress",
-            {
-                "job": "export",
-                "done": done,
-                "total": total,
-                "eta_s": eta_s,
-                "stage_ms": {"decode": 0.0, "gpu": 0.0, "post": 0.0, "encode": encode_ms},
-            },
+        self._maybe_emit_progress(
+            self._session.frames_written, max(1, self._total_frames), encode_ms
         )
         return {"ack": desc.shm, "index": index}
+
+    def _handle_frame_slot(self, msg: Message) -> dict[str, Any]:
+        if self._session is None or self._ring_buf is None:
+            raise BadInputError("No active export ring session")
+        index = _req_int(msg.payload, "index")
+        slot = _req_int(msg.payload, "slot")
+        nbytes = _req_int(msg.payload, "nbytes")
+        if slot < 0 or slot >= self._ring_slots or nbytes <= 0 or nbytes > self._ring_slot_bytes:
+            raise BadInputError(f"Invalid export ring slot={slot}, nbytes={nbytes}")
+        offset = slot * self._ring_slot_bytes
+        t0 = time.perf_counter()
+        view = self._ring_buf.buf[offset : offset + nbytes]
+        try:
+            self._session.write_frame(view)
+        finally:
+            view.release()
+        encode_ms = (time.perf_counter() - t0) * 1000.0
+        self._maybe_emit_progress(
+            self._session.frames_written, max(1, self._total_frames), encode_ms
+        )
+        return {"ack_slot": slot, "index": index}
 
     def _handle_finish(self, _msg: Message) -> dict[str, Any]:
         if self._session is None:
             raise BadInputError("No active export session")
+        self._close_ring()
         session = self._session
         self._session = None
         final_path, total_bytes, frames = session.finish()
