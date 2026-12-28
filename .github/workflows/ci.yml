@@ -4,35 +4,34 @@ on:
   push:
     branches:
       - main
-      - "v0.*"
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  test:
-    runs-on: windows-latest
-    env:
-      QT_QPA_PLATFORM: offscreen
-      QT_MEDIA_BACKEND: windows
+  static:
+    name: Static checks (ruff + mypy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
-      # Local dev runs Python 3.15.2; requires-python is >=3.11 (pyproject.toml).
-      # setup-python may only offer 3.15 as a prerelease, hence allow-prereleases.
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v6
         with:
-          python-version: "3.15"
-          allow-prereleases: true
+          enable-cache: true
+          python-version: "3.12"
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e .
-          python -m pip install ruff mypy pytest pytest-xdist PySide6 numpy opencv-python-headless av psutil nvidia-ml-py timm hydra-core
-
-      # CPU-only torch: needed by mypy --strict (src imports torch without
-      # ignore comments) and by the subprocess-based unit tests. No CUDA wheel.
-      - name: Install CPU torch
-        run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          uv pip install --system --no-deps --no-build-isolation -e .
+          uv pip install --system -r requirements-ci.txt
+          uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu
 
       - name: Format check
         run: ruff format --check src tests
@@ -40,8 +39,163 @@ jobs:
       - name: Lint
         run: ruff check src tests
 
-      - name: Type check
-        run: mypy --strict src tests
+      - name: Type check (win32 platform)
+        run: mypy --strict --platform win32 src tests
 
-      - name: Unit tests
-        run: pytest -n 2 -q tests/unit
+  test-windows:
+    name: Tests (Windows, Python ${{ matrix.python-version }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.15", "3.12"]
+    env:
+      QT_QPA_PLATFORM: offscreen
+      QT_MEDIA_BACKEND: windows
+      STRIDIT_DIRTY_RECT_P95_MS: "25.0"
+      STRIDIT_WATCHDOG_VIOLATION_MS: "200.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+
+      - name: Cache portable FFmpeg
+        id: cache-ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\ffmpeg-bin
+          key: ffmpeg-essentials-gyan-v1
+
+      - name: Download portable FFmpeg
+        if: steps.cache-ffmpeg.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = Join-Path $env:RUNNER_TEMP "ffmpeg-release-essentials.zip"
+          $extract = Join-Path $env:RUNNER_TEMP "ffmpeg-extract"
+          $dest = Join-Path $env:RUNNER_TEMP "ffmpeg-bin"
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $extract -Force
+          New-Item -ItemType Directory -Path $dest -Force | Out-Null
+          $ffmpegExe = Get-ChildItem -Path $extract -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          Copy-Item -LiteralPath $ffmpegExe.FullName -Destination (Join-Path $dest "ffmpeg.exe") -Force
+          $ffprobeExe = Join-Path $ffmpegExe.DirectoryName "ffprobe.exe"
+          Copy-Item -LiteralPath $ffprobeExe -Destination (Join-Path $dest "ffprobe.exe") -Force
+          Remove-Item -LiteralPath $zip -Force
+          Remove-Item -LiteralPath $extract -Recurse -Force
+
+      - name: Add FFmpeg to PATH
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP "ffmpeg-bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $dest
+          & (Join-Path $dest "ffmpeg.exe") -version | Select-Object -First 1
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          uv pip install --system --no-deps --no-build-isolation -e .
+          uv pip install --system -r requirements-ci.txt
+          uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Create reports dir
+        shell: pwsh
+        run: New-Item -ItemType Directory -Path reports -Force | Out-Null
+
+      - name: Unit tests (with coverage)
+        shell: pwsh
+        run: |
+          pytest -n 2 tests/unit --cov=stridit --cov-report=term-missing --junitxml=reports/unit.xml | Tee-Object -FilePath reports/unit.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: CPU integration tests
+        shell: pwsh
+        run: |
+          pytest tests/integration -m "not gpu and not serial_watchdog" --junitxml=reports/integration.xml | Tee-Object -FilePath reports/integration.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Serial watchdog test (CPU, -n 0)
+        shell: pwsh
+        run: |
+          pytest -n 0 -m "serial_watchdog and not gpu" --junitxml=reports/watchdog.xml | Tee-Object -FilePath reports/watchdog.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish summary
+        if: always()
+        shell: pwsh
+        run: |
+          $header = @'
+          ### StridIt Windows CI Summary
+          '@
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $header
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ('Python: `' + '${{ matrix.python-version }}' + '`')
+          foreach ($log in @('reports/unit.log', 'reports/integration.log', 'reports/watchdog.log')) {
+            if (Test-Path $log) {
+              $tail = (Get-Content $log -Tail 25) -join "`n"
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ("`n#### " + $log + "`n``````text`n" + $tail + "`n``````")
+            }
+          }
+
+      - name: Upload failure reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-reports-py${{ matrix.python-version }}
+          path: reports/
+          if-no-files-found: ignore
+
+  packaging-check:
+    name: Packaging & installer static check
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.15"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          uv pip install --system --no-deps --no-build-isolation -e .
+          uv pip install --system -r requirements-ci.txt
+
+      - name: Generate packaging assets into temp dir
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "stridit_assets"
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          python packaging/generate_assets.py --out-dir $out
+          Get-ChildItem $out | Select-Object Name, Length
+
+      - name: Packaging unit tests
+        run: pytest tests/unit/test_packaging.py
+
+      - name: Validate Inno Setup 7 script metadata
+        shell: pwsh
+        run: |
+          @'
+          import re
+          from pathlib import Path
+          from stridit.core.identity import APP_VERSION
+          iss = Path("packaging/stridit_installer.iss").read_text(encoding="utf-8")
+          m = re.search(r'#define\s+MyAppVersion\s+"([^"]+)"', iss)
+          assert m and m.group(1) == APP_VERSION, f"ISS version mismatch: {m}"
+          for needle in (
+              "AppId=StridIt",
+              "https://github.com/Vihaan-Aswal/StridIt",
+              "[Setup]",
+              "[Files]",
+              "[Icons]",
+              "[Registry]",
+              "[Code]",
+          ):
+              assert needle in iss, f"Missing expected ISS token: {needle}"
+          print(f"ISS static check OK (MyAppVersion={m.group(1)})")
+          '@ | python -
