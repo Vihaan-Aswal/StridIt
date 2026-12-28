@@ -154,11 +154,12 @@ class WorkerBase:
         matte_cancel_event: threading.Event,
         validate_shm_cmd: Callable[[Message], _TShmCmd],
         run_shm_sync: Callable[[_TShmCmd, bool], None],
+        track_cancel_event: threading.Event | None = None,
     ) -> int:
         """Run the IPC reader on a daemon thread while executing CUDA work on the main thread.
 
-        Fast-paths ``matte.cancel``, ``sys.heartbeat``, and ``sys.shutdown`` on the
-        reader thread; queues all other commands for sequential main-thread dispatch.
+        Fast-paths ``matte.cancel``, ``track.cancel``, ``sys.heartbeat``, and ``sys.shutdown``
+        on the reader thread; queues all other commands for sequential main-thread dispatch.
         A monotonic ``cancel_seq`` prevents a cancel-before-dispatch race on
         ``matte.run_chunk_shm``.
         """
@@ -199,6 +200,11 @@ class WorkerBase:
                         with seq_lock:
                             cancel_seq += 1
                             matte_cancel_event.set()
+                        if not _safe_send(make_result(msg.name, msg.id, {"cancelled": True})):
+                            break
+                        continue
+                    if msg.name == "track.cancel" and track_cancel_event is not None:
+                        track_cancel_event.set()
                         if not _safe_send(make_result(msg.name, msg.id, {"cancelled": True})):
                             break
                         continue

@@ -330,7 +330,7 @@ class VmtProject:
 
 def save_project(path: Path, project: VmtProject) -> int:
     """Atomically write ``project`` to ``path`` and return file size in bytes."""
-    atomic_write_json(path, project.to_dict())
+    atomic_write_json(path, project.to_dict(), compact=True)
     size_bytes = path.stat().st_size
     if size_bytes > PROJECT_SIZE_WARN_BYTES:
         logger.warning(

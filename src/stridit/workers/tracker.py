@@ -127,18 +127,33 @@ def _select_obj_channel(logits: Any, obj_ids: Any, obj_id: int) -> Any:
     return logits
 
 
-def _logits_to_mask_u8(
+def _logits_to_mask_and_max(
     logits: Any, expected_h: int, expected_w: int, *, channel: int = 0
-) -> NDArray[np.uint8]:
+) -> tuple[NDArray[np.uint8], float]:
+    """Convert logits to a cleaned uint8 mask and max logit using a single D2H sync."""
     sel = logits[channel] if hasattr(logits, "shape") and len(logits.shape) >= 3 else logits
-    arr = (sel > 0.0).detach().cpu().numpy()
+    has_elems = bool(hasattr(sel, "numel") and sel.numel() > 0)
+    if has_elems:
+        max_t = sel.max().detach().cpu()
+        arr = (sel > 0.0).detach().cpu().numpy()
+        max_logit = float(max_t.item())
+    else:
+        arr = (sel > 0.0).detach().cpu().numpy()
+        max_logit = -1.0
     if arr.ndim == 3:
         arr = arr[0]
     mask_u8: NDArray[np.uint8] = np.ascontiguousarray(arr.astype(np.uint8) * np.uint8(255))
     if mask_u8.shape != (expected_h, expected_w):
         resized = cv2.resize(mask_u8, (expected_w, expected_h), interpolation=cv2.INTER_NEAREST)
         mask_u8 = np.ascontiguousarray(resized, dtype=np.uint8)
-    return clean_binary_mask_u8(mask_u8)
+    return clean_binary_mask_u8(mask_u8), max_logit
+
+
+def _logits_to_mask_u8(
+    logits: Any, expected_h: int, expected_w: int, *, channel: int = 0
+) -> NDArray[np.uint8]:
+    mask_u8, _ = _logits_to_mask_and_max(logits, expected_h, expected_w, channel=channel)
+    return mask_u8
 
 
 # SAM2 ImageNet normalization applied to ``inference_state["images"]``: normalized CHW
@@ -802,9 +817,10 @@ class TrackerWorker(WorkerBase):
                         per_obj: list[tuple[int, Any, int]] = []
                         for emit_oid in emit_ids:
                             sel = _select_obj_channel(out_logits, ret_ids, emit_oid)
-                            m_u8 = _logits_to_mask_u8(sel, self._proxy_h, self._proxy_w)
+                            m_u8, max_logit = _logits_to_mask_and_max(
+                                sel, self._proxy_h, self._proxy_w
+                            )
                             a_px = int(np.count_nonzero(m_u8))
-                            max_logit = float(sel.max().item()) if sel.numel() > 0 else -1.0
                             # v0.3-B/3B: per-obj_id clean-room memory gating.
                             admit_oid, reason_oid = gate.should_admit(
                                 emit_oid,

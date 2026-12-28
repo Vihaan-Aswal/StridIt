@@ -47,7 +47,8 @@ def clean_binary_mask_u8(mask_u8: NDArray[np.uint8]) -> NDArray[np.uint8]:
         keep_fg = np.zeros(num_fg, dtype=np.uint8)
         keep_fg[1:] = (areas >= min_island_px).astype(np.uint8)
         keep_fg[largest_label] = 1
-        cleaned = keep_fg[fg_labels]
+        fg_labels_idx: NDArray[np.intp] = np.asarray(fg_labels, dtype=np.intp)
+        cleaned = keep_fg[fg_labels_idx]
 
     # Fill strictly interior background holes up to max_hole_px.
     # Pad by 1 px of zeros so any pixel touching the bbox exterior is guaranteed border-connected.
@@ -64,7 +65,8 @@ def clean_binary_mask_u8(mask_u8: NDArray[np.uint8]) -> NDArray[np.uint8]:
         if ext_label > 0:
             fill_bg[ext_label] = 0
         if np.any(fill_bg):
-            np.bitwise_or(cleaned, fill_bg[bg_labels[1:-1, 1:-1]], out=cleaned)
+            bg_labels_idx: NDArray[np.intp] = np.asarray(bg_labels[1:-1, 1:-1], dtype=np.intp)
+            np.bitwise_or(cleaned, fill_bg[bg_labels_idx], out=cleaned)
 
     cleaned *= np.uint8(255)
     out = np.zeros_like(mask_u8)
@@ -103,7 +105,8 @@ def clean_seed_mask_for_matting(
         min_keep = max(1, int(max_area * secondary_min_ratio))
         keep_fg = np.zeros(num_fg, dtype=np.uint8)
         keep_fg[1:] = (areas >= min_keep).astype(np.uint8)
-        cleaned = keep_fg[fg_labels]
+        fg_labels_idx = np.asarray(fg_labels, dtype=np.intp)
+        cleaned = keep_fg[fg_labels_idx]
 
     # Fill all strictly interior holes with a single 8-connected floodFill from padded border.
     rh, rw = cleaned.shape

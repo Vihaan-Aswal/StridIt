@@ -21,9 +21,9 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/Vihaan-Aswal/Masking-Tool"
-Repository = "https://github.com/Vihaan-Aswal/Masking-Tool"
-Issues = "https://github.com/Vihaan-Aswal/Masking-Tool/issues"
+Homepage = "https://github.com/Vihaan-Aswal/StridIt"
+Repository = "https://github.com/Vihaan-Aswal/StridIt"
+Issues = "https://github.com/Vihaan-Aswal/StridIt/issues"
 
 [project.scripts]
 stridit = "stridit.app.__main__:main"

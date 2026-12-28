@@ -193,17 +193,37 @@ def find_mask_gaps(
     if hi < lo:
         return []
     masked_set = set(masked_frames)
+    sorted_in_range = sorted(f for f in masked_set if lo <= f <= hi)
 
     plans: list[GapFillPlan] = []
-    idx = lo
-    while idx <= hi:
-        if idx in masked_set:
-            idx += 1
-            continue
-        g_start = idx
-        while idx <= hi and idx not in masked_set:
-            idx += 1
-        g_end = idx - 1
+    cursor = lo
+    for fidx in sorted_in_range:
+        if cursor < fidx:
+            g_start = cursor
+            g_end = fidx - 1
+            if g_start - 1 >= 0 and (g_start - 1) in masked_set:
+                plans.append(
+                    GapFillPlan(
+                        gap_start=g_start,
+                        gap_end=g_end,
+                        seed_frame=g_start - 1,
+                        direction="forward",
+                    )
+                )
+            elif g_end + 1 < total_frames and (g_end + 1) in masked_set:
+                plans.append(
+                    GapFillPlan(
+                        gap_start=g_start,
+                        gap_end=g_end,
+                        seed_frame=g_end + 1,
+                        direction="backward",
+                    )
+                )
+        cursor = fidx + 1
+
+    if cursor <= hi:
+        g_start = cursor
+        g_end = hi
         if g_start - 1 >= 0 and (g_start - 1) in masked_set:
             plans.append(
                 GapFillPlan(

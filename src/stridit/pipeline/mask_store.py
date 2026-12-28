@@ -388,7 +388,14 @@ class MaskStore:
         ] = OrderedDict()
         self._lock = threading.RLock()
         self._write_lock = threading.RLock()
+        self._revision: int = 0
         self._load_index()
+
+    @property
+    def revision(self) -> int:
+        """Monotonic counter incremented on every mutation (for external display caches)."""
+        with self._lock:
+            return self._revision
 
     def _load_index(self) -> None:
         if not self._index_path.is_file():
@@ -681,6 +688,7 @@ class MaskStore:
             st = None
         ckey: tuple[ChannelKind, int, int] = (kind, obj_id, chunk_id)
         with self._lock:
+            self._revision += 1
             self._chunk_hashes[path.name] = digest
             if st is None:
                 self._chunk_cache.pop(ckey, None)
@@ -705,6 +713,7 @@ class MaskStore:
         frames = self._read_channel_chunk(kind, chunk_id, obj_id)
         removed: set[int] = set()
         with self._lock:
+            self._revision += 1
             for f in targets:
                 if frames.pop(f, None) is not None or self._has_frame_meta_locked(kind, obj_id, f):
                     removed.add(f)
@@ -1186,6 +1195,7 @@ class MaskStore:
             for p in files:
                 p.unlink(missing_ok=True)
             with self._lock:
+                self._revision += 1
                 for p in files:
                     self._chunk_hashes.pop(p.name, None)
                 all_three = len(kinds) == 3

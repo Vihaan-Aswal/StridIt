@@ -115,7 +115,7 @@ def build_markers(
 ) -> list[TimelineMarker]:
     """Build sorted, de-duplicated markers from the app's frame lists."""
     markers: list[TimelineMarker] = []
-    for frame in sorted(set(scene_cuts)):
+    for frame in set(scene_cuts):
         markers.append(
             TimelineMarker(
                 frame=frame,
@@ -124,7 +124,7 @@ def build_markers(
                 note=f"Frame {frame}",
             )
         )
-    for frame in sorted(set(flicker_frames)):
+    for frame in set(flicker_frames):
         markers.append(
             TimelineMarker(
                 frame=frame,
@@ -133,7 +133,7 @@ def build_markers(
                 note=f"Frame {frame}",
             )
         )
-    for frame in sorted(set(locked_frames)):
+    for frame in set(locked_frames):
         markers.append(
             TimelineMarker(
                 frame=frame,
@@ -256,7 +256,9 @@ def render_markers_xml(
         ET.SubElement(marker_el, "out").text = str(marker.frame)
         ET.SubElement(marker_el, "start").text = str(start_frames + marker.frame)
         ET.SubElement(marker_el, "end").text = str(start_frames + marker.frame + 1)
-        ET.SubElement(marker_el, "timecode").text = frames_to_timecode(marker.frame, fps, start_tc)
+        ET.SubElement(marker_el, "timecode").text = _format_frames(
+            start_frames + marker.frame, nominal
+        )
         marker_rate = ET.SubElement(marker_el, "rate")
         ET.SubElement(marker_rate, "timebase").text = str(nominal)
         ET.SubElement(marker_rate, "ntsc").text = "FALSE"

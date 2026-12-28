@@ -516,8 +516,14 @@ def prepare_first_mask_crop(
     """Extract and resize the chunk seed binary mask ``(0/255)`` to ``(matte_h, matte_w)``."""
     if proxy_mask_u8.ndim != 2:
         raise BadInputError(f"Expected 2D proxy mask, got {proxy_mask_u8.shape}")
-    full_mask = cv2.resize(proxy_mask_u8, (full_w, full_h), interpolation=cv2.INTER_NEAREST)
-    cropped = full_mask[crop_box.y0 : crop_box.y1, crop_box.x0 : crop_box.x1]
+    proxy_h, proxy_w = proxy_mask_u8.shape
+    sx = proxy_w / float(max(1, full_w))
+    sy = proxy_h / float(max(1, full_h))
+    px0 = max(0, min(proxy_w - 1, int(math.floor(crop_box.x0 * sx))))
+    py0 = max(0, min(proxy_h - 1, int(math.floor(crop_box.y0 * sy))))
+    px1 = max(px0 + 1, min(proxy_w, int(math.ceil(crop_box.x1 * sx))))
+    py1 = max(py0 + 1, min(proxy_h, int(math.ceil(crop_box.y1 * sy))))
+    cropped = proxy_mask_u8[py0:py1, px0:px1]
     resized = cv2.resize(cropped, (matte_w, matte_h), interpolation=cv2.INTER_NEAREST)
     binary = ((resized > 127).astype(np.uint8)) * np.uint8(255)
     return np.ascontiguousarray(binary, dtype=np.uint8)

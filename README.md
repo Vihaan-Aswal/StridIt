@@ -4,7 +4,7 @@
 
 # StridIt
 
-[![CI](https://github.com/Vihaan-Aswal/Masking-Tool/actions/workflows/ci.yml/badge.svg)](https://github.com/Vihaan-Aswal/Masking-Tool/actions/workflows/ci.yml)
+[![CI](https://github.com/Vihaan-Aswal/StridIt/actions/workflows/ci.yml/badge.svg)](https://github.com/Vihaan-Aswal/StridIt/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 **Free, offline, Windows desktop AI video rotoscoping and soft-alpha matting built for DaVinci Resolve and pro NLE workflows — engineered to run cleanly on 4 GB NVIDIA GPUs.**
@@ -42,7 +42,7 @@
 ## Installation
 
 ### Option 1: Windows Per-User Installer (Recommended)
-1. Download `StridIt-1.1.1-win64-Setup.exe` (`1.61 GiB`, `1,725,611,596 B`) and `SHA256SUMS.txt` from the [Releases](https://github.com/Vihaan-Aswal/Masking-Tool/releases) page.
+1. Download `StridIt-1.1.1-win64-Setup.exe` (`1.61 GiB`, `1,725,611,596 B`) and `SHA256SUMS.txt` from the [Releases](https://github.com/Vihaan-Aswal/StridIt/releases) page.
 2. Verify the SHA-256 checksum (`1EFD5D39F4AFD61F94AAB4C5EF294F795B11EB90B192DA4E27253560267424D6`):
    ```powershell
    Get-FileHash .\StridIt-1.1.1-win64-Setup.exe -Algorithm SHA256
