@@ -40,12 +40,24 @@ jobs:
       - name: Install dependencies (CPU torch + PyInstaller)
         shell: pwsh
         run: |
-          uv pip install --system hatchling editables setuptools pyinstaller
-          uv pip install --system --no-deps --no-build-isolation -e .
-          uv pip install --system --no-deps --no-build-isolation -e ".stridit_dev\vendor\EdgeTAM"
-          uv pip install --system --no-deps --no-build-isolation -e ".stridit_dev\vendor\MatAnyone-E"
-          uv pip install --system -r requirements-ci.txt
-          uv pip install --system torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          $ErrorActionPreference = "Stop"
+          uv venv .venv --python 3.15
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $py = Join-Path $PWD ".venv\Scripts\python.exe"
+          $scripts = Join-Path $PWD ".venv\Scripts"
+          uv pip install --python $py hatchling editables setuptools pyinstaller
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv pip install --python $py --no-deps --no-build-isolation -e .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv pip install --python $py --no-deps --no-build-isolation -e ".stridit_dev\vendor\EdgeTAM"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv pip install --python $py --no-deps --no-build-isolation -e ".stridit_dev\vendor\MatAnyone-E"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv pip install --python $py -r requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv pip install --python $py torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_PATH -Value $scripts
 
       - name: Generate assets and THIRD_PARTY_LICENSES.txt
         shell: pwsh

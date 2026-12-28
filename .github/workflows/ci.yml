@@ -29,9 +29,11 @@ jobs:
 
       - name: Install dependencies
         run: |
-          uv pip install --system --no-deps --no-build-isolation -e .
-          uv pip install --system -r requirements-ci.txt
-          uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu
+          uv venv .venv --python 3.12
+          uv pip install --python .venv/bin/python -e .
+          uv pip install --python .venv/bin/python -r requirements-ci.txt
+          uv pip install --python .venv/bin/python torch --index-url https://download.pytorch.org/whl/cpu
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Format check
         run: ruff format --check src tests
@@ -110,9 +112,18 @@ jobs:
       - name: Install dependencies
         shell: pwsh
         run: |
-          uv pip install --system --no-deps --no-build-isolation -e .
-          uv pip install --system -r requirements-ci.txt
-          uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu
+          $ErrorActionPreference = "Stop"
+          uv venv .venv --python "${{ matrix.python-version }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $py = Join-Path $PWD ".venv\Scripts\python.exe"
+          $scripts = Join-Path $PWD ".venv\Scripts"
+          uv pip install --python $py -e .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv pip install --python $py -r requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv pip install --python $py torch --index-url https://download.pytorch.org/whl/cpu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_PATH -Value $scripts
 
       - name: Create reports dir
         shell: pwsh
@@ -175,8 +186,16 @@ jobs:
       - name: Install dependencies
         shell: pwsh
         run: |
-          uv pip install --system --no-deps --no-build-isolation -e .
-          uv pip install --system -r requirements-ci.txt
+          $ErrorActionPreference = "Stop"
+          uv venv .venv --python 3.15
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $py = Join-Path $PWD ".venv\Scripts\python.exe"
+          $scripts = Join-Path $PWD ".venv\Scripts"
+          uv pip install --python $py -e .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv pip install --python $py -r requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_PATH -Value $scripts
 
       - name: Generate packaging assets into temp dir
         shell: pwsh
