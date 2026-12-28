@@ -63,52 +63,66 @@ def _generate_synthetic_mp4(
     if ffmpeg is None:
         pytest.skip("ffmpeg not found on PATH; source scripts/dev_env.ps1")
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
-    if rotation_deg is not None:
-        cmd.extend(["-display_rotation", str(rotation_deg)])
-    cmd.extend(
-        [
-            "-f",
-            "lavfi",
-            "-i",
-            f"testsrc2=size={width}x{height}:rate={fps}:duration={duration_sec}",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-            "-preset",
-            "ultrafast",
-        ]
-    )
-    if rotation_deg is not None:
-        cmd.extend(["-metadata:s:v:0", f"rotate={rotation_deg}"])
-    cmd.append(str(out_path))
-    res = subprocess.run(cmd, check=False, capture_output=True, text=True)
-    if res.returncode != 0 and rotation_deg is not None:
-        # Older FFmpeg builds reject -display_rotation on synthetic inputs; use side-data metadata.
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        f"testsrc2=size={width}x{height}:rate={fps}:duration={duration_sec}",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-preset",
+        "ultrafast",
+    ]
+    if rotation_deg is None:
+        cmd.append(str(out_path))
+        subprocess.run(cmd, check=True)
+        return out_path
+
+    # FFmpeg 7+ requires -display_rotation as a real-file input option when remuxing
+    # to emit a Display Matrix side-data tag (lavfi inputs ignore it).
+    raw_path = out_path.with_name(f"{out_path.stem}_raw{out_path.suffix}")
+    cmd.append(str(raw_path))
+    subprocess.run(cmd, check=True)
+    remux_cmd = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-display_rotation",
+        str(rotation_deg),
+        "-i",
+        str(raw_path),
+        "-c",
+        "copy",
+        str(out_path),
+    ]
+    res = subprocess.run(remux_cmd, check=False, capture_output=True, text=True)
+    if res.returncode != 0:
         fallback_cmd = [
             ffmpeg,
             "-y",
             "-hide_banner",
             "-loglevel",
             "error",
-            "-f",
-            "lavfi",
             "-i",
-            f"testsrc2=size={width}x{height}:rate={fps}:duration={duration_sec}",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-            "-preset",
-            "ultrafast",
+            str(raw_path),
+            "-c",
+            "copy",
             "-metadata:s:v:0",
             f"rotate={rotation_deg}",
             str(out_path),
         ]
         subprocess.run(fallback_cmd, check=True)
-    elif res.returncode != 0:
-        raise subprocess.CalledProcessError(res.returncode, cmd, res.stdout, res.stderr)
+    with contextlib.suppress(OSError):
+        raw_path.unlink()
     return out_path
 
 
