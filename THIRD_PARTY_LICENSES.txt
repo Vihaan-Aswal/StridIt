@@ -1,4 +1,4 @@
-StridIt v1.0.0 — Third-Party Software Notices and Licenses
+StridIt v1.2.0 — Third-Party Software Notices and Licenses
 ========================================================================
 Non-commercial use only.
 
@@ -7,26 +7,26 @@ Component Summary:
 - EdgeTAM (includes SAM 2 code) (bundled): Apache-2.0 — Code and checkpoints under Apache-2.0.
 - MatAnyone-E (bundled): S-Lab License 1.0 (Copyright 2023 S-Lab; Non-commercial use only) — Sole matting engine; non-commercial S-Lab License 1.0.
 - PySide6 (Qt for Python) (6.12.1): LGPL-3.0-only — Dynamically linked.
-- PyAV (19.0.2): BSD-3-Clause (with LGPL-2.1+ FFmpeg libraries)
+- PyAV (19.1.0): BSD-3-Clause (with LGPL-2.1+ FFmpeg libraries)
 - FFmpeg / FFprobe (bundled): GPL-3.0 (separate executable) — Invoked out-of-process via subprocess; never linked into the app.
 - PyTorch (2.14.1+cu126): BSD-3-Clause / mixed permissive
 - TorchVision (0.29.1+cu126): BSD-3-Clause
 - NVIDIA CUDA / cuDNN Runtime (bundled): NVIDIA EULA — Runtime DLLs bundled inside PyTorch wheel.
-- OpenCV (opencv-python) (5.1.0.95): Apache-2.0
-- NumPy (2.5.4): BSD-3-Clause
-- SciPy (1.18.1): BSD-3-Clause
+- OpenCV (opencv-python) (bundled): Apache-2.0
+- NumPy (2.5.5): BSD-3-Clause
+- SciPy (bundled): BSD-3-Clause
 - psutil (7.2.2): BSD-3-Clause
-- nvidia-ml-py (13.615.71): BSD-3-Clause
+- nvidia-ml-py (13.620.70): BSD-3-Clause
 - Hydra (hydra-core) (1.3.8): MIT
 - OmegaConf (2.3.1): BSD-3-Clause
-- einops (0.8.2): MIT
-- huggingface_hub (2.6.0): Apache-2.0
+- einops (bundled): MIT
+- huggingface_hub (2.8.0): Apache-2.0
 - safetensors (0.8.0): Apache-2.0
-- ImageIO (2.38.2): BSD-2-Clause
-- requests (2.34.2): Apache-2.0
-- PyYAML (6.0.4): MIT
-- tqdm (4.70.1): MIT
-- timm (1.0.31): Apache-2.0
+- ImageIO (bundled): BSD-2-Clause
+- requests (bundled): Apache-2.0
+- PyYAML (6.0.5): MIT
+- tqdm (4.70.2): MIT
+- timm (1.0.32): Apache-2.0
 
 ========================================================================
 COMPONENT: EdgeTAM (includes SAM 2 code) (bundled)
@@ -304,7 +304,7 @@ For the latest licensing terms and conditions, see https://www.qt.io/terms-condi
 For further information use the contact form at https://www.qt.io/contact-us.
 
 ========================================================================
-COMPONENT: PyAV (19.0.2)
+COMPONENT: PyAV (19.1.0)
 LICENSE:   BSD-3-Clause (with LGPL-2.1+ FFmpeg libraries)
 ------------------------------------------------------------------------
 Copyright retained by original committers. All rights reserved.
@@ -359,22 +359,24 @@ EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 COMPONENT: FFmpeg / FFprobe (bundled)
 LICENSE:   GPL-3.0 (separate executable)
 ------------------------------------------------------------------------
-FFmpeg / FFprobe Notice (docs/11 §2, §4, P-08)
-==============================================
+FFmpeg / FFprobe Notice
+========================
 
 FFmpeg and FFprobe are executed as separate standalone programs (ffmpeg.exe /
-ffprobe.exe) and are never statically or dynamically linked into VMT's Python
-process.
+ffprobe.exe) and are never statically or dynamically linked into StridIt's
+Python process.
 
-Development & local bundle build:
-- Source: gyan.dev Windows portable build (9.1-full_build-www.gyan.dev)
+Bundled executable build:
+- Source: gyan.dev Windows portable build (9.1-essentials_build-www.gyan.dev)
 - License: GNU General Public License v3.0 (GPL-3.0-or-later)
 - Official FFmpeg source code: https://ffmpeg.org/download.html
+- Gyan.dev build source & notes: https://www.gyan.dev/ffmpeg/builds/
 - Full GPLv3 text: https://www.gnu.org/licenses/gpl-3.0.txt
 
-Distribution note (P-08):
-Before public redistribution, confirm whether to ship an LGPL-only FFmpeg build
-or a GPLv3 FFmpeg build with its full license text and corresponding source offer.
+Distribution note:
+StridIt release artifacts bundle standalone FFmpeg/FFprobe binaries invoked
+strictly out-of-process over pipes/subprocesses. Complete license notices and
+upstream source links are included alongside the application.
 
 ========================================================================
 COMPONENT: PyTorch (2.14.1+cu126)
@@ -559,7 +561,7 @@ They are provided solely for use by this application and may not be extracted or
 redistributed independently except as permitted by the NVIDIA EULA.
 
 ========================================================================
-COMPONENT: OpenCV (opencv-python) (5.1.0.95)
+COMPONENT: OpenCV (opencv-python) (bundled)
 LICENSE:   Apache-2.0
 ------------------------------------------------------------------------
 OpenCV library is redistributed within opencv-python package.
@@ -4231,7 +4233,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-COMPONENT: NumPy (2.5.4)
+COMPONENT: NumPy (2.5.5)
 LICENSE:   BSD-3-Clause
 ------------------------------------------------------------------------
 Copyright (c) 2005-2025, NumPy Developers.
@@ -5186,7 +5188,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
 ========================================================================
-COMPONENT: SciPy (1.18.1)
+COMPONENT: SciPy (bundled)
 LICENSE:   BSD-3-Clause
 ------------------------------------------------------------------------
 Copyright (c) 2001-2002 Enthought, Inc. 2003, SciPy Developers.
@@ -6140,7 +6142,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-COMPONENT: nvidia-ml-py (13.615.71)
+COMPONENT: nvidia-ml-py (13.620.70)
 LICENSE:   BSD-3-Clause
 ------------------------------------------------------------------------
 nvidia-ml-py (13.615.71)
@@ -6259,7 +6261,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-COMPONENT: einops (0.8.2)
+COMPONENT: einops (bundled)
 LICENSE:   MIT
 ------------------------------------------------------------------------
 MIT License
@@ -6307,7 +6309,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-COMPONENT: huggingface_hub (2.6.0)
+COMPONENT: huggingface_hub (2.8.0)
 LICENSE:   Apache-2.0
 ------------------------------------------------------------------------
 Apache License
@@ -7123,7 +7125,7 @@ Apache License
    limitations under the License.
 
 ========================================================================
-COMPONENT: ImageIO (2.38.2)
+COMPONENT: ImageIO (bundled)
 LICENSE:   BSD-2-Clause
 ------------------------------------------------------------------------
 Copyright (c) 2014-2026, imageio developers
@@ -7175,7 +7177,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-COMPONENT: requests (2.34.2)
+COMPONENT: requests (bundled)
 LICENSE:   Apache-2.0
 ------------------------------------------------------------------------
 Apache License
@@ -7532,7 +7534,7 @@ Apache License
       of your accepting any such warranty or additional liability.
 
 ========================================================================
-COMPONENT: PyYAML (6.0.4)
+COMPONENT: PyYAML (6.0.5)
 LICENSE:   MIT
 ------------------------------------------------------------------------
 Copyright (c) 2017-2021 Ingy döt Net
@@ -7578,7 +7580,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-COMPONENT: tqdm (4.70.1)
+COMPONENT: tqdm (4.70.2)
 LICENSE:   MIT
 ------------------------------------------------------------------------
 `tqdm` is a product of collaborative work.
@@ -7682,7 +7684,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-COMPONENT: timm (1.0.31)
+COMPONENT: timm (1.0.32)
 LICENSE:   Apache-2.0
 ------------------------------------------------------------------------
 Apache License

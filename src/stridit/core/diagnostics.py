@@ -1,6 +1,6 @@
 """Sanitized diagnostics report builder for Copy Diagnostics (M6A-04, FR-Y12, T-U08).
 
-Deliberately does NOT import ``torch`` or ``vmt.workers`` so it is safe to call
+Deliberately does NOT import ``torch`` or ``stridit.workers`` so it is safe to call
 directly from the PySide6 UI process.
 """
 

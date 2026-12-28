@@ -1,0 +1,70 @@
+name: Bug report
+description: Report a crash, incorrect matte, export issue, or UI bug in StridIt
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: A clear and concise description of what happened.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps to reproduce the issue.
+      placeholder: |
+        1. Open clip...
+        2. Click...
+        3. Observe...
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: StridIt version
+      description: Check Help → About StridIt & Licenses...
+      value: "1.2.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install-mode
+    attributes:
+      label: Install mode
+      options:
+        - Windows Installer (Setup.exe)
+        - Portable ZIP (portable.json)
+        - Running from source
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Windows version
+      options:
+        - Windows 11
+        - Windows 10
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU & NVIDIA driver version
+      placeholder: "e.g. GTX 1650 Ti 4 GB, Driver 560.94+"
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Paste the output of **Help → Copy Diagnostics** (personal paths and filenames are automatically redacted).
+      render: text

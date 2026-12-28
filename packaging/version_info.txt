@@ -16,10 +16,11 @@ VSVersionInfo(
         StringTable(
           "040904B0",
           [
-            StringStruct("CompanyName", "StridIt"),
+            StringStruct("CompanyName", "StridIt (Non-commercial use only.)"),
             StringStruct("FileDescription", "StridIt — Offline AI Video Masking"),
             StringStruct("FileVersion", "1.2.0"),
             StringStruct("InternalName", "StridIt"),
+            StringStruct("LegalCopyright", "Non-commercial use only."),
             StringStruct("OriginalFilename", "StridIt.exe"),
             StringStruct("ProductName", "StridIt"),
             StringStruct("ProductVersion", "1.2.0"),

@@ -1,1 +1,1 @@
-"""VMT unit tests (PB-01)."""
+"""StridIt unit tests."""

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: User Guide & Troubleshooting
+    url: https://github.com/Vihaan-Aswal/StridIt/blob/main/USER_GUIDE.md
+    about: Setup, keyboard shortcuts, NLE export tips, and troubleshooting FAQ.
+  - name: Report a Security Vulnerability
+    url: https://github.com/Vihaan-Aswal/StridIt/security/advisories/new
+    about: Please report security issues privately instead of opening a public issue.

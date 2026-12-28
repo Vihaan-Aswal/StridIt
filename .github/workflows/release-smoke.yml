@@ -65,7 +65,7 @@ jobs:
           $buildRoot = ".stridit_dev\build"
           New-Item -ItemType Directory -Path $buildRoot -Force | Out-Null
           python packaging/generate_assets.py --out-dir $buildRoot
-          python -c "from pathlib import Path; from stridit.core.licenses import build_third_party_licenses_text; Path('.stridit_dev/build/THIRD_PARTY_LICENSES.txt').write_text(build_third_party_licenses_text(), encoding='utf-8')"
+          python packaging/generate_licenses.py --output ".stridit_dev\build\THIRD_PARTY_LICENSES.txt"
 
       - name: Build PyInstaller onedir bundle
         shell: pwsh

@@ -1,11 +1,11 @@
-"""Project file (.vmt.json) save/load, media relink, and crash-safe autosave (M4-06, FR-S03).
+"""Project file (.stridit.json) save/load, media relink, and crash-safe autosave.
 
-Implements docs/04 §6:
+Implements:
 - Versioned JSON project file (no media, no AI masks)
-- Head+tail 4 MB SHA-256 media identity for relinking moved clips (T-U05)
+- Head+tail 4 MB SHA-256 media identity for relinking moved clips
 - Base64(zlib(packbits)) encoding for locked keyframes at proxy resolution
 - Atomic writes (.partial -> fsync -> os.replace) and size warning > 50 MB
-- Crash-safe autosave under ``<data_root>/autosave/latest.vmt.json``
+- Crash-safe autosave under ``<data_root>/autosave/latest.stridit.json``
 """
 
 from __future__ import annotations
@@ -197,7 +197,7 @@ def locked_layer_obj_ids(layers: Iterable[SubjectLayer]) -> frozenset[int]:
 
 @dataclass(frozen=True)
 class ProjectMediaRef:
-    """Source media identity stored inside ``.vmt.json`` for relinking."""
+    """Source media identity stored inside ``.stridit.json`` for relinking."""
 
     path: str
     size: int
@@ -293,7 +293,7 @@ class ProjectSettings:
 
 @dataclass(frozen=True)
 class VmtProject:
-    """In-memory representation of a ``.vmt.json`` project file (docs/04 §6)."""
+    """In-memory representation of a ``.stridit.json`` project file."""
 
     version: int
     media: ProjectMediaRef
@@ -369,7 +369,7 @@ def _parse_layers(raw: dict[str, Any], ver: Any) -> tuple[tuple[SubjectLayer, ..
 
 
 def load_project(path: Path) -> VmtProject:
-    """Load and validate a ``.vmt.json`` project file."""
+    """Load and validate a ``.stridit.json`` project file (legacy ``.vmt.json`` supported)."""
     if not path.is_file():
         raise BadInputError(f"Project file does not exist: '{path}'")
     try:

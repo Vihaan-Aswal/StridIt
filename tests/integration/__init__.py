@@ -1,1 +1,1 @@
-"""VMT integration tests (PB-01)."""
+"""StridIt integration tests."""

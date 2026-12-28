@@ -1,7 +1,7 @@
 """Non-blocking Qt bridge to the media worker with latest-frame-wins coalescing.
 
 Satisfies M1-08, M1-10, FR-M02, NFR-P3, and NFR-P6 without importing
-``vmt.workers`` or any ML/media-decode library in ``src/stridit/app/``.
+``stridit.workers`` or any ML/media-decode library in ``src/stridit/app/``.
 """
 
 from __future__ import annotations

@@ -17,12 +17,17 @@ FORBIDDEN_APP_IMPORTS = frozenset(
         "sam2",
         "edgetam",
         "matanyone2",
+        "matanyone_e",
     }
 )
 
 IDENTITY_ONLY_LITERALS = frozenset(
     {
         "STRIDIT_DATA_DIR",
+        "STRIDIT_EDGETAM_CKPT",
+        "STRIDIT_MATANYONE_E_CKPT",
+        "STRIDIT_FFMPEG_DIR",
+        ".stridit.json",
         "stridit.log",
         "session.lock",
         "manifest.json",
@@ -48,7 +53,7 @@ def _iter_imported_modules(tree: ast.AST) -> set[str]:
 
 
 def test_app_never_imports_workers_or_ai_libraries() -> None:
-    """Fail if src/stridit/app/ imports stridit.workers, torch, sam2, edgetam, or matanyone2."""
+    """Fail if src/stridit/app/ imports stridit.workers, torch, sam2, edgetam, or matanyone_*."""
     violations: list[str] = []
     for py_file in sorted(APP_ROOT.rglob("*.py")):
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
