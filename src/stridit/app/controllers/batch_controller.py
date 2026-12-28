@@ -376,7 +376,10 @@ class BatchController(QObject):
             started = self._start_load(job)
         except Exception as exc:
             logger.exception("batch load starter raised for job %s", job.job_id)
-            self._fail_current(str(exc) or repr(exc))
+            detail = getattr(exc, "detail", None)
+            self._fail_current(
+                str(detail) if detail else "Could not load project. Check logs for details."
+            )
             return
         if not started:
             reason = ""
@@ -430,7 +433,10 @@ class BatchController(QObject):
             started = self._start_matting(job)
         except Exception as exc:
             logger.exception("batch matting starter raised for job %s", job.job_id)
-            self._fail_current(str(exc) or repr(exc))
+            detail = getattr(exc, "detail", None)
+            self._fail_current(
+                str(detail) if detail else "Matting failed to start. Check logs for details."
+            )
             return
         if started:
             # Capture here (not only in the real starter) so substituted
@@ -448,7 +454,10 @@ class BatchController(QObject):
             started = self._start_export(job)
         except Exception as exc:
             logger.exception("batch export starter raised for job %s", job.job_id)
-            self._fail_current(str(exc) or repr(exc))
+            detail = getattr(exc, "detail", None)
+            self._fail_current(
+                str(detail) if detail else "Export failed to start. Check logs for details."
+            )
             return
         if not started:
             self._fail_current("Export failed to start")

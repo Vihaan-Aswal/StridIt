@@ -94,14 +94,13 @@ class EmptyStateOverlay(QWidget):
         btn_row.setSpacing(8)
         self.open_video_btn = QPushButton("Open Video…", self.card)
         self.open_video_btn.setProperty("variant", "primary")
-        self.open_video_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.open_video_btn.clicked.connect(self.open_video_clicked.emit)
         btn_row.addWidget(self.open_video_btn, stretch=1)
 
         self.open_project_btn = QPushButton("Open Project…", self.card)
-        self.open_project_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.open_project_btn.clicked.connect(self.open_project_clicked.emit)
         btn_row.addWidget(self.open_project_btn, stretch=1)
+        self.setTabOrder(self.open_video_btn, self.open_project_btn)
         card_layout.addLayout(btn_row)
 
         self._recent_heading = QLabel("RECENT", self.card)
@@ -145,7 +144,6 @@ class EmptyStateOverlay(QWidget):
             p = Path(path_str)
             btn = QPushButton(p.name, self._recent_container)
             btn.setProperty("variant", "ghost")
-            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn.setToolTip(path_str)
             btn.setStyleSheet(
                 f"QPushButton {{ text-align: left; padding: 4px 8px; color: {TEXT_SECONDARY}; }}"

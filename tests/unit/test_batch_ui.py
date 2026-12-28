@@ -416,7 +416,11 @@ def test_batch_controller_double_start_and_load_exception_restores_modal_flag(
     assert _pump_until(lambda: finished == [True, False], timeout_s=10.0)
 
     loaded = store.get_job(j1.job_id)
-    assert loaded is not None and loaded.status == "failed" and "bad json" in loaded.error_message
+    assert (
+        loaded is not None
+        and loaded.status == "failed"
+        and "Could not load project" in loaded.error_message
+    )
     assert win._show_error_dialogs is True
 
     # shutdown() also restores _show_error_dialogs cleanly if called mid-run.

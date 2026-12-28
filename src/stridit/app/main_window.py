@@ -254,8 +254,11 @@ class MainWindow(QMainWindow):
     zoom_out_action: QAction
     display_mode_action: QAction
     reset_layout_action: QAction
+    quick_start_action: QAction
     shortcuts_action: QAction
     model_manager_action: QAction
+    open_logs_action: QAction
+    open_data_action: QAction
     copy_diagnostics_action: QAction
     about_action: QAction
     export_btn: QPushButton
@@ -280,6 +283,7 @@ class MainWindow(QMainWindow):
         hardware_report: HardwareReport | None = None,
         show_error_dialogs: bool = True,
         enable_prewarm: bool = True,
+        check_models_on_startup: bool = True,
     ) -> None:
         super().__init__()
         self.setWindowTitle(APP_TITLE)
@@ -429,7 +433,8 @@ class MainWindow(QMainWindow):
         self._set_subject_layers(self._subject_layers, self._active_obj_id, mark_dirty=False)
         self.update_power_status(self.hardware.power_source)
         self._update_window_title()
-        if self._show_error_dialogs:
+        self.statusBar().showMessage("Open a video (Ctrl+O) or drag and drop to begin")
+        if self._show_error_dialogs and check_models_on_startup:
             QTimer.singleShot(250, self._check_models_on_startup)
 
     def _on_supervisor_event(self, role: str, msg: Message) -> None:
@@ -795,6 +800,39 @@ class MainWindow(QMainWindow):
         )
         dlg.exec()
 
+    def show_quick_start_dialog(self) -> None:
+        """Open the in-app Quick Start Guide & VFX glossary."""
+        from stridit.app.quick_start_dialog import QuickStartDialog
+
+        dlg = QuickStartDialog(parent=self)
+        dlg.exec()
+
+    def open_logs_folder(self) -> None:
+        """Open the logs directory in Windows Explorer."""
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        from stridit.core.paths import get_logs_dir
+
+        logs_dir = get_logs_dir()
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(logs_dir)))
+
+    def open_data_folder(self) -> None:
+        """Open the App Data directory in Windows Explorer."""
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        data_root = self.workspace.data_root
+        data_root.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(data_root)))
+
+    def _update_undo_redo_actions(self) -> None:
+        if hasattr(self, "undo_action"):
+            self.undo_action.setEnabled(self._undo_stack.can_undo)
+        if hasattr(self, "redo_action"):
+            self.redo_action.setEnabled(self._undo_stack.can_redo)
+
     def _check_models_on_startup(self) -> None:
         """Offer the Model Weights dialog on startup if any weight file is missing."""
         if self._cleaned_up or not self._show_error_dialogs:
@@ -822,7 +860,11 @@ class MainWindow(QMainWindow):
         try:
             session = self.workspace.create_session(media_identity={"path": str(path)})
         except Exception as exc:
-            msg = f"Failed to create workspace session: {exc}"
+            logger.exception("Failed to create workspace session for %s: %s", path.name, exc)
+            msg = (
+                "Could not create a temporary workspace session. "
+                "Check that your App Data folder is writable and has free disk space."
+            )
             self._show_error("Cannot Open Video", msg)
             return
 
@@ -853,10 +895,12 @@ class MainWindow(QMainWindow):
         self.close_clip_action.setEnabled(True)
         self.export_action.setEnabled(True)
         self.export_btn.setEnabled(True)
+        self.export_btn.setToolTip("Export matte or composite (Ctrl+E)")
         self.export_markers_action.setEnabled(True)
         self.save_project_action.setEnabled(True)
         self.save_project_as_action.setEnabled(True)
         self.jobs_label.setText("Ready")
+        self.statusBar().showMessage("Click your subject to add a prompt, then press T to track")
 
         self._frame_prompts.clear()
         self._frame_seed_masks.clear()
@@ -921,7 +965,29 @@ class MainWindow(QMainWindow):
         if self._show_error_dialogs and not self._error_dialog_open:
             self._error_dialog_open = True
             try:
-                show_warning(self, title, message)
+                is_model_err = "model file is missing" in message.lower() or (
+                    "download it again" in message.lower()
+                )
+                if is_model_err:
+                    from stridit.app.ui.dialogs_base import _MessageDialog
+
+                    dlg = _MessageDialog(
+                        self,
+                        title=title,
+                        message=message,
+                        icon_name="alert-triangle",
+                        icon_color="#E0B15A",
+                        confirm_text="OK",
+                        extra_buttons=[
+                            (
+                                "Open Model Manager",
+                                lambda: self.show_model_manager_dialog(verify_on_open=False),
+                            )
+                        ],
+                    )
+                    dlg.exec()
+                else:
+                    show_warning(self, title, message)
             finally:
                 self._error_dialog_open = False
 

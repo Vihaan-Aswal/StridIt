@@ -195,6 +195,7 @@ class TopCanvasBar(QFrame):
         self.zoom_fit_btn.clicked.connect(self.zoom_fit_clicked.emit)
         layout.addWidget(self.zoom_fit_btn)
 
+        self.zoom_out_btn.setAccessibleName("Zoom out")
         self.zoom_in_btn = IconToolButton(
             "zoom-in", icon_size=13, button_size=24, tooltip="Zoom In (Ctrl+=)", parent=self
         )
@@ -323,6 +324,10 @@ class PipelineCard(QFrame):
         self.matte_quality_combo.addItem("Fast (720p)", 0.42)
         self.matte_quality_combo.addItem("Balanced (1080p)", 0.94)
         self.matte_quality_combo.addItem("Full Detail (Native)", 2.07)
+        self.matte_quality_combo.setToolTip(
+            "Controls soft-matte processing resolution: Fast uses the least VRAM and time; "
+            "Full Detail preserves the finest hair edges."
+        )
         install_wheel_guard(self.matte_quality_combo)
         layout.addWidget(self.matte_quality_combo)
 
@@ -354,7 +359,7 @@ class PipelineCard(QFrame):
         self.preview_matte_btn.setProperty("variant", "ghost")
         self.preview_matte_btn.setFixedHeight(22)
         self.preview_matte_btn.setToolTip(
-            "Preview Final Quality matting on 24 frames starting from current frame (FR-F05)"
+            "Preview Final Quality matting on 24 frames starting from current frame"
         )
         sec_row.addWidget(self.preview_matte_btn, stretch=1)
         layout.addLayout(sec_row)
@@ -455,6 +460,11 @@ class ToolsPanel(QFrame):
             parent=self,
         )
 
+        self.point_btn.setAccessibleName("Point prompt tool")
+        self.box_btn.setAccessibleName("Box prompt tool")
+        self.brush_btn.setAccessibleName("Brush mask tool")
+        self.eraser_btn.setAccessibleName("Eraser mask tool")
+        self.pan_btn.setAccessibleName("Pan canvas tool")
         for btn, mode in (
             (self.point_btn, "point"),
             (self.box_btn, "box"),
@@ -668,3 +678,30 @@ class ToolsPanel(QFrame):
         ):
             w_edit.setEnabled(can_edit)
         self.pan_btn.setEnabled(self._clip_loaded)
+        if not self._clip_loaded:
+            no_clip_tip = "Open a video clip first"
+            self.track_btn.setToolTip(no_clip_tip)
+            self.track_backward_btn.setToolTip(no_clip_tip)
+            self.track_forward_btn.setToolTip(no_clip_tip)
+            self.refine_matte_btn.setToolTip(no_clip_tip)
+            self.refine_all_layers_btn.setToolTip(no_clip_tip)
+            self.preview_matte_btn.setToolTip(no_clip_tip)
+        elif not self._ai_enabled:
+            no_ai_tip = "Supported NVIDIA GPU (>= 4 GB VRAM, driver >= 560.94) required for AI"
+            self.track_btn.setToolTip(no_ai_tip)
+            self.track_backward_btn.setToolTip(no_ai_tip)
+            self.track_forward_btn.setToolTip(no_ai_tip)
+            self.refine_matte_btn.setToolTip(no_ai_tip)
+            self.refine_all_layers_btn.setToolTip(no_ai_tip)
+            self.preview_matte_btn.setToolTip(no_ai_tip)
+        else:
+            self.track_btn.setToolTip("Smart bidirectional track from current frame (T)")
+            self.track_backward_btn.setToolTip("Track backward from current frame (Shift+T)")
+            self.track_forward_btn.setToolTip("Track forward from current frame (Alt+T)")
+            self.refine_matte_btn.setToolTip("Refine Final Quality matte for active layer (Ctrl+R)")
+            self.refine_all_layers_btn.setToolTip(
+                "Refine Final Quality mattes for all visible, unlocked layers (sequentially)"
+            )
+            self.preview_matte_btn.setToolTip(
+                "Preview Final Quality matting on 24 frames starting from current frame"
+            )

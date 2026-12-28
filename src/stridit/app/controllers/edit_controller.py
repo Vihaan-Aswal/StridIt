@@ -97,6 +97,7 @@ class EditController:
                 obj_id=active_obj_id,
             )
         )
+        self._win._update_undo_redo_actions()
         self._win._frame_prompts[idx] = (new_pts, box)
         self._win.viewer_panel.set_show_unmasked_hint(False)
         self._win.viewer_panel.set_prompts(new_pts, box, frame_index=idx)
@@ -133,6 +134,7 @@ class EditController:
                 obj_id=active_obj_id,
             )
         )
+        self._win._update_undo_redo_actions()
         self._win._frame_prompts[idx] = (new_pts, box)
         self._win.viewer_panel.set_show_unmasked_hint(False)
         self._win.viewer_panel.set_prompts(new_pts, box, frame_index=idx)
@@ -161,6 +163,7 @@ class EditController:
                 obj_id=self._active_obj_id(),
             )
         )
+        self._win._update_undo_redo_actions()
         self._win._frame_prompts[idx] = (pts, new_box)
         self._win.viewer_panel.set_show_unmasked_hint(False)
         self._win.viewer_panel.set_prompts(pts, new_box, frame_index=idx)
@@ -229,6 +232,7 @@ class EditController:
             obj_id=stroke_obj_id,
         )
         self._win._undo_stack.push(patch)
+        self._win._update_undo_redo_actions()
         self._win._pre_stroke_mask = None
 
         if self._win._pre_stroke_target == "alpha":
@@ -460,11 +464,17 @@ class EditController:
 
     def undo_edit(self) -> bool:
         """Revert the most recent mask brush/eraser, range, or prompt edit (M4-04, T-U03)."""
-        return self._apply_history_step(redo=False)
+        ok = self._apply_history_step(redo=False)
+        self._win._update_undo_redo_actions()
+        self._win.statusBar().showMessage("Undid last edit." if ok else "Nothing to undo.", 2500)
+        return ok
 
     def redo_edit(self) -> bool:
         """Re-apply the most recently undone mask, range, or prompt edit (M4-04, T-U03)."""
-        return self._apply_history_step(redo=True)
+        ok = self._apply_history_step(redo=True)
+        self._win._update_undo_redo_actions()
+        self._win.statusBar().showMessage("Redid edit." if ok else "Nothing to redo.", 2500)
+        return ok
 
     def _active_range_bounds(self) -> tuple[int, int]:
         total = (
@@ -509,6 +519,7 @@ class EditController:
             obj_id=active_obj_id,
         )
         self._win._undo_stack.push(patch)
+        self._win._update_undo_redo_actions()
         self._win._mask_store.delete_mask(idx, obj_id=active_obj_id)
         self._win._frame_prompts.pop(idx, None)
         self._win._frame_seed_masks.pop(idx, None)
@@ -550,6 +561,7 @@ class EditController:
             obj_id=active_obj_id,
         )
         self._win._undo_stack.push(patch)
+        self._win._update_undo_redo_actions()
         self._win._mask_store.put_mask(
             cur, after_u8, key_flag="locked", force=True, obj_id=active_obj_id
         )
@@ -651,6 +663,7 @@ class EditController:
             return 0
         self._win._mask_store.delete_frames_batch(to_delete, obj_id=active_obj_id)
         self._win._undo_stack.push(BatchMaskEdit(tuple(edits)))
+        self._win._update_undo_redo_actions()
         self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
         cur = self._win.playback.current_frame
         if lo <= cur <= hi:

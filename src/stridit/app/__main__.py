@@ -99,12 +99,13 @@ def main(argv: list[str] | None = None) -> int:
 
     cfg = load_config()
     configure_logging(cfg)
+    will_show_first_run = should_show_first_run(cfg)
     try:
-        window = MainWindow(config=cfg)
+        window = MainWindow(config=cfg, check_models_on_startup=not will_show_first_run)
         install_gui_excepthook(window)
         window.show()
 
-        if should_show_first_run(cfg):
+        if will_show_first_run:
 
             def _save_first_run_before_download() -> None:
                 updated_pre = dlg.result_config()

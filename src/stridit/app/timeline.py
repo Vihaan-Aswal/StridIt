@@ -571,16 +571,19 @@ class TimelineWidget(QFrame):
         self.prev_btn = IconToolButton(
             "step-back", icon_size=14, button_size=26, tooltip="Previous frame (Left)", parent=self
         )
+        self.prev_btn.setAccessibleName("Previous frame")
         self.prev_btn.clicked.connect(lambda: self.step_requested.emit(-1))
 
         self.play_btn = IconToolButton(
             "play", icon_size=14, button_size=28, tooltip="Play / Pause (Space)", parent=self
         )
+        self.play_btn.setAccessibleName("Play or pause")
         self.play_btn.clicked.connect(self.play_toggled.emit)
 
         self.next_btn = IconToolButton(
             "step-forward", icon_size=14, button_size=26, tooltip="Next frame (Right)", parent=self
         )
+        self.next_btn.setAccessibleName("Next frame")
         self.next_btn.clicked.connect(lambda: self.step_requested.emit(1))
 
         row2.addWidget(self.prev_btn)
@@ -622,6 +625,7 @@ class TimelineWidget(QFrame):
             tooltip="Previous Flagged Flicker (Ctrl+Left)",
             parent=self,
         )
+        self.prev_flagged_btn.setAccessibleName("Previous flagged flicker frame")
         self.prev_flagged_btn.set_icon_name("flag-prev", color_hex=SEMANTIC_WARNING)
         self.prev_flagged_btn.clicked.connect(self.prev_flagged_clicked.emit)
 
@@ -632,6 +636,7 @@ class TimelineWidget(QFrame):
             tooltip="Next Flagged Flicker (Ctrl+Right)",
             parent=self,
         )
+        self.next_flagged_btn.setAccessibleName("Next flagged flicker frame")
         self.next_flagged_btn.set_icon_name("flag-next", color_hex=SEMANTIC_WARNING)
         self.next_flagged_btn.clicked.connect(self.next_flagged_clicked.emit)
 
@@ -642,6 +647,7 @@ class TimelineWidget(QFrame):
             tooltip="Previous Locked Key (Shift+Down)",
             parent=self,
         )
+        self.prev_key_btn.setAccessibleName("Previous locked keyframe")
         self.prev_key_btn.set_icon_name("key-prev", color_hex=SEMANTIC_LOCKED)
         self.prev_key_btn.clicked.connect(self.prev_key_clicked.emit)
 
@@ -652,6 +658,7 @@ class TimelineWidget(QFrame):
             tooltip="Next Locked Key (Shift+Up)",
             parent=self,
         )
+        self.next_key_btn.setAccessibleName("Next locked keyframe")
         self.next_key_btn.set_icon_name("key-next", color_hex=SEMANTIC_LOCKED)
         self.next_key_btn.clicked.connect(self.next_key_clicked.emit)
 

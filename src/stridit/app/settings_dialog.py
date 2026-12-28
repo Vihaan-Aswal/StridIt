@@ -153,12 +153,24 @@ class SettingsDialog(StyledDialog):
         clean_row = QHBoxLayout()
         self.clean_sessions_btn = QPushButton("Clean Temp Sessions Now", content)
         self.clean_sessions_btn.setEnabled(on_clean_sessions is not None)
+        self.clean_sessions_btn.setToolTip(
+            "Delete abandoned temporary session caches to reclaim disk space."
+        )
         self.clean_sessions_btn.clicked.connect(self._on_clean_clicked)
+        self.open_data_btn = QPushButton("Open Data Folder", content)
+        self.open_data_btn.setProperty("variant", "ghost")
+        self.open_data_btn.setToolTip("Open the App Data folder in Windows Explorer.")
+        self.open_data_btn.clicked.connect(self._on_open_data_folder)
         self.clean_status_label = QLabel("", content)
         self.clean_status_label.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
         clean_row.addWidget(self.clean_sessions_btn)
+        clean_row.addWidget(self.open_data_btn)
         clean_row.addWidget(self.clean_status_label, stretch=1)
         storage_form.addRow("Workspace:", clean_row)
+
+        self.storage_usage_label = QLabel("", content)
+        self.storage_usage_label.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 11px;")
+        storage_form.addRow("Disk Usage:", self.storage_usage_label)
         body.addLayout(storage_form)
 
         # 2. Processing
@@ -177,16 +189,26 @@ class SettingsDialog(StyledDialog):
             self.detail_combo.setCurrentIndex(1)
         else:
             self.detail_combo.setCurrentIndex(0)
+        self.detail_combo.setToolTip(
+            "Default resolution for soft-alpha matting: Fast uses less VRAM and time; "
+            "Full Detail keeps the finest hair edges."
+        )
         proc_form.addRow("Default Matting Quality:", self.detail_combo)
 
         self.autosave_spin = QSpinBox(content)
         self.autosave_spin.setRange(10, 600)
         self.autosave_spin.setSuffix(" s")
         self.autosave_spin.setValue(config.autosave_interval_s)
+        self.autosave_spin.setToolTip(
+            f"How often {APP_NAME} saves a crash-recovery backup of your project."
+        )
         proc_form.addRow("Autosave Interval:", self.autosave_spin)
 
         self.refine_edges_check = QCheckBox("Smooth edge transitions", content)
         self.refine_edges_check.setChecked(config.refine_edges)
+        self.refine_edges_check.setToolTip(
+            "Applies subtle edge smoothing during matting to reduce stair-stepping."
+        )
         proc_form.addRow("Edge Filter:", self.refine_edges_check)
         body.addLayout(proc_form)
 
@@ -233,6 +255,42 @@ class SettingsDialog(StyledDialog):
         self.data_dir_edit.textChanged.connect(self._refresh_space_labels)
         self.export_dir_edit.textChanged.connect(self._refresh_space_labels)
         self._refresh_space_labels()
+        self._refresh_usage_label()
+        self.setTabOrder(self.data_dir_edit, self.export_dir_edit)
+        self.setTabOrder(self.export_dir_edit, self.browse_export_btn)
+        self.setTabOrder(self.browse_export_btn, self.clean_sessions_btn)
+        self.setTabOrder(self.clean_sessions_btn, self.open_data_btn)
+        self.setTabOrder(self.open_data_btn, self.detail_combo)
+        self.setTabOrder(self.detail_combo, self.autosave_spin)
+        self.setTabOrder(self.autosave_spin, self.refine_edges_check)
+
+    def _on_open_data_folder(self) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        self._data_root.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._data_root)))
+
+    def _refresh_usage_label(self) -> None:
+        def _dir_mb(sub: str) -> float:
+            p = self._data_root / sub
+            if not p.is_dir():
+                return 0.0
+            total = 0
+            try:
+                for f in p.rglob("*"):
+                    if f.is_file():
+                        total += f.stat().st_size
+            except OSError:
+                pass
+            return total / (1024 * 1024)
+
+        sess_mb = _dir_mb("sessions")
+        models_mb = _dir_mb("models")
+        logs_mb = _dir_mb("logs")
+        self.storage_usage_label.setText(
+            f"Sessions: {sess_mb:.1f} MB · Models: {models_mb:.1f} MB · Logs: {logs_mb:.1f} MB"
+        )
 
     def _refresh_space_labels(self) -> None:
         d_txt = self.data_dir_edit.text().strip()

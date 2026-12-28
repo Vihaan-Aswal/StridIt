@@ -118,6 +118,7 @@ class InspectorPanel(QFrame):
             initial_txt: str,
             *,
             neutral_v: int | None = None,
+            tooltip: str = "",
         ) -> tuple[QLabel, JumpSlider]:
             hdr = QHBoxLayout()
             hdr.setContentsMargins(0, 0, 0, 0)
@@ -139,17 +140,44 @@ class InspectorPanel(QFrame):
             )
             slider.setRange(min_v, max_v)
             slider.setValue(default_v)
-            slider.setToolTip(f"{label_text} (double-click to reset)")
+            slider.setToolTip(tooltip or f"{label_text} (double-click to reset)")
             slider.valueChanged.connect(self._on_edge_control_changed)
             edge_layout.addWidget(slider)
             return val_lbl, slider
 
-        self.feather_label, self.feather_slider = _slider_row("Feather", 0, 40, 0, "0.0 px")
+        self.feather_label, self.feather_slider = _slider_row(
+            "Feather",
+            0,
+            40,
+            0,
+            "0.0 px",
+            tooltip=(
+                "Softens mask edges in pixels for smoother compositing (double-click to reset)."
+            ),
+        )
         self.choke_label, self.choke_slider = _slider_row(
-            "Choke", -20, 20, 0, "0.0 px", neutral_v=0
+            "Choke",
+            -20,
+            20,
+            0,
+            "0.0 px",
+            neutral_v=0,
+            tooltip=(
+                "Shrinks (-) or expands (+) the mask edge to trim background halos "
+                "(double-click to reset)."
+            ),
         )
         self.gamma_label, self.gamma_slider = _slider_row(
-            "Gamma", 25, 400, 100, "1.00", neutral_v=100
+            "Gamma",
+            25,
+            400,
+            100,
+            "1.00",
+            neutral_v=100,
+            tooltip=(
+                "Adjusts semi-transparent edge density: below 1.0 tightens wispy edges, "
+                "above 1.0 boosts soft hair alpha (double-click to reset)."
+            ),
         )
 
         self.defringe_check = QCheckBox("De-fringe Preview", edge_page)
