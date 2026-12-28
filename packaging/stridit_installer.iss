@@ -1,10 +1,10 @@
-; Per-user Inno Setup 7 installer for StridIt (Wave 4, P-11, P-17, v1.2.0).
+; Per-user Inno Setup 7 installer for StridIt (Wave 4, P-11, P-17, v1.2.1).
 ; No administrator privileges required (PrivilegesRequired=lowest).
 ;
 ; Build with:
 ;   ISCC.exe /DSourceDir="..\.stridit_dev\build\dist\StridIt" packaging\stridit_installer.iss
 
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.2.1"
 
 #ifndef SourceDir
   #define SourceDir "..\.stridit_dev\build\dist\StridIt"

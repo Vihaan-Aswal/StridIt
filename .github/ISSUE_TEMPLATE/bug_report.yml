@@ -28,7 +28,7 @@ body:
     attributes:
       label: StridIt version
       description: Check Help → About StridIt & Licenses...
-      value: "1.2.0"
+      value: "1.2.1"
     validations:
       required: true
 

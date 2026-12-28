@@ -1,4 +1,4 @@
-# StridIt 1.2.0 User Guide
+# StridIt 1.2.1 User Guide
 
 ## 1. First-Run Setup & Storage Settings
 On your first launch, StridIt opens the **Welcome to StridIt** setup dialog so you can choose where to store:
@@ -69,4 +69,4 @@ Press **`?`** or **`F1`** in StridIt anytime to view the full searchable cheat s
 - **Out of Disk Space:** Check the free-space readout in **File → Settings…** and use **Clean Temp Sessions Now** to remove abandoned temp caches.
 - **Filing a Bug Report:** Use **Help → Copy Diagnostics** to copy sanitized system, GPU, and log details (usernames and media paths are redacted automatically).
 - **Quick Start & Folders:** Open **Help → Quick Start Guide…** for the 4-step workflow and VFX glossary, or use **Help → Open Logs Folder** and **Help → Open Data Folder** for one-click access in Windows Explorer.
-- **Legacy Projects:** StridIt `1.2.0` opens legacy `.vmt.json` projects seamlessly and saves in `.stridit.json` v2 format.
+- **Legacy Projects:** StridIt `1.2.1` opens legacy `.vmt.json` projects seamlessly and saves in `.stridit.json` v2 format.

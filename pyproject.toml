@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stridit"
-version = "1.2.0"
+version = "1.2.1"
 description = "StridIt — offline Windows desktop app for AI video masking (rotoscoping) and alpha matting"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -79,6 +79,7 @@ filterwarnings = [
     "ignore::DeprecationWarning:timm.*",
     "ignore::DeprecationWarning:hydra.*",
     "ignore::DeprecationWarning:av.*",
+    "ignore:Flash Attention is disabled.*:UserWarning:sam2.*",
 ]
 markers = [
     "unit: fast isolated unit tests",

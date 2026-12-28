@@ -5,6 +5,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-28
+
+### Fixed
+- **Matting & Packaging Hotfix:** Declared and bundled all transitive `MatAnyone-E` / `EdgeTAM` runtime dependencies (`imageio`, `requests`, `iopath`, `omegaconf`, `Pillow`, `tqdm`, `huggingface-hub`) across `pyproject.toml`, `requirements-ci.txt`, and `packaging/stridit.spec` to fix `No module named 'imageio'` on **Refine Matte**, with an automated `tests/unit/test_vendor_imports.py` guard wired into `release-smoke.yml`.
+- **Safety & Installer Hardening:** Locked installer strictly to per-user (`PrivilegesRequired=lowest`), added `NextButtonClick` safe `DataDir` validation, replaced unconditional `DelTree(DataDir)` with targeted artifact cleanup + `RemoveDir(DataDir)`, added per-worker Win32 Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) in `WorkerSupervisor` to terminate child `ffmpeg.exe` trees, fixed non-ASCII Windows path reads in `TrackerWorker` (`cv2.imdecode`), added installed-mode `DataDir` writability fallback, added free-space preflight and immediate `ENOSPC` handling in `download_model_weights()`, imported `APP_VERSION` in `workspace.py`, and removed the misleading `keep_session_for_resume` checkbox from `SettingsDialog` (preserving `AppConfig` backward compatibility).
+
+### Added
+- **In-App UX & Accessibility:** Added **Help → Quick Start Guide…**, **Help → Open Logs Folder**, **Help → Open Data Folder**, visible `F1` shortcut hint, plain-English tooltips across Edge Finishing, Export Advanced Options, Matting Quality, Settings, and dynamic disabled-button states; replaced raw Python exception leaks with friendly actionable errors, collapsed crash details behind **Show Technical Details ▸**, and added **Open Model Manager** recovery; added Settings disk-usage readout + **Open Data Folder**, Undo/Redo status feedback & dynamic `Edit` menu state, contextual idle status-bar guidance, and dialog/`EmptyStateWidget` keyboard Tab navigation + `setAccessibleName` on icon-only buttons.
+- **Open-Source Hygiene & Docs:** Refreshed `README.md`, `USER_GUIDE.md`, `CONTRIBUTING.md`, and `docs/ARCHITECTURE.md` with native Windows ClearType screenshots, added generic `packaging/build_release.ps1` and `packaging/generate_licenses.py`, hardened `test_boundaries.py` (`matanyone_e`), added `SECURITY.md`, `CODE_OF_CONDUCT.md`, `.gitattributes`, `.editorconfig`, and YAML issue templates.
+
 ## [1.2.0] - 2026-12-28
 
 ### Performance & Reliability
