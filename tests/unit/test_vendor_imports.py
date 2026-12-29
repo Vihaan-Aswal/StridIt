@@ -74,5 +74,6 @@ def test_matanyone_e_runtime_entry_points_importable() -> None:
         "matanyone_e.model.matanyone_e",
         "matanyone_e.inference.inference_core",
         "matanyone_e.utils.get_default_model",
+        "matanyone_e.utils.fuse_encoders",
     ):
         importlib.import_module(mod_name)

@@ -29,7 +29,7 @@ git -C vendor\EdgeTAM checkout 7711e012a30a2402c4eaab637bdb00a521302c91
 pip install --no-deps --no-build-isolation -e vendor\EdgeTAM
 
 git clone https://github.com/Shuyun-Wang/MatAnyone-E.git vendor\MatAnyone-E
-git -C vendor\MatAnyone-E checkout bcd5975be148c56fbc979fe81884546c3cc9ecc7
+git -C vendor\MatAnyone-E checkout 25b0562ffb199fda1579ec272386ac99ece29ed7
 pip install --no-deps --no-build-isolation -e vendor\MatAnyone-E
 ```
 

@@ -115,6 +115,12 @@ class MatAnyoneEMatter:
             model.load_state_dict(weights, strict=True)
             del weights
             model = model.to("cuda").float().eval()
+            try:
+                from matanyone_e.utils.fuse_encoders import fuse_encoders
+
+                model = fuse_encoders(model)
+            except ImportError:
+                pass
         self._model = model
 
     def run_chunk_shm(
