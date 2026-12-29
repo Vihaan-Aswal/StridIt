@@ -1,0 +1,36 @@
+name: Publish WinGet Package
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  winget-publish:
+    name: Submit update to microsoft/winget-pkgs
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check WINGET_TOKEN configuration
+        id: check-token
+        shell: pwsh
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINGET_TOKEN)) {
+            Write-Host "WINGET_TOKEN secret is not configured; skipping WinGet submission cleanly."
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "has_token=false"
+          } else {
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "has_token=true"
+          }
+
+      - name: Submit to microsoft/winget-pkgs
+        if: steps.check-token.outputs.has_token == 'true'
+        uses: vedantmgoyal9/winget-releaser@main
+        with:
+          identifier: VihaanAswal.StridIt
+          installers-regex: 'StridIt-.*-win64-Setup\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}

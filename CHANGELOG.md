@@ -5,6 +5,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-29
+
+### Added
+- **One-Click Invert Frame Mask (`Edit → Invert Frame Mask`, `Ctrl+Shift+I`):** Inverts the active layer's current frame mask (`255 - mask`) with full `Ctrl+Z`/`Ctrl+Y` Undo/Redo support.
+- **Strictly Manual Update Check (`Help → Check for Updates...`):** Zero background polling or telemetry; only on explicit click performs a single HTTPS GET to GitHub Releases API to compare versions and link to the releases page.
+- **Destructive Layer-Delete Confirmation:** Prompts before permanently removing a layer's masks and undo history when deleting via the Layers panel or `Layer → Delete Active Layer`.
+- **HDR PQ/HLG Viewer Proxy Tone-Mapping:** Automatically applies FFmpeg `zscale`/`tonemap=hable` BT.709 tone-mapping strictly to the 720p viewer proxy for HDR `smpte2084` / `arib-std-b67` sources (never altering full-res source decoding or exports), with safe fallback when `zscale` is unavailable.
+- **Demo GIF & Guarded WinGet Release Workflow:** Added an 8-second copyright-free animated demo GIF (`docs/assets/stridit-demo.gif`) and `.github/workflows/winget-publish.yml` (skips cleanly until `WINGET_TOKEN` is configured).
+
+### Performance
+- **MatAnyone-E Upstream Speedup (`bcd5975b` → `25b0562f`):** Synced 14 upstream commits including Conv+BN encoder fusion (`fuse_encoders`), attention/similarity optimizations (`7286a74b`), and high-resolution inference speedups (`03224470`) while staying strictly FP32 (`D-04`) within the `<= 3.2 GB` NVML cap (`NFR-M1`). Measured on GTX 1650 Ti: `720p 0.42 MP` `0.188 s/f` (`1039.4 MB`), `1080p 0.94 MP` `0.230 s/f` (`1599.4 MB`), `Ultra 2.07 MP` `0.517 s/f` (`2685.4 MB`).
+
+### Fixed
+- **ProRes 4444 NCLC Color & Vendor Tagging:** Added `-vendor apl0`, `-movflags +write_colr`, and NCLC color metadata tags (defaulting to Rec.709 when untagged) on `prores4444_alpha` and `alpha_video` exports for accurate Premiere Pro / After Effects / QuickTime color and alpha handling.
+- **Audio Passthrough Codec Fallback:** Automatically transcodes incompatible source audio codecs (e.g., Opus/Vorbis from `.webm`/`.mkv`) to `aac -b:a 256k` when exporting into `.mp4`/`.mov` while preserving `-c:a copy` for compatible streams.
+
 ## [1.2.1] - 2026-12-28
 
 ### Fixed

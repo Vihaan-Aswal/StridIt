@@ -178,6 +178,7 @@ def test_layers_panel_add_select_rename_vis_lock_color_delete(
         assert panel.set_active_layer(99) is False
         panel.set_active_layer(3)
         deleted = panel.layers()  # noqa: F841 (state snapshot before delete)
+        monkeypatch.setattr("stridit.app.layers_panel.show_confirm", lambda *a, **k: True)
         panel.delete_btn.click()
         assert [layer.obj_id for layer in panel.layers()] == [1, 2]
         assert panel.active_obj_id() == 1
@@ -382,7 +383,7 @@ def test_export_dialog_layer_scope_and_refine_all(tmp_path: Path) -> None:
 
 
 def test_mainwindow_layers_persist_in_project_and_delete_cleans_store(
-    stridit_data_dir: Path, tmp_path: Path
+    stridit_data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _ensure_app()
     win = _make_win(stridit_data_dir)
@@ -432,6 +433,7 @@ def test_mainwindow_layers_persist_in_project_and_delete_cleans_store(
         assert "Person B" in win.timeline_bar.active_layer_badge.text()
 
         # Deleting the active layer via the panel removes its stored masks.
+        monkeypatch.setattr("stridit.app.layers_panel.show_confirm", lambda *a, **k: True)
         win.layers_panel.delete_btn.click()
         _ensure_app().processEvents()
         assert [layer.obj_id for layer in win._subject_layers] == [1]
