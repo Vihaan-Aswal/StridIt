@@ -53,7 +53,7 @@ def test_mainwindow_flagged_navigation_and_model_manager_open_folder(
     stridit_data_dir: Path,
 ) -> None:
     app = _ensure_app()
-    assert APP_VERSION == "1.2.1"
+    assert APP_VERSION == "1.2.2"
     ws = WorkspaceManager(data_root=stridit_data_dir)
     win = MainWindow(workspace=ws, show_error_dialogs=False, enable_prewarm=False)
     try:

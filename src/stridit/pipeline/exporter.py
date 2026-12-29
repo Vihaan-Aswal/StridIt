@@ -58,6 +58,7 @@ class ExportConfig:
     timecode: str | None = None
     color_tags: dict[str, str | None] | None = None
     sample_aspect_ratio: str | None = None
+    source_audio_codec: str | None = None
     overwrite: bool = False
     prefer_nvenc: bool = True
 
@@ -92,6 +93,42 @@ def _safe_timecode(timecode: str | None) -> str | None:
         return cleaned
     logger.warning("Ignoring malformed timecode metadata: %r", cleaned)
     return None
+
+
+_MP4_COMPAT_AUDIO = frozenset({"aac", "alac", "mp3", "ac3", "eac3", "flac"})
+_MOV_COMPAT_AUDIO = frozenset({"aac", "alac", "mp3", "ac3", "eac3", "flac"})
+
+
+def _audio_codec_args(source_audio_codec: str | None, dest: Path) -> list[str]:
+    """Copy compatible audio streams; fall back to AAC for Opus/Vorbis/etc. in MP4/MOV."""
+    if not source_audio_codec:
+        return ["-c:a", "copy"]
+    codec = source_audio_codec.strip().lower()
+    ext = dest.suffix.lower()
+    if ext == ".mov":
+        if codec in _MOV_COMPAT_AUDIO or codec.startswith("pcm_"):
+            return ["-c:a", "copy"]
+        return ["-c:a", "aac", "-b:a", "256k"]
+    if ext in {".mp4", ".m4v"}:
+        if codec in _MP4_COMPAT_AUDIO:
+            return ["-c:a", "copy"]
+        return ["-c:a", "aac", "-b:a", "256k"]
+    return ["-c:a", "copy"]
+
+
+def _prores_color_tag_args(color_tags: dict[str, str | None] | None) -> list[str]:
+    """Emit NCLC color metadata for ProRes 4444 (defaults to Rec.709 when untagged)."""
+    explicit = _color_tag_args(color_tags)
+    present_flags = {explicit[i] for i in range(0, len(explicit), 2)}
+    out = list(explicit)
+    for flag, default_val in (
+        ("-colorspace", "bt709"),
+        ("-color_trc", "bt709"),
+        ("-color_primaries", "bt709"),
+    ):
+        if flag not in present_flags:
+            out.extend([flag, default_val])
+    return out
 
 
 def _color_tag_args(color_tags: dict[str, str | None] | None) -> list[str]:
@@ -161,8 +198,7 @@ def build_ffmpeg_command(
                 "0:v:0",
                 "-map",
                 "1:a?",
-                "-c:a",
-                "copy",
+                *_audio_codec_args(cfg.source_audio_codec, cfg.dest),
             ]
         )
     else:
@@ -231,12 +267,17 @@ def build_ffmpeg_command(
                     fc,
                     "-color_range",
                     "pc",
+                    *_prores_color_tag_args(cfg.color_tags),
                     "-c:v",
                     "prores_ks",
                     "-profile:v",
                     "4444",
                     "-alpha_bits",
                     "16",
+                    "-vendor",
+                    "apl0",
+                    "-movflags",
+                    "+write_colr",
                 ]
             )
             safe_tc = _safe_timecode(cfg.timecode)
@@ -304,7 +345,21 @@ def build_ffmpeg_command(
     if sar_f:
         cmd.extend(["-vf", sar_f])
     cmd.extend(
-        ["-c:v", "prores_ks", "-profile:v", "4444", "-alpha_bits", "16", "-pix_fmt", "yuva444p10le"]
+        [
+            *_prores_color_tag_args(cfg.color_tags),
+            "-c:v",
+            "prores_ks",
+            "-profile:v",
+            "4444",
+            "-alpha_bits",
+            "16",
+            "-pix_fmt",
+            "yuva444p10le",
+            "-vendor",
+            "apl0",
+            "-movflags",
+            "+write_colr",
+        ]
     )
     safe_tc = _safe_timecode(cfg.timecode)
     if safe_tc:

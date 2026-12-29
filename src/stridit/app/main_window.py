@@ -233,7 +233,9 @@ class MainWindow(QMainWindow):
     mask_menu: QMenu
     recent_menu: QMenu
     clear_mask_action: QAction
+    invert_mask_action: QAction
     copy_prev_mask_action: QAction
+    check_updates_action: QAction
     clear_range_masks_action: QAction
     fill_gaps_action: QAction
     lock_retrack_action: QAction
@@ -719,6 +721,7 @@ class MainWindow(QMainWindow):
         pos: QPoint = global_pos_obj  # type: ignore[assignment]
         menu = QMenu(self)
         menu.addAction(self.clear_mask_action)
+        menu.addAction(self.invert_mask_action)
         menu.addAction(self.copy_prev_mask_action)
         menu.addSeparator()
         menu.addAction(self.clear_range_masks_action)
@@ -759,6 +762,80 @@ class MainWindow(QMainWindow):
         """Open the About and third-party licenses dialog (M6A-03, FR-Y03)."""
         dlg = AboutDialog(self)
         dlg.exec()
+
+    def check_for_updates_dialog(self) -> None:
+        """Strictly manual, user-triggered release check (zero background polling)."""
+        import threading
+
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        from stridit.app.ui.dialogs_base import _MessageDialog
+        from stridit.app.ui.tokens import SEMANTIC_INFO, SEMANTIC_SUCCESS, SEMANTIC_WARNING
+        from stridit.core.updates import UpdateCheckResult, check_for_updates
+
+        self.statusBar().showMessage("Checking for updates...", 3000)
+        holder: list[UpdateCheckResult] = []
+
+        def _worker() -> None:
+            holder.append(check_for_updates())
+
+        t = threading.Thread(target=_worker, name="update-check", daemon=True)
+        t.start()
+
+        def _poll() -> None:
+            if t.is_alive():
+                QTimer.singleShot(80, _poll)
+                return
+            res = holder[0] if holder else None
+            if res is None or res.status == "error":
+                msg = (
+                    res.error_message
+                    if res is not None and res.error_message
+                    else "Could not check for updates right now."
+                )
+                dlg = _MessageDialog(
+                    self,
+                    title="Update Check Unavailable",
+                    message=msg,
+                    icon_name="alert-triangle",
+                    icon_color=SEMANTIC_WARNING,
+                    confirm_text="OK",
+                )
+                dlg.exec()
+                return
+            if res.status == "update_available":
+                url = res.release_url
+                dlg = _MessageDialog(
+                    self,
+                    title="Update Available",
+                    message=(
+                        f"{APP_NAME} v{res.latest_version} is available "
+                        f"(you are running v{res.current_version})."
+                    ),
+                    icon_name="sparkles",
+                    icon_color=SEMANTIC_INFO,
+                    confirm_text="Close",
+                    extra_buttons=[
+                        (
+                            "Open Releases Page",
+                            lambda: QDesktopServices.openUrl(QUrl(url)),
+                        )
+                    ],
+                )
+                dlg.exec()
+                return
+            dlg = _MessageDialog(
+                self,
+                title="You're Up to Date",
+                message=f"You are running the latest version ({APP_NAME} v{res.current_version}).",
+                icon_name="check-circle",
+                icon_color=SEMANTIC_SUCCESS,
+                confirm_text="OK",
+            )
+            dlg.exec()
+
+        QTimer.singleShot(80, _poll)
 
     def show_settings_dialog(self) -> None:
         """Open the Settings dialog and persist any changes (M6A-01)."""
@@ -1240,6 +1317,9 @@ class MainWindow(QMainWindow):
 
     def clear_frame_mask(self, frame_idx: int | None = None) -> bool:
         return self.edit_ctrl.clear_frame_mask(frame_idx)
+
+    def invert_frame_mask(self, frame_idx: int | None = None) -> bool:
+        return self.edit_ctrl.invert_frame_mask(frame_idx)
 
     def copy_mask_from_neighbor(self, delta: int = -1) -> bool:
         return self.edit_ctrl.copy_mask_from_neighbor(delta)

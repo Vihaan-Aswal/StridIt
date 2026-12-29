@@ -10,6 +10,7 @@ the session proxy cap.
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 from pathlib import Path
 from types import TracebackType
@@ -45,6 +46,42 @@ def compute_proxy_dimensions(display_w: int, display_h: int, max_h: int = 720) -
     w = max(2, int(round(display_w * scale / 2.0)) * 2)
     h = max(2, int(round(max_h / 2.0)) * 2)
     return w, h
+
+
+_HDR_TRANSFERS = frozenset({"smpte2084", "arib-std-b67"})
+
+
+@functools.lru_cache(maxsize=1)
+def detect_zscale_available() -> bool:
+    """Return True if the active FFmpeg build includes both ``zscale`` and ``tonemap``."""
+    try:
+        res = run_tool("ffmpeg", ["-hide_banner", "-filters"], timeout_s=10.0)
+        if res.returncode != 0:
+            return False
+        text = res.stdout or ""
+        return (" zscale " in text) and (" tonemap " in text)
+    except Exception:
+        return False
+
+
+def build_proxy_vf(
+    pw: int,
+    ph: int,
+    transfer: str | None = None,
+    *,
+    has_zscale: bool | None = None,
+) -> str:
+    """Build the 720p viewer proxy filtergraph, tone-mapping HDR PQ/HLG to SDR BT.709."""
+    tr = (transfer or "").strip().lower()
+    if tr in _HDR_TRANSFERS:
+        ok = detect_zscale_available() if has_zscale is None else has_zscale
+        if ok:
+            return (
+                "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+                "tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,"
+                f"format=yuv420p,scale={pw}:{ph}:flags=area"
+            )
+    return f"scale={pw}:{ph}:flags=area"
 
 
 def resize_to_proxy(rgb: NDArray[np.uint8], target_w: int, target_h: int) -> NDArray[np.uint8]:
@@ -130,7 +167,7 @@ class ProxyService:
                 "-fps_mode",
                 "passthrough",
                 "-vf",
-                f"scale={pw}:{ph}:flags=area",
+                build_proxy_vf(pw, ph, self._source_decoder.source_info.color.transfer),
                 "-c:v",
                 "mjpeg",
                 "-q:v",

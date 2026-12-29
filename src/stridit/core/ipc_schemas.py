@@ -586,6 +586,7 @@ class ExportStartCmd:
     timecode: str | None = None
     color_tags: dict[str, Any] | None = None
     sample_aspect_ratio: str | None = None
+    source_audio_codec: str | None = None
     overwrite: bool = False
     reserve_bytes: int = 0
     layer_scope: str = "active"
@@ -609,6 +610,7 @@ class ExportStartCmd:
             "timecode": self.timecode,
             "color_tags": self.color_tags,
             "sample_aspect_ratio": self.sample_aspect_ratio,
+            "source_audio_codec": self.source_audio_codec,
             "overwrite": self.overwrite,
             "reserve_bytes": self.reserve_bytes,
             "layer_scope": self.layer_scope,

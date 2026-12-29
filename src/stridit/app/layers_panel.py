@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from stridit.app.ui.dialogs_base import show_confirm
 from stridit.app.ui.icons import make_icon
 from stridit.app.ui.primitives import SectionDivider
 from stridit.app.ui.tokens import (
@@ -215,7 +216,7 @@ class LayersPanel(QFrame):
         self.delete_btn.setIcon(make_icon("trash", 12))
         self.delete_btn.setIconSize(QSize(12, 12))
         self.delete_btn.setProperty("variant", "ghost")
-        self.delete_btn.clicked.connect(lambda _checked=False: self.delete_layer())
+        self.delete_btn.clicked.connect(lambda _checked=False: self.delete_layer(confirm=True))
         actions_row.addWidget(self.delete_btn)
 
         outer.addWidget(
@@ -307,12 +308,24 @@ class LayersPanel(QFrame):
         self._publish()
         return layer
 
-    def delete_layer(self, obj_id: int | None = None) -> SubjectLayer | None:
+    def delete_layer(
+        self, obj_id: int | None = None, *, confirm: bool = False
+    ) -> SubjectLayer | None:
         target = self._active_obj_id if obj_id is None else obj_id
         if len(self._layers) <= 1:
             return None
         removed = self.layer_by_id(target)
         if removed is None:
+            return None
+        if confirm and not show_confirm(
+            self,
+            "Delete Layer",
+            f"Delete layer '{removed.name}'?\n\n"
+            "All masks and undo history for this layer will be permanently removed.",
+            confirm_text="Delete",
+            cancel_text="Cancel",
+            danger=True,
+        ):
             return None
         was_active = target == self._active_obj_id
         self._layers = [layer for layer in self._layers if layer.obj_id != target]

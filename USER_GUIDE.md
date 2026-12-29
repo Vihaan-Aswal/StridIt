@@ -1,4 +1,4 @@
-# StridIt 1.2.1 User Guide
+# StridIt 1.2.2 User Guide
 
 ## 1. First-Run Setup & Storage Settings
 On your first launch, StridIt opens the **Welcome to StridIt** setup dialog so you can choose where to store:
@@ -23,14 +23,14 @@ StridIt never connects to the internet automatically and sends zero telemetry. O
 
 ## 4. Multi-Subject Layers
 Use the **LAYERS** panel on the right to:
-- Click **`+`** (`Ctrl+Shift+N`) to add a new subject layer, **Rename** (`F2` or double-click) to label it, or **Delete** to remove it (also purges its undo history and cached masks).
+- **Delete** removes the active layer after a confirmation prompt (also purges its undo history and cached masks).
 - Click the color swatch to customize each layer's overlay tint.
 - Toggle **Visibility** (`V`) to include/exclude a layer from viewer overlays and multi-layer exports.
 - Toggle **Lock** (`Shift+L`) to protect a finished layer from accidental brush strokes, prompts, tracking, or re-matting.
 
 ## 5. Manual Brush, Eraser & Undo
 - Press **`B`** (Brush) or **`E`** (Eraser); adjust size with **`[`** / **`]`** and hardness with **`Shift+[`** / **`Shift+]`**.
-- Press **`Delete`** to clear the current frame's mask.
+- Press **`Delete`** to clear the current frame's mask, or **`Ctrl+Shift+I`** (**Edit → Invert Frame Mask**) to invert it.
 - Manual edits automatically lock that frame so subsequent AI tracking never overwrites your work.
 - **`Ctrl+Z`** / **`Ctrl+Y`** (`Ctrl+Shift+Z`) undoes and redoes mask strokes, range clears, and prompts per layer.
 
@@ -69,4 +69,6 @@ Press **`?`** or **`F1`** in StridIt anytime to view the full searchable cheat s
 - **Out of Disk Space:** Check the free-space readout in **File → Settings…** and use **Clean Temp Sessions Now** to remove abandoned temp caches.
 - **Filing a Bug Report:** Use **Help → Copy Diagnostics** to copy sanitized system, GPU, and log details (usernames and media paths are redacted automatically).
 - **Quick Start & Folders:** Open **Help → Quick Start Guide…** for the 4-step workflow and VFX glossary, or use **Help → Open Logs Folder** and **Help → Open Data Folder** for one-click access in Windows Explorer.
-- **Legacy Projects:** StridIt `1.2.1` opens legacy `.vmt.json` projects seamlessly and saves in `.stridit.json` v2 format.
+- **HDR Video Preview:** For 10-bit PQ/HLG HDR clips, StridIt automatically applies Hable BT.709 tone-mapping strictly to the 720p viewer proxy for accurate preview (source files and exports are never altered).
+- **Manual Update Check:** Open **Help → Check for Updates…** to check GitHub Releases on demand (StridIt never checks in the background).
+- **Legacy Projects:** StridIt `1.2.2` opens legacy `.vmt.json` projects seamlessly and saves in `.stridit.json` v2 format.

@@ -531,6 +531,44 @@ class EditController:
         self._win._project_dirty = True
         return True
 
+    def invert_frame_mask(self, frame_idx: int | None = None) -> bool:
+        """Invert the active layer's current frame mask (``255 - mask``), undoable."""
+        if self._win._mask_store is None:
+            return False
+        if self._block_if_active_locked():
+            return False
+        active_obj_id = self._active_obj_id()
+        idx = self._win.playback.current_frame if frame_idx is None else frame_idx
+        h, w = self._win._mask_store.height, self._win._mask_store.width
+        before = self._win._mask_store.get_mask(idx, obj_id=active_obj_id)
+        prev_flag = self._win._mask_store.get_key_flag(idx, obj_id=active_obj_id)
+        prev_strip = self._win._strip_states.get(idx)
+        before_u8 = before if before is not None else np.zeros((h, w), dtype=np.uint8)
+        after_u8 = (np.uint8(255) - before_u8).astype(np.uint8)
+        patch = make_mask_patch_edit(
+            idx,
+            "mask",
+            before_u8,
+            after_u8,
+            (0, 0, w, h),
+            prev_key_flag=prev_flag,
+            prev_strip_state=prev_strip,
+            obj_id=active_obj_id,
+        )
+        self._win._undo_stack.push(patch)
+        self._win._update_undo_redo_actions()
+        self._win._mask_store.put_mask(
+            idx, after_u8, key_flag="locked", force=True, obj_id=active_obj_id
+        )
+        self._win._mask_store.delete_alpha(idx, obj_id=active_obj_id)
+        self._win._strip_states[idx] = "locked"
+        self._win.timeline_bar.strip.set_frame_states(self._win._strip_states)
+        if self._win.playback.current_frame == idx:
+            self._win.viewer_panel.set_mask(after_u8)
+        self._win._project_dirty = True
+        self._win.statusBar().showMessage(f"Inverted mask on frame {idx}.", 2500)
+        return True
+
     def copy_mask_from_neighbor(self, delta: int = -1) -> bool:
         """Copy mask from ``current_frame + delta`` to current frame, undoable (M4-05)."""
         if self._win._mask_store is None or self._win.current_source_info is None:

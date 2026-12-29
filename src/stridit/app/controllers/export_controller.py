@@ -326,7 +326,7 @@ class ExportController:
                     (rgb_u8.astype(np.uint16) * alpha_u8[:, :, None] + np.uint16(127))
                     // np.uint16(255)
                 ).astype(np.uint8)
-                return comp_u8.tobytes()
+                return bytes(comp_u8.tobytes())
             tmp_f = rgb_u8.astype(np.float32)
             tmp_f *= alpha_f32[:, :, None]
             np.rint(tmp_f, out=tmp_f)
@@ -495,6 +495,14 @@ class ExportController:
                         sample_aspect_ratio=str(info["sample_aspect_ratio"])
                         if info.get("sample_aspect_ratio") is not None
                         else None,
+                        source_audio_codec=(
+                            str(info["audio"][0]["codec"])
+                            if isinstance(info.get("audio"), list)
+                            and info["audio"]
+                            and isinstance(info["audio"][0], dict)
+                            and info["audio"][0].get("codec")
+                            else None
+                        ),
                         overwrite=request.overwrite,
                         reserve_bytes=request.reserve_bytes,
                         layer_scope=layer_scope,
