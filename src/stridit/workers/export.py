@@ -101,6 +101,13 @@ class ExportWorker(WorkerBase):
         raw_color = p.get("color_tags")
         color_tags = raw_color if isinstance(raw_color, dict) else None
 
+        raw_audio_codec = p.get("source_audio_codec")
+        source_audio_codec = (
+            raw_audio_codec.strip()
+            if isinstance(raw_audio_codec, str) and raw_audio_codec.strip()
+            else None
+        )
+
         raw_reserve = p.get("reserve_bytes", DEFAULT_RESERVE_BYTES)
         reserve_bytes = (
             raw_reserve
@@ -126,6 +133,7 @@ class ExportWorker(WorkerBase):
             timecode=timecode,
             color_tags=color_tags,
             sample_aspect_ratio=sar,
+            source_audio_codec=source_audio_codec,
             overwrite=overwrite,
             prefer_nvenc=prefer_nvenc,
         )

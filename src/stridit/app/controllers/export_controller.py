@@ -495,6 +495,14 @@ class ExportController:
                         sample_aspect_ratio=str(info["sample_aspect_ratio"])
                         if info.get("sample_aspect_ratio") is not None
                         else None,
+                        source_audio_codec=(
+                            str(info["audio"][0]["codec"])
+                            if isinstance(info.get("audio"), list)
+                            and info["audio"]
+                            and isinstance(info["audio"][0], dict)
+                            and info["audio"][0].get("codec")
+                            else None
+                        ),
                         overwrite=request.overwrite,
                         reserve_bytes=request.reserve_bytes,
                         layer_scope=layer_scope,

@@ -119,6 +119,11 @@ def build_menus(win: MainWindow) -> None:
     win.clear_mask_action.triggered.connect(lambda: win.clear_frame_mask())
     edit_menu.addAction(win.clear_mask_action)
 
+    win.invert_mask_action = QAction("&Invert Frame Mask", win)
+    win.invert_mask_action.setShortcut(QKeySequence("Ctrl+Shift+I"))
+    win.invert_mask_action.triggered.connect(lambda: win.invert_frame_mask())
+    edit_menu.addAction(win.invert_mask_action)
+
     win.clear_range_masks_action = QAction("Clear Masks in &Range", win)
     win.clear_range_masks_action.triggered.connect(
         lambda: win.clear_masks_in_range(confirm_full=True)
@@ -185,7 +190,7 @@ def build_menus(win: MainWindow) -> None:
 
     layer_menu.addSeparator()
     win.delete_layer_action = QAction("&Delete Active Layer", win)
-    win.delete_layer_action.triggered.connect(lambda: win.layers_panel.delete_layer())
+    win.delete_layer_action.triggered.connect(lambda: win.layers_panel.delete_layer(confirm=True))
     layer_menu.addAction(win.delete_layer_action)
 
     view_menu = mb.addMenu("&View")
@@ -260,6 +265,10 @@ def build_menus(win: MainWindow) -> None:
     help_menu.addAction(win.copy_diagnostics_action)
 
     help_menu.addSeparator()
+    win.check_updates_action = QAction("Check for &Updates...", win)
+    win.check_updates_action.triggered.connect(win.check_for_updates_dialog)
+    help_menu.addAction(win.check_updates_action)
+
     win.about_action = QAction(f"&About {APP_NAME} && Licenses...", win)
     win.about_action.triggered.connect(win.show_about_dialog)
     help_menu.addAction(win.about_action)
